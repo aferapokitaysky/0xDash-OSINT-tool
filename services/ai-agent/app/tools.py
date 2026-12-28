@@ -52,7 +52,17 @@ MUTATING_TOOLS = {
     "add_graph_relation",
     "add_board_note",
     "correlate_hidden_links",
+    "create_or_update_cluster",
+    "set_card_confidence",
+    "set_card_color",
+    "add_geo_map_card",
+    "trace_crypto_wallet",
+    "run_osint_playbook",
+    "run_pivot_scan",
 }
+
+VALID_CARD_COLORS = {"none", "red", "amber", "emerald", "blue", "violet"}
+VALID_CRYPTO_CHAINS = {"auto", "ETH", "BNB", "POL", "ARB", "OP", "BASE", "AVAX", "BTC", "TRX", "SOL", "TON"}
 
 # Gemini Interactions API tool format:
 # [{"type": "function", "name": "...", "description": "...", "parameters": {...}}]
@@ -246,6 +256,179 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
             },
             "required": ["name", "trigger", "pattern"],
         },
+    },
+    {
+        "type": "function",
+        "name": "list_available_providers",
+        "description": (
+            "List all installed OSINT providers in 0xDash (42+ tools), their enabled status, "
+            "supported entity kinds, and categories so you can pick exact providers to run."
+        ),
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "type": "function",
+        "name": "get_entity_dossier",
+        "description": (
+            "Read the complete deep dossier of a specific entity including full raw provider results, "
+            "all findings, relations, and linked investigations."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "entity_id": {"type": "string", "description": "Target entity ID on the board."},
+            },
+            "required": ["entity_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "create_or_update_cluster",
+        "description": (
+            "Create or update a visual color-coded Cluster on the whiteboard grouping related cards "
+            "(e.g., 'Phishing Infrastructure', 'Cashout Wallets', 'Shared Hosting')."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Cluster title shown on the board."},
+                "card_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "List of entity/note/card IDs belonging to this cluster.",
+                },
+                "color": {
+                    "type": "string",
+                    "description": "Hex color for the cluster frame (e.g., '#6c8cd5', '#10b981', '#f59e0b', '#ef4444', '#a855f7').",
+                },
+            },
+            "required": ["name", "card_ids"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "set_card_confidence",
+        "description": (
+            "Set the analytic confidence badge (0-100%) on one or more cards on the board."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "scores": {
+                    "type": "object",
+                    "description": "Mapping of cardId -> confidence integer (0 to 100), e.g. {'entity-id-1': 85}.",
+                },
+            },
+            "required": ["scores"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "set_card_color",
+        "description": (
+            "Mark one or more cards on the board with a visual accent border color "
+            "('red' for high-risk/malicious, 'amber' for suspicious, 'emerald' for verified/benign, 'blue' for exchange/key pivot, 'violet' for cluster lead, 'none' to clear)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "colors": {
+                    "type": "object",
+                    "description": "Mapping of cardId -> color ('none'|'red'|'amber'|'emerald'|'blue'|'violet').",
+                },
+            },
+            "required": ["colors"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "add_geo_map_card",
+        "description": (
+            "Pin an interactive Geo Map Card on the whiteboard for discovered coordinates (lat, lon) "
+            "optionally linked to a source entity."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "label": {"type": "string", "description": "Location label (e.g., 'Frankfurt, DE')."},
+                "lat": {"type": "number", "description": "Latitude (-90 to 90)."},
+                "lon": {"type": "number", "description": "Longitude (-180 to 180)."},
+                "source_node_id": {"type": "string", "description": "Optional entity ID to connect the map card to."},
+            },
+            "required": ["label", "lat", "lon"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "trace_crypto_wallet",
+        "description": (
+            "Trace multi-chain cryptocurrency transfers (ETH, BNB, POL, ARB, OP, BASE, AVAX, BTC, TRX, SOL, TON) "
+            "for 1-3 hops, adding discovered counterparty wallets and labeled flow edges (OUT/IN amount + token) "
+            "directly onto the board, with automatic attribution for major exchanges and mixers."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "entity_id": {"type": "string", "description": "CRYPTO_WALLET entity ID on the board."},
+                "chain": {
+                    "type": "string",
+                    "enum": sorted(VALID_CRYPTO_CHAINS),
+                    "description": "Blockchain network or 'auto' (default 'auto').",
+                },
+                "direction": {
+                    "type": "string",
+                    "enum": ["out", "in", "both"],
+                    "description": "Transfer direction: 'out' (where funds went), 'in' (sources), or 'both'.",
+                },
+                "depth": {"type": "integer", "description": "Number of hops (1 to 3, default 1)."},
+                "limit": {"type": "integer", "description": "Max counterparties per hop (1 to 25, default 10)."},
+                "min_amount": {"type": "number", "description": "Minimum transfer amount filter (default 0)."},
+                "stop_on_known_exchanges": {
+                    "type": "boolean",
+                    "description": "Stop recursive expansion at known exchanges/mixers (default true).",
+                },
+            },
+            "required": ["entity_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "run_osint_playbook",
+        "description": (
+            "List available OSINT playbooks (if playbook_id is omitted) or execute a specific multi-step "
+            "OSINT playbook on an entity in this investigation."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "playbook_id": {"type": "string", "description": "Playbook ID to run. Omit to list all playbooks."},
+                "entity_id": {"type": "string", "description": "Target entity ID (required when playbook_id is set)."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "run_pivot_scan",
+        "description": (
+            "Execute a deep Pivot Playbook scan across an entity and its linked neighbors on the board."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "entity_id": {"type": "string", "description": "Target entity ID to pivot from."},
+            },
+            "required": ["entity_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_case_timeline_and_correlations",
+        "description": (
+            "Read the chronological case timeline, uploaded evidence/file metadata, and cross-case "
+            "entity correlations for this investigation."
+        ),
+        "parameters": {"type": "object", "properties": {}, "required": []},
     },
 ]
 
@@ -456,15 +639,25 @@ class OxDashToolkit:
                 }
             )
 
+        clusters = graph.get("clusters") if isinstance(graph.get("clusters"), list) else []
+        card_confidence = graph.get("cardConfidence") if isinstance(graph.get("cardConfidence"), dict) else {}
+        card_colors = graph.get("cardColors") if isinstance(graph.get("cardColors"), dict) else {}
+        maps = graph.get("maps") if isinstance(graph.get("maps"), list) else []
+
         return {
             "investigationId": self.investigation_id,
             "nodeCount": len(nodes),
             "edgeCount": len(edges) + len(manual_edges),
             "noteCount": len(notes),
+            "clusterCount": len(clusters),
             "nodes": summarized_nodes,
             "edges": edges[:120],
             "manualEdges": manual_edges[:120],
             "notes": notes[:40],
+            "clusters": clusters[:30],
+            "cardConfidence": card_confidence,
+            "cardColors": card_colors,
+            "maps": maps[:20],
         }
 
     async def add_entity_to_board(self, kind: str, value: str, notes: str = "") -> dict[str, Any]:
@@ -698,6 +891,243 @@ class OxDashToolkit:
         )
         return {"ok": True, "watchlist": created}
 
+    async def list_available_providers(self) -> dict[str, Any]:
+        raw = await self._request_json("GET", "/providers")
+        items = raw if isinstance(raw, list) else (raw.get("items") if isinstance(raw, dict) else [])
+        providers = [
+            {
+                "name": p.get("name"),
+                "displayName": p.get("displayName"),
+                "category": p.get("category"),
+                "enabled": p.get("enabled"),
+                "supports": p.get("supports"),
+            }
+            for p in (items or [])
+            if isinstance(p, dict)
+        ]
+        return {"ok": True, "count": len(providers), "providers": providers}
+
+    async def get_entity_dossier(self, entity_id: str) -> dict[str, Any]:
+        safe_eid = validate_safe_id(entity_id, "entity_id")
+        dossier = await self._request_json("GET", f"/entities/{safe_eid}")
+        if not isinstance(dossier, dict):
+            return {"ok": True, "dossier": dossier}
+        results = dossier.get("results") if isinstance(dossier.get("results"), list) else []
+        findings = dossier.get("findings") if isinstance(dossier.get("findings"), list) else []
+        return {
+            "ok": True,
+            "id": dossier.get("id"),
+            "kind": dossier.get("kind"),
+            "value": dossier.get("value"),
+            "riskScore": dossier.get("riskScore", 0),
+            "findingsCount": len(findings),
+            "findings": findings[:25],
+            "results": [
+                {
+                    "provider": r.get("provider"),
+                    "status": r.get("status"),
+                    "data": _compact_preview(r.get("data"), max_chars=900),
+                    "error": r.get("error"),
+                }
+                for r in results[:20]
+                if isinstance(r, dict)
+            ],
+        }
+
+    async def create_or_update_cluster(
+        self,
+        name: str,
+        card_ids: list[str],
+        color: str = "#6c8cd5",
+    ) -> dict[str, Any]:
+        clean_name = str(name or "").strip()[:80]
+        if not clean_name:
+            raise ValueError("Cluster name is required")
+        clean_ids = [str(cid).strip() for cid in (card_ids or []) if str(cid).strip()]
+        if not clean_ids:
+            raise ValueError("Cluster must contain at least one card_id")
+        raw_color = str(color or "#6c8cd5").strip()
+        clean_color = raw_color if _SAFE_HEX_COLOR_RE.match(raw_color) else "#6c8cd5"
+
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        persistable = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
+        clusters = list(persistable.get("clusters") or []) if isinstance(persistable.get("clusters"), list) else []
+
+        existing_idx = next(
+            (i for i, c in enumerate(clusters) if isinstance(c, dict) and str(c.get("name", "")).strip().lower() == clean_name.lower()),
+            None,
+        )
+        if existing_idx is not None:
+            merged_ids = list(dict.fromkeys([*(clusters[existing_idx].get("cardIds") or []), *clean_ids]))
+            cluster_obj = {
+                **clusters[existing_idx],
+                "name": clean_name,
+                "color": clean_color,
+                "cardIds": merged_ids,
+            }
+            clusters[existing_idx] = cluster_obj
+        else:
+            cluster_obj = {
+                "id": f"cl-{uuid.uuid4().hex[:8]}",
+                "name": clean_name,
+                "color": clean_color,
+                "cardIds": list(dict.fromkeys(clean_ids)),
+            }
+            clusters.append(cluster_obj)
+
+        persistable["clusters"] = clusters
+        await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+        self.board_mutated = True
+        return {"ok": True, "cluster": cluster_obj}
+
+    async def set_card_confidence(self, scores: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(scores, dict) or not scores:
+            raise ValueError("scores must be a non-empty mapping of cardId -> 0..100")
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        persistable = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
+        conf = dict(persistable.get("cardConfidence") or {}) if isinstance(persistable.get("cardConfidence"), dict) else {}
+
+        updated: dict[str, int] = {}
+        for cid, val in scores.items():
+            clean_id = str(cid).strip()
+            if not clean_id:
+                continue
+            try:
+                num = int(round(float(val)))
+            except (TypeError, ValueError):
+                continue
+            clamped = max(0, min(100, num))
+            conf[clean_id] = clamped
+            updated[clean_id] = clamped
+
+        persistable["cardConfidence"] = conf
+        await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+        self.board_mutated = True
+        return {"ok": True, "updated": updated}
+
+    async def set_card_color(self, colors: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(colors, dict) or not colors:
+            raise ValueError("colors must be a non-empty mapping of cardId -> color")
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        persistable = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
+        card_colors = dict(persistable.get("cardColors") or {}) if isinstance(persistable.get("cardColors"), dict) else {}
+
+        updated: dict[str, str] = {}
+        for cid, col in colors.items():
+            clean_id = str(cid).strip()
+            clean_col = str(col or "").strip().lower()
+            if not clean_id or clean_col not in VALID_CARD_COLORS:
+                continue
+            if clean_col == "none":
+                card_colors.pop(clean_id, None)
+            else:
+                card_colors[clean_id] = clean_col
+            updated[clean_id] = clean_col
+
+        persistable["cardColors"] = card_colors
+        await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+        self.board_mutated = True
+        return {"ok": True, "updated": updated}
+
+    async def add_geo_map_card(
+        self,
+        label: str,
+        lat: float,
+        lon: float,
+        source_node_id: str | None = None,
+    ) -> dict[str, Any]:
+        lat_f = float(lat)
+        lon_f = float(lon)
+        if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0):
+            raise ValueError("Invalid coordinates: lat must be -90..90 and lon -180..180")
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        persistable = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
+        maps = list(persistable.get("maps") or []) if isinstance(persistable.get("maps"), list) else []
+        x, y = compute_free_note_position(persistable, card_w=300.0, card_h=240.0)
+        map_obj: dict[str, Any] = {
+            "id": f"map-{uuid.uuid4().hex[:8]}",
+            "label": str(label or "Location").strip()[:120],
+            "lat": round(lat_f, 6),
+            "lon": round(lon_f, 6),
+            "x": x,
+            "y": y,
+        }
+        if source_node_id:
+            map_obj["sourceNodeId"] = validate_safe_id(source_node_id, "source_node_id")
+        maps.append(map_obj)
+        persistable["maps"] = maps
+        await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+        self.board_mutated = True
+        return {"ok": True, "map": map_obj}
+
+    async def trace_crypto_wallet(
+        self,
+        entity_id: str,
+        chain: str = "auto",
+        direction: str = "out",
+        depth: int = 1,
+        limit: int = 10,
+        min_amount: float = 0.0,
+        stop_on_known_exchanges: bool = True,
+    ) -> dict[str, Any]:
+        safe_eid = validate_safe_id(entity_id, "entity_id")
+        clean_chain = chain if chain in VALID_CRYPTO_CHAINS else "auto"
+        clean_dir = direction if direction in {"out", "in", "both"} else "out"
+        res = await self._request_json(
+            "POST",
+            f"/investigations/{self.investigation_id}/crypto/trace",
+            json={
+                "entityId": safe_eid,
+                "chain": clean_chain,
+                "direction": clean_dir,
+                "depth": max(1, min(3, int(depth))),
+                "limit": max(1, min(25, int(limit))),
+                "minAmount": max(0.0, float(min_amount)),
+                "stopOnKnownExchanges": bool(stop_on_known_exchanges),
+            },
+        )
+        self.board_mutated = True
+        return {"ok": True, "trace": res}
+
+    async def run_osint_playbook(
+        self,
+        playbook_id: str | None = None,
+        entity_id: str | None = None,
+    ) -> dict[str, Any]:
+        if not playbook_id:
+            playbooks = await self._request_json("GET", "/playbooks")
+            return {"ok": True, "playbooks": playbooks}
+        if not entity_id:
+            raise ValueError("entity_id is required when running a playbook")
+        safe_eid = validate_safe_id(entity_id, "entity_id")
+        res = await self._request_json(
+            "POST",
+            f"/playbooks/investigations/{self.investigation_id}/run",
+            json={"playbookId": str(playbook_id).strip(), "entityId": safe_eid},
+        )
+        self.board_mutated = True
+        return {"ok": True, "result": res}
+
+    async def run_pivot_scan(self, entity_id: str) -> dict[str, Any]:
+        safe_eid = validate_safe_id(entity_id, "entity_id")
+        res = await self._request_json("POST", f"/investigations/{self.investigation_id}/pivot/{safe_eid}")
+        self.board_mutated = True
+        return {"ok": True, "result": res}
+
+    async def get_case_timeline_and_correlations(self) -> dict[str, Any]:
+        timeline, correlations, evidence = await asyncio.gather(
+            self._request_json("GET", f"/investigations/{self.investigation_id}/timeline"),
+            self._request_json("GET", f"/investigations/{self.investigation_id}/correlations"),
+            self._request_json("GET", f"/investigations/{self.investigation_id}/evidence"),
+            return_exceptions=True,
+        )
+        return {
+            "ok": True,
+            "timeline": timeline if not isinstance(timeline, Exception) else None,
+            "correlations": correlations if not isinstance(correlations, Exception) else None,
+            "evidence": evidence if not isinstance(evidence, Exception) else None,
+        }
+
     # ------------------------------------------------------------------
     # Dispatcher & action trace recorder
     # ------------------------------------------------------------------
@@ -731,6 +1161,28 @@ class OxDashToolkit:
             return "Ran hidden-link correlation engine on investigation"
         if name == "create_watchlist_rule":
             return f"Created watchlist rule '{arguments.get('name')}' ({arguments.get('trigger')})"
+        if name == "list_available_providers":
+            return f"Listed {result.get('count', 0)} available OSINT providers"
+        if name == "get_entity_dossier":
+            return f"Loaded full dossier for {result.get('value') or arguments.get('entity_id')} ({result.get('findingsCount', 0)} findings)"
+        if name == "create_or_update_cluster":
+            cl = result.get("cluster") or {}
+            return f"Cluster '{cl.get('name')}' ({len(cl.get('cardIds') or [])} cards)"
+        if name == "set_card_confidence":
+            return f"Updated confidence on {len(result.get('updated') or {})} card(s)"
+        if name == "set_card_color":
+            return f"Tagged {len(result.get('updated') or {})} card(s) with accent color"
+        if name == "add_geo_map_card":
+            return f"Pinned geo map card '{arguments.get('label')}'"
+        if name == "trace_crypto_wallet":
+            tr = result.get("trace") or {}
+            return f"Traced {tr.get('chain', 'crypto')} wallet: +{tr.get('nodesAdded', 0)} wallets, +{tr.get('edgesAdded', 0)} flows"
+        if name == "run_osint_playbook":
+            return f"OSINT playbook '{arguments.get('playbook_id') or 'list'}'"
+        if name == "run_pivot_scan":
+            return f"Ran deep pivot scan on {arguments.get('entity_id')}"
+        if name == "get_case_timeline_and_correlations":
+            return "Loaded case timeline, evidence, and cross-case correlations"
         return f"Executed {name}"
 
     async def execute_tool(
@@ -749,6 +1201,16 @@ class OxDashToolkit:
             "add_board_note": self.add_board_note,
             "correlate_hidden_links": self.correlate_hidden_links,
             "create_watchlist_rule": self.create_watchlist_rule,
+            "list_available_providers": self.list_available_providers,
+            "get_entity_dossier": self.get_entity_dossier,
+            "create_or_update_cluster": self.create_or_update_cluster,
+            "set_card_confidence": self.set_card_confidence,
+            "set_card_color": self.set_card_color,
+            "add_geo_map_card": self.add_geo_map_card,
+            "trace_crypto_wallet": self.trace_crypto_wallet,
+            "run_osint_playbook": self.run_osint_playbook,
+            "run_pivot_scan": self.run_pivot_scan,
+            "get_case_timeline_and_correlations": self.get_case_timeline_and_correlations,
         }
 
         handler = dispatch.get(name)
