@@ -403,7 +403,7 @@ export default function SettingsPage() {
             <ShieldCheck className="h-4 w-4 text-emerald-400" />
             <h2 className="mt-3 text-sm font-semibold text-white">Карты без API-ключей</h2>
             <p className="mt-1.5 text-xs leading-5 text-zinc-400">
-              2D/3D гео-карты и общая карта расследования используют бесплатные тайлы OpenStreetMap в тёмном оформлении — без ограничений и платных ключей.
+              Геокарты используют OpenFreeMap и данные OpenStreetMap. API-ключ не требуется; карта загружается через интернет.
             </p>
           </section>
         </aside>

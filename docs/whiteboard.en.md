@@ -33,8 +33,8 @@ The infinite `OsintWhiteboard` (`apps/web/src/components/whiteboard/osint-whiteb
 
 ## Geographic maps, analytics and layout
 
-- **Map card (`2D | 3D`)**: CartoDB Dark Matter tiles, flat 2D and tilted 3D views, coordinate copying and an OpenStreetMap link.
-- **Investigation map**: the map button in the right panel opens all board points on one 2D/3D world map with route arcs, a **distance calculator (Haversine)** and estimated flight and driving times.
+- **Map card (`2D | 3D`)**: OpenFreeMap with OpenStreetMap data, 3D buildings where available, coordinate copying and a Google Maps link. An internet connection is required; no API key is needed.
+- **Investigation map**: an interactive map of all points with links to their board cards and Google Maps, straight-line distance and approximate travel times.
 - **Tidy**: the grid button in the right panel (`LayoutGrid`) arranges root entities, results, maps, related nodes and notes without overlap, then fits the view.
 - Graph analytics
   - **Shortest path**: select 2 cards and press the branching icon (`GitBranch`) in the right panel. The path is highlighted in amber.
@@ -45,7 +45,7 @@ The infinite `OsintWhiteboard` (`apps/web/src/components/whiteboard/osint-whiteb
 
 ## Layout and matches
 
-The **Tidy** action groups related entities and places provider results near their source cards. The layout uses visible card sizes and manual links. Notes keep their positions. To keep another card in place, choose **Pin card during layout** from its context menu. Pins and positions are saved with the board, and Undo restores the previous arrangement.
+The **Tidy** action groups related entities and places reports and maps below the entity graph. The layout uses visible card sizes and manual links. Notes keep their positions. To keep another card in place, choose **Pin card during layout** from its context menu. Pins and positions are saved with the board, and Undo restores the previous arrangement.
 
 When an entity has three or more results, they are collapsed into a counter on its card. Select the counter to expand them. The shared-fields badge counts identical fields reported by several providers. Full results remain available in their original cards.
 

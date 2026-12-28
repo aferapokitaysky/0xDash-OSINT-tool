@@ -2,6 +2,31 @@
 @tailwind components;
 @tailwind utilities;
 
+.investigation-map-marker {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.investigation-map-marker::after {
+  content: '';
+  display: block;
+  width: 22px;
+  height: 22px;
+  border: 3px solid #f4f7ff;
+  border-radius: 50% 50% 50% 0;
+  background: #6689e4;
+  box-shadow: 0 3px 12px #000a;
+  transform: rotate(-45deg);
+}
+.investigation-map-marker.is-selected::after { background: #f0b84b; }
+.investigation-map-marker:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+.maplibregl-ctrl-group { background: #1c2028; border: 1px solid #ffffff26; }
+.maplibregl-ctrl-group button + button { border-color: #ffffff26; }
+.maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+
 @layer base {
   :root {
     --background: 240 5% 8%;

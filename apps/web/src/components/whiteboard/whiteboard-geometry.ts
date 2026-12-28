@@ -165,7 +165,7 @@ export function flattenEntries(data: unknown, prefix = '', depth = 0): Array<[st
 export const CARD_DIMS = {
   entity: { w: 244, h: 72 },
   result: { w: 320, h: 292 },
-  map: { w: 300, h: 218 },
+  map: { w: 300, h: 225 },
   note: { w: 256, h: 168 },
 } as const;
 
