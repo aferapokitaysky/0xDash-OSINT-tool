@@ -1344,7 +1344,8 @@ export function OsintWhiteboard({
     if (e.button === 2 && e.target !== e.currentTarget) return;
 
     if (e.button === 1 || e.button === 2 || (e.button === 0 && effectiveTool === 'pan')) {
-      if (e.button === 1) e.preventDefault();
+      if (e.button !== 2) e.preventDefault();
+      window.getSelection()?.removeAllRanges();
       panDragRef.current = { startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y, button: e.button, moved: false };
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
@@ -1355,6 +1356,8 @@ export function OsintWhiteboard({
     const world = screenToWorld(e.clientX, e.clientY);
 
     if (e.button === 0 && effectiveTool === 'draw') {
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
       const stroke: BoardStroke = { id: `str-${Date.now()}`, color: penColor, width: 2.5, points: [[world.x, world.y]] };
       setActiveStroke(stroke);
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1362,6 +1365,8 @@ export function OsintWhiteboard({
     }
 
     if (e.button === 0) {
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
       setConnectingFrom(null);
       setSelectedEdgeId(null);
       // Shift + LMB drag on empty canvas performs marquee box-selection;
@@ -1517,7 +1522,11 @@ export function OsintWhiteboard({
   function startCardDrag(e: React.PointerEvent, id: string) {
     if (e.button === 2) return;
     if (effectiveTool === 'pan' || effectiveTool === 'draw') return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('input, textarea, select, button, a, .wb-selectable')) return;
+    e.preventDefault();
     e.stopPropagation();
+    window.getSelection()?.removeAllRanges();
     setContextMenu(null);
     setDropSpawnMenu(null);
     setSelectedEdgeId(null);
@@ -1561,6 +1570,11 @@ export function OsintWhiteboard({
       origins[sid] = resolvedPositions[sid] ?? { x: 100, y: 100 };
     }
     groupDragRef.current = { startX: e.clientX, startY: e.clientY, origins, moved: false };
+    try {
+      containerRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if synthetic event
+    }
   }
 
   function onCardContextMenu(e: React.MouseEvent, id: string) {
@@ -2059,7 +2073,7 @@ export function OsintWhiteboard({
             void handleFileIntelUpload(file, world);
           }
         }}
-        className={`relative h-full w-full overscroll-none touch-none ${fileDragOver ? 'ring-2 ring-inset ring-[#6c8cd5]' : ''} ${isMoving ? 'wb-moving' : ''} ${effectiveTool === 'connect' || connectingFrom || dragConnect || effectiveTool === 'draw'
+        className={`wb-canvas select-none relative h-full w-full overscroll-none touch-none ${fileDragOver ? 'ring-2 ring-inset ring-[#6c8cd5]' : ''} ${isMoving ? 'wb-moving' : ''} ${effectiveTool === 'connect' || connectingFrom || dragConnect || effectiveTool === 'draw'
             ? 'cursor-crosshair'
             : 'cursor-grab active:cursor-grabbing'
           }`}
@@ -2488,7 +2502,7 @@ export function OsintWhiteboard({
                     </button>
                   </div>
                 </div>
-                <div onPointerDown={(e) => e.stopPropagation()} className="wb-scroll max-h-[155px] overflow-y-auto px-3 py-2 text-[11px] select-text cursor-text">
+                <div className="wb-scroll max-h-[155px] overflow-y-auto px-3 py-2 text-[11px] select-none">
                   {(() => {
                     const rawData = rc.result.data as Record<string, unknown> | undefined;
                     const shot = typeof rawData?.screenshot_url === 'string'
@@ -2520,7 +2534,10 @@ export function OsintWhiteboard({
                   {rc.result.error ? (
                     <p className="text-rose-300/90 font-mono text-[10px]">{rc.result.error}</p>
                   ) : showRaw ? (
-                    <pre className="whitespace-pre-wrap break-all font-mono text-[10px] text-zinc-300">
+                    <pre
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="wb-selectable cursor-text whitespace-pre-wrap break-all font-mono text-[10px] text-zinc-300"
+                    >
                       {JSON.stringify(rc.result.data ?? {}, null, 2)}
                     </pre>
                   ) : rows.length === 0 ? (
@@ -2528,17 +2545,40 @@ export function OsintWhiteboard({
                   ) : (
                     <dl className="space-y-1.5">
                       {rows.map(([k, v], i) => (
-                        <div key={`${k}-${i}`} className="border-b border-white/[0.04] pb-1 last:border-0">
-                          <dt className="truncate font-mono text-[9.5px] text-zinc-500" title={k}>{k}</dt>
-                          <dd className="mt-0.5 break-all font-mono text-[10.5px] text-zinc-200">
-                            {/^https?:\/\/\S+$/i.test(v) ? (
-                              <a href={v} target="_blank" rel="noopener noreferrer" className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white">
-                                {v}
-                              </a>
-                            ) : (
-                              v
-                            )}
-                          </dd>
+                        <div
+                          key={`${k}-${i}`}
+                          className="group/row flex items-start justify-between gap-2 border-b border-white/[0.04] pb-1 last:border-0"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <dt className="truncate font-mono text-[9.5px] text-zinc-500" title={k}>{k}</dt>
+                            <dd className="mt-0.5 break-all font-mono text-[10.5px] text-zinc-200">
+                              {/^https?:\/\/\S+$/i.test(v) ? (
+                                <a
+                                  href={v}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
+                                >
+                                  {v}
+                                </a>
+                              ) : (
+                                v
+                              )}
+                            </dd>
+                          </div>
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(v);
+                              showToast(`Скопировано: ${k}`);
+                            }}
+                            title="Скопировать значение"
+                            className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/row:opacity-100"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
                         </div>
                       ))}
                     </dl>

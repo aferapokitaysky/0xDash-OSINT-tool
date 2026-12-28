@@ -81,6 +81,20 @@
   box-shadow: 0 14px 36px -18px rgba(0, 0, 0, 0.6);
 }
 
+.wb-canvas,
+.wb-card {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.wb-canvas input,
+.wb-canvas textarea,
+.wb-canvas [contenteditable="true"],
+.wb-canvas .wb-selectable {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .wb-card {
   background: #18181b;
   border: 1px solid rgba(255, 255, 255, 0.09);
@@ -127,6 +141,13 @@
 .wb-anchor-on:before {
   transform: scale(1.6);
   background: #98aee2;
+}
+
+.wb-moving,
+.wb-moving * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: grabbing !important;
 }
 
 .wb-moving .wb-card,
