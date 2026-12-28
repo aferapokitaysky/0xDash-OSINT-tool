@@ -1,13 +1,14 @@
 import {
   BaseProvider,
+  ProviderAuthError,
   ProviderMetadata,
+  ProviderRateLimitError,
   ProviderRunContext,
   ProviderRunResult,
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
 import axios from 'axios';
 import { z } from 'zod';
-import { ProviderRateLimitError } from '@osint/plugin-sdk';
 import { detectCryptoChain } from './crypto-address.util';
 
 const ETH_MAINNET_CHAIN_ID = 1;
@@ -56,7 +57,7 @@ export class EtherscanProvider extends BaseProvider {
     const addressLower = address.toLowerCase();
     const relatedEntities = [
       ...nativeTxs
-        .filter((tx) => tx.isError === '0')
+        .filter((tx) => tx.isError !== '1')
         .map((tx) => this.toRelation(tx, addressLower)),
       ...tokenTxs.map((tx) => this.toRelation(tx, addressLower)),
     ].filter((r): r is NonNullable<typeof r> => r !== null);
@@ -112,8 +113,9 @@ export class EtherscanProvider extends BaseProvider {
     if (body.status !== '1') {
       const detail = typeof body.result === 'string' ? body.result : body.message;
       if (/rate limit|too many requests/i.test(detail)) throw new ProviderRateLimitError('etherscan');
+      if (/invalid api key|missing.*api key/i.test(detail)) throw new ProviderAuthError('etherscan', detail);
       if (Array.isArray(body.result) && body.result.length === 0) return { ...body, result: body.result };
-      throw new Error('Etherscan rejected the request');
+      throw new Error(`Etherscan error: ${detail || 'request rejected'}`);
     }
     return { ...body, result: body.result };
   }

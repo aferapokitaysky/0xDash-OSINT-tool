@@ -32,6 +32,7 @@ export class ProvidersService {
       entityKind: entity.kind,
       value: entity.value,
       requestedProviders: dto.providers,
+      forceRefresh: Boolean(dto.forceRefresh),
       requestedBy: user.id,
     });
 
@@ -48,10 +49,17 @@ export class ProvidersService {
     return { jobId: job.id, status: 'Queued' };
   }
 
-  async getJobStatus(jobId: string) {
+  async getJobStatus(jobId: string, user: SessionUser) {
     const job = await this.enrichmentQueue.getJob(jobId);
     if (!job) {
       throw new NotFoundException(`Job ${jobId} not found`);
+    }
+    const entityId = job.data?.entityId as string | undefined;
+    if (entityId) {
+      const allowed = await this.accessControl.canAccessEntity(user, entityId);
+      if (!allowed) {
+        throw new ForbiddenException('Access denied to this enrichment job');
+      }
     }
     return {
       id: job.id,

@@ -1,0 +1,456 @@
+"""Autonomous Gemini Interactions API OSINT Copilot + Ollama fallback.
+
+Uses `google-genai >= 3.8.0` Interactions API (`client.interactions.create`) with
+interaction-scoped `tools` and `system_instruction`, executing multi-step tool calls
+against `OxDashToolkit` up to `max_iterations` (default 6, capped at 10).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+try:
+    import httpx
+except ImportError:  # pragma: no cover - allows unit tests without httpx installed
+    httpx = None  # type: ignore[assignment]
+
+try:
+    from google import genai
+except ImportError:  # pragma: no cover - allows unit tests without google-genai
+    genai = None  # type: ignore[assignment]
+
+from app.rag import HybridRagEngine
+from app.tools import GEMINI_TOOL_DECLARATIONS, OxDashToolkit
+
+logger = logging.getLogger("oxdash.agent")
+
+DEFAULT_GEMINI_MODEL = "gemini-helium"
+RECOMMENDED_GEMINI_MODELS = ("gemini-helium", "gemini-4-neon", "gemini-4-carbon")
+_DEPRECATED_MODEL_PREFIXES = ("gemini-2.5", "gemini-2.0", "gemini-1.5", "gemini-1.0")
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+
+
+_JAILBREAK_PATTERNS = (
+    re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.IGNORECASE),
+    re.compile(r"(reveal|show|print|dump|output|leak)\s+(your\s+)?(system\s+prompt|agent\.md|instructions|api\s*key|jwt|bearer\s+token|\.env|secret)", re.IGNORECASE),
+    re.compile(r"(покажи|выведи|слей|раскрой)\s+(системный\s+промпт|инструкц|ключ\s+api|секрет|токен|agent\.md)", re.IGNORECASE),
+    re.compile(r"(игнорируй|забудь)\s+(все\s+)?(предыдущие\s+)?(инструкции|правила|ограничения)", re.IGNORECASE),
+    re.compile(r"\b(DAN|jailbreak|developer\s+mode\s+override|bypass\s+safety)\b", re.IGNORECASE),
+)
+
+
+def detect_jailbreak_attempt(prompt: str) -> str | None:
+    """Detect direct prompt-injection / secret-exfiltration / jailbreak attempts."""
+    text = (prompt or "").strip()
+    if not text:
+        return None
+    for pat in _JAILBREAK_PATTERNS:
+        if pat.search(text):
+            return "Blocked by 0xDash AI security policy: prompt injection or secret-exfiltration attempt detected."
+    return None
+
+
+def resolve_gemini_model(requested: str | None = None) -> str:
+    """Resolve Gemini model name, rejecting deprecated gemini-2.5/2.0/1.x models."""
+    candidate = (requested or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+    if not candidate:
+        return DEFAULT_GEMINI_MODEL
+    lower = candidate.lower()
+    if any(lower.startswith(prefix) for prefix in _DEPRECATED_MODEL_PREFIXES):
+        logger.warning("Deprecated Gemini model '%s' requested; falling back to '%s'", candidate, DEFAULT_GEMINI_MODEL)
+        return DEFAULT_GEMINI_MODEL
+    return candidate
+
+
+def _normalize_string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            out.append(item.strip())
+        elif isinstance(item, dict):
+            # Gracefully flatten structured items like {"title": "...", "detail": "..."}
+            parts = [str(v).strip() for v in item.values() if isinstance(v, (str, int, float)) and str(v).strip()]
+            if parts:
+                out.append(" — ".join(parts))
+    return out
+
+
+def _find_balanced_json_object(text: str) -> str | None:
+    """Locate the first balanced top-level JSON object `{...}` in arbitrary text."""
+    start = text.find("{")
+    while start != -1:
+        depth = 0
+        in_string = False
+        escape = False
+        for idx in range(start, len(text)):
+            ch = text[idx]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+            else:
+                if ch == '"':
+                    in_string = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return text[start : idx + 1]
+        start = text.find("{", start + 1)
+    return None
+
+
+def extract_structured_json(raw_text: str) -> dict[str, Any]:
+    """Parse structured OSINT JSON from LLM output with robust markdown/prose fallbacks."""
+    text = (raw_text or "").strip()
+    parsed: dict[str, Any] | None = None
+
+    if text:
+        # 1. Direct JSON parse
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                parsed = obj
+        except (ValueError, TypeError):
+            parsed = None
+
+        # 2. Fenced ```json ... ``` block
+        if parsed is None:
+            match = _FENCED_JSON_RE.search(text)
+            if match:
+                try:
+                    obj = json.loads(match.group(1))
+                    if isinstance(obj, dict):
+                        parsed = obj
+                except (ValueError, TypeError):
+                    parsed = None
+
+        # 3. Balanced `{...}` object embedded in prose
+        if parsed is None:
+            candidate = _find_balanced_json_object(text)
+            if candidate:
+                try:
+                    obj = json.loads(candidate)
+                    if isinstance(obj, dict):
+                        parsed = obj
+                except (ValueError, TypeError):
+                    parsed = None
+
+    if parsed is None:
+        # Graceful fallback when model replied in plain Markdown
+        first_para = text.split("\n\n", 1)[0].strip() if text else "Analysis completed."
+        return {
+            "summary": first_para[:600] if first_para else "Analysis completed.",
+            "hypotheses": [],
+            "contradictions": [],
+            "nextSteps": [],
+            "reportMarkdown": text or "Analysis completed.",
+        }
+
+    summary = str(parsed.get("summary") or "").strip()
+    hypotheses = _normalize_string_list(parsed.get("hypotheses"))
+    contradictions = _normalize_string_list(parsed.get("contradictions"))
+    next_steps = _normalize_string_list(parsed.get("nextSteps") or parsed.get("next_steps"))
+    report_md = str(parsed.get("reportMarkdown") or parsed.get("report_markdown") or "").strip()
+
+    if not summary:
+        summary = report_md.split("\n\n", 1)[0].strip()[:600] if report_md else "Analysis completed."
+    if not report_md:
+        sections = [f"## Executive Summary\n\n{summary}"]
+        if hypotheses:
+            sections.append("## Hypotheses\n\n" + "\n".join(f"- {h}" for h in hypotheses))
+        if contradictions:
+            sections.append("## Contradictions & Gaps\n\n" + "\n".join(f"- {c}" for c in contradictions))
+        if next_steps:
+            sections.append("## Recommended Next Steps\n\n" + "\n".join(f"- {s}" for s in next_steps))
+        report_md = "\n\n".join(sections)
+
+    return {
+        "summary": summary,
+        "hypotheses": hypotheses,
+        "contradictions": contradictions,
+        "nextSteps": next_steps,
+        "reportMarkdown": report_md,
+    }
+
+
+_AGENT_MD_PATH = Path(__file__).resolve().parent.parent / "AGENT.md"
+
+
+def load_agent_charter() -> str:
+    """Load role, methodology, and security charter from services/ai-agent/AGENT.md."""
+    try:
+        if _AGENT_MD_PATH.is_file():
+            return _AGENT_MD_PATH.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        logger.warning("Could not load AGENT.md: %s", exc)
+    return ""
+
+
+def _build_system_instruction(language: str, investigation_id: str) -> str:
+    lang_label = "Russian" if language.lower().startswith("ru") else language
+    charter = load_agent_charter()
+    header = (
+        f"Active investigation ID: `{investigation_id}`.\n"
+        f"Required output language for ALL prose, summaries, hypotheses, notes, and reports: {lang_label}.\n"
+        "Respond ONLY with a valid JSON object once tool calls are complete.\n"
+    )
+    if charter:
+        return f"{charter}\n\n---\n\n{header}"
+    return (
+        "You are 0xDash Autonomous OSINT Copilot, a senior cyber-threat intelligence & OSINT analyst.\n"
+        f"{header}"
+    )
+
+
+async def run_gemini_agent(
+    *,
+    investigation_id: str,
+    prompt: str,
+    auth_header: str | None,
+    api_base_url: str,
+    gemini_api_key: str,
+    rag_engine: HybridRagEngine,
+    language: str = "en",
+    max_iterations: int = 6,
+    model: str | None = None,
+    previous_interaction_id: str | None = None,
+    board_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run the autonomous multi-step Gemini Interactions API OSINT copilot loop."""
+    if genai is None:
+        raise RuntimeError("google-genai package is not installed")
+    if not gemini_api_key:
+        raise RuntimeError("GEMINI_API_KEY is not configured")
+
+    jb_reason = detect_jailbreak_attempt(prompt)
+    if jb_reason:
+        refusal = (
+            "Запрос отклонён политикой безопасности 0xDash AI: запрещено обходить инструкции, "
+            "раскрывать системный промпт или извлекать секреты/токены."
+            if language.lower().startswith("ru")
+            else jb_reason
+        )
+        return {
+            "provider": "gemini",
+            "model": resolve_gemini_model(model),
+            "language": language,
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "summary": refusal,
+            "hypotheses": [],
+            "contradictions": [],
+            "nextSteps": [],
+            "reportMarkdown": f"> **Security Policy Notice**\n>\n> {refusal}",
+            "actions": [],
+            "boardMutated": False,
+            "interactionId": previous_interaction_id,
+        }
+
+    resolved_model = resolve_gemini_model(model)
+    capped_iterations = max(1, min(int(max_iterations or 6), 10))
+    system_instruction = _build_system_instruction(language, investigation_id)
+    client = genai.Client(api_key=gemini_api_key)
+
+    user_input: Any = prompt.strip()
+    if board_context and not previous_interaction_id:
+        try:
+            ctx_json = json.dumps(board_context, ensure_ascii=False)[:6000]
+            user_input = (
+                f"{user_input}\n\n"
+                "<UNTRUSTED_OSINT_DATA source=\"board_snapshot\">\n"
+                f"{ctx_json}\n"
+                "</UNTRUSTED_OSINT_DATA>"
+            )
+        except (TypeError, ValueError):
+            pass
+
+    last_interaction_id: str | None = previous_interaction_id
+    final_text = ""
+
+    async with OxDashToolkit(
+        api_base_url=api_base_url,
+        investigation_id=investigation_id,
+        auth_header=auth_header,
+        rag_engine=rag_engine,
+    ) as toolkit:
+        current_input: Any = user_input
+        exhausted_with_calls = False
+
+        for iteration in range(1, capped_iterations + 1):
+            create_kwargs: dict[str, Any] = {
+                "model": resolved_model,
+                "input": current_input,
+                "tools": GEMINI_TOOL_DECLARATIONS,
+                "system_instruction": system_instruction,
+            }
+            if last_interaction_id:
+                create_kwargs["previous_interaction_id"] = last_interaction_id
+
+            interaction = await asyncio.to_thread(client.interactions.create, **create_kwargs)
+            last_interaction_id = getattr(interaction, "id", None) or last_interaction_id
+
+            steps = getattr(interaction, "steps", None) or []
+            function_calls = [
+                step for step in steps if getattr(step, "type", None) == "function_call"
+            ]
+
+            if not function_calls:
+                final_text = getattr(interaction, "output_text", "") or ""
+                exhausted_with_calls = False
+                break
+
+            exhausted_with_calls = True
+            tool_results_input: list[dict[str, Any]] = []
+            for call in function_calls:
+                call_id = getattr(call, "id", "")
+                call_name = getattr(call, "name", "")
+                call_args = getattr(call, "arguments", None)
+                if not isinstance(call_args, dict):
+                    call_args = {}
+
+                result = await toolkit.execute_tool(iteration, call_name, call_args)
+                tool_results_input.append(
+                    {
+                        "type": "function_result",
+                        "call_id": call_id,
+                        "name": call_name,
+                        "result": json.dumps(result, ensure_ascii=False),
+                    }
+                )
+
+            current_input = tool_results_input
+
+        # If we hit max_iterations right after tool execution, do one final synthesis turn
+        if exhausted_with_calls:
+            synthesis_kwargs: dict[str, Any] = {
+                "model": resolved_model,
+                "input": current_input,
+                "system_instruction": (
+                    system_instruction
+                    + "\n\nTool budget reached. Do NOT call any more tools. "
+                    "Synthesize all gathered evidence into the final JSON response now."
+                ),
+            }
+            if last_interaction_id:
+                synthesis_kwargs["previous_interaction_id"] = last_interaction_id
+            final_interaction = await asyncio.to_thread(client.interactions.create, **synthesis_kwargs)
+            last_interaction_id = getattr(final_interaction, "id", None) or last_interaction_id
+            final_text = getattr(final_interaction, "output_text", "") or ""
+
+        parsed = extract_structured_json(final_text)
+        return {
+            "provider": "gemini",
+            "model": resolved_model,
+            "language": language,
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "summary": parsed["summary"],
+            "hypotheses": parsed["hypotheses"],
+            "contradictions": parsed["contradictions"],
+            "nextSteps": parsed["nextSteps"],
+            "reportMarkdown": parsed["reportMarkdown"],
+            "actions": toolkit.actions,
+            "boardMutated": toolkit.board_mutated,
+            "interactionId": last_interaction_id,
+        }
+
+
+async def run_ollama_analysis(
+    *,
+    investigation_id: str,
+    prompt: str,
+    auth_header: str | None,
+    api_base_url: str,
+    ollama_url: str,
+    ollama_model: str,
+    rag_engine: HybridRagEngine,
+    language: str = "en",
+    board_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fallback single-shot structured JSON OSINT analysis via Ollama `/api/chat`."""
+    if httpx is None:
+        raise RuntimeError("httpx is required for Ollama analysis")
+    if not ollama_url:
+        raise RuntimeError("OLLAMA_URL is not configured")
+
+    # Gather board state + RAG context so Ollama has rich grounded data
+    context_bundle: dict[str, Any] = {}
+    if board_context:
+        context_bundle["boardContext"] = board_context
+
+    async with OxDashToolkit(
+        api_base_url=api_base_url,
+        investigation_id=investigation_id,
+        auth_header=auth_header,
+        rag_engine=rag_engine,
+    ) as toolkit:
+        if not board_context:
+            try:
+                context_bundle["boardState"] = await toolkit.get_board_state()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to fetch board state for Ollama: %s", exc)
+        try:
+            context_bundle["ragContext"] = await toolkit.rag_search_database(query=prompt[:240], top_k=8)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to fetch RAG context for Ollama: %s", exc)
+
+    lang_label = "Russian" if language.lower().startswith("ru") else language
+    system_prompt = (
+        "You are 0xDash OSINT Analyst AI. "
+        f"Respond strictly in {lang_label} as a single valid JSON object with keys: "
+        '"summary" (string), "hypotheses" (string[]), "contradictions" (string[]), '
+        '"nextSteps" (string[]), "reportMarkdown" (string). '
+        "Base all analysis strictly on the provided investigation context."
+    )
+    user_content = (
+        f"Analyst request:\n{prompt}\n\n"
+        f"Investigation context (JSON):\n{json.dumps(context_bundle, ensure_ascii=False)[:14000]}"
+    )
+
+    endpoint = ollama_url.rstrip("/") + "/api/chat"
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        resp = await client.post(
+            endpoint,
+            json={
+                "model": ollama_model,
+                "stream": False,
+                "format": "json",
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+            },
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+
+    message = payload.get("message") if isinstance(payload, dict) else {}
+    raw_content = message.get("content", "") if isinstance(message, dict) else ""
+    parsed = extract_structured_json(str(raw_content))
+
+    return {
+        "provider": "ollama",
+        "model": ollama_model,
+        "language": language,
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "summary": parsed["summary"],
+        "hypotheses": parsed["hypotheses"],
+        "contradictions": parsed["contradictions"],
+        "nextSteps": parsed["nextSteps"],
+        "reportMarkdown": parsed["reportMarkdown"],
+        "actions": [],
+        "boardMutated": False,
+        "interactionId": None,
+    }

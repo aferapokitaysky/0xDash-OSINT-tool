@@ -184,7 +184,16 @@ export class AuthService implements OnModuleInit {
       this.prisma.user.findUnique({ where: { id: userId } }),
       this.prisma.investigation.count({ where: { ownerId: userId } }),
       this.prisma.entity.count({ where: { createdById: userId } }),
-      this.prisma.entityRelation.count(),
+      this.prisma.entityRelation.count({
+        where: {
+          OR: [
+            { from: { createdById: userId } },
+            { to: { createdById: userId } },
+            { from: { investigations: { some: { investigation: { ownerId: userId } } } } },
+            { to: { investigations: { some: { investigation: { ownerId: userId } } } } },
+          ],
+        },
+      }),
       this.prisma.session.findFirst({
         where: { userId },
         orderBy: { createdAt: 'desc' },
@@ -201,7 +210,7 @@ export class AuthService implements OnModuleInit {
       role: user.role,
       twoFactorEnabled: user.twoFactorEnabled,
       createdAt: user.createdAt.toISOString(),
-      lastLoginAt: (lastSession?.createdAt ?? user.updatedAt).toISOString(),
+      lastLoginAt: (user.lastLoginAt ?? lastSession?.createdAt ?? user.updatedAt).toISOString(),
       stats: { boards, entities, relations },
     };
   }

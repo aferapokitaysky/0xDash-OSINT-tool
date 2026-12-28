@@ -214,12 +214,16 @@ function parsePdfMetadata(buf: Buffer): Record<string, string | number> {
 
 function parseOfficeCoreXml(buf: Buffer): Record<string, string | number> {
   const metadata: Record<string, string | number> = {};
+  const LOCAL_HEADER_SIG = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+  const DATA_DESC_SIG = Buffer.from([0x50, 0x4b, 0x07, 0x08]);
+  const CENTRAL_DIR_SIG = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
   // Scan ZIP local file headers (PK\x03\x04) for docProps/core.xml
   let off = 0;
   while (off + 30 < buf.length) {
     if (buf[off] !== 0x50 || buf[off + 1] !== 0x4b || buf[off + 2] !== 0x03 || buf[off + 3] !== 0x04) {
       break;
     }
+    const flags = buf.readUInt16LE(off + 6);
     const compression = buf.readUInt16LE(off + 8);
     const compressedSize = buf.readUInt32LE(off + 18);
     const uncompressedSize = buf.readUInt32LE(off + 22);
@@ -230,9 +234,33 @@ function parseOfficeCoreXml(buf: Buffer): Record<string, string | number> {
     if (dataStart > buf.length) break;
     const entryName = buf.subarray(nameStart, nameStart + nameLen).toString('utf8');
 
-    if (entryName === 'docProps/core.xml' && compressedSize > 0 && compressedSize < 262_144 && uncompressedSize < 524_288 && dataStart + compressedSize <= buf.length) {
+    const hasDataDescriptor = (flags & 0x08) !== 0 && compressedSize === 0;
+    let effectiveCompSize = compressedSize;
+    let nextOff = dataStart + compressedSize;
+
+    if (hasDataDescriptor) {
+      const nextLocal = buf.indexOf(LOCAL_HEADER_SIG, dataStart);
+      const nextCentral = buf.indexOf(CENTRAL_DIR_SIG, dataStart);
+      const nextDesc = buf.indexOf(DATA_DESC_SIG, dataStart);
+      const boundaryCandidates = [nextLocal, nextCentral].filter((idx) => idx !== -1);
+      const nextBoundary = boundaryCandidates.length > 0 ? Math.min(...boundaryCandidates) : -1;
+      if (nextDesc !== -1 && (nextBoundary === -1 || nextDesc < nextBoundary)) {
+        effectiveCompSize = nextDesc - dataStart;
+      } else if (nextBoundary !== -1) {
+        effectiveCompSize = nextBoundary - dataStart;
+      }
+      nextOff = nextLocal !== -1 ? nextLocal : buf.length;
+    }
+
+    if (
+      entryName === 'docProps/core.xml' &&
+      effectiveCompSize > 0 &&
+      effectiveCompSize < 262_144 &&
+      uncompressedSize < 524_288 &&
+      dataStart + effectiveCompSize <= buf.length
+    ) {
       try {
-        const rawEntry = buf.subarray(dataStart, dataStart + compressedSize);
+        const rawEntry = buf.subarray(dataStart, dataStart + effectiveCompSize);
         const xml = (compression === 8 ? inflateRawSync(rawEntry, { maxOutputLength: 524_288 }) : rawEntry).toString('utf8');
         const tags: Array<[string, string]> = [
           ['dc:title', 'doc_title'],
@@ -253,8 +281,8 @@ function parseOfficeCoreXml(buf: Buffer): Record<string, string | number> {
       break;
     }
 
-    if (compressedSize === 0) break;
-    off = dataStart + compressedSize;
+    if (nextOff <= off) break;
+    off = nextOff;
   }
   return metadata;
 }

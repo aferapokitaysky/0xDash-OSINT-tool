@@ -2,6 +2,8 @@ import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards, Req, Quer
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { InvestigationsService } from './investigations.service';
 import { GraphService } from './graph.service';
+import { GraphCorrelatorService } from './graph-correlator.service';
+import { SearchService } from '../search/search.service';
 import { AuthGuard } from '@nestjs/passport';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -23,6 +25,8 @@ export class InvestigationsController {
   constructor(
     private readonly investigationsService: InvestigationsService,
     private readonly graphService: GraphService,
+    private readonly graphCorrelatorService: GraphCorrelatorService,
+    private readonly searchService: SearchService,
   ) {}
 
   @Get(':id/graph/computed')
@@ -43,8 +47,10 @@ export class InvestigationsController {
   @Post(':id/graph')
   @Roles(Role.ANALYST, Role.ADMIN)
   @ApiOperation({ summary: 'Save investigation graph state' })
-  saveGraph(@Param('id') id: string, @Body() data: any, @Req() req: Request) {
-    return this.graphService.saveState(id, data, req.user as any);
+  async saveGraph(@Param('id') id: string, @Body() data: any, @Req() req: Request) {
+    const saved = await this.graphService.saveState(id, data, req.user as any);
+    void this.searchService.indexInvestigation(id).catch(() => {});
+    return saved;
   }
 
   @Post()
@@ -131,6 +137,13 @@ export class InvestigationsController {
   @ApiOperation({ summary: 'Find cross-case entity correlations with other accessible investigations' })
   getCorrelations(@Param('id') id: string, @Req() req: Request) {
     return this.investigationsService.getCorrelations(id, req.user as any);
+  }
+
+  @Post(':id/correlate-hidden')
+  @Roles(Role.ADMIN, Role.ANALYST)
+  @ApiOperation({ summary: 'Automatically discover hidden inferred_link connections (trackers, favicon, SSL, ASN, PGP, NS)' })
+  correlateHidden(@Param('id') id: string, @Req() req: Request) {
+    return this.graphCorrelatorService.correlateHiddenLinks(id, req.user as any);
   }
 
   @Post(':id/pivot/:entityId')

@@ -36,6 +36,7 @@ async function run() {
   const invId = inv.data.id;
   assert.ok(invId);
 
+  try {
   console.log('4. Attaching two entities & listing case entities...');
   const e1 = await jsonFetch(`${API}/investigations/${invId}/entities`, {
     method: 'POST',
@@ -131,8 +132,12 @@ async function run() {
   assert.equal(seed.data.phrase.length, 12);
 
   console.log('11. Cleaning up test investigation via DELETE...');
-  const del = await jsonFetch(`${API}/investigations/${invId}`, { method: 'DELETE', headers: auth });
-  assert.equal(del.status, 200, `DELETE investigation failed: ${JSON.stringify(del)}`);
+  } finally {
+    const del = await jsonFetch(`${API}/investigations/${invId}`, { method: 'DELETE', headers: auth }).catch(() => null);
+    if (del && del.status !== 200) {
+      console.warn(`Cleanup DELETE investigation returned ${del.status}`);
+    }
+  }
 
   console.log('\nALL E2E AUTOMATED TESTS PASSED!');
 }

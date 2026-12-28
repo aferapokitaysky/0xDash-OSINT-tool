@@ -2,7 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { api, AuthTokens } from '@/lib/api';
+import { api, AuthTokens, refreshAccessToken } from '@/lib/api';
 
 type Session = { email?: string; role?: string; name?: string };
 type AuthContextValue = { session: Session | null; ready: boolean; signIn(tokens: AuthTokens): void; signOut(): Promise<void> };
@@ -17,7 +17,36 @@ export function useAuth() { const value = useContext(AuthContext); if (!value) t
 export function Providers({ children }: { children: React.ReactNode }) {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { staleTime: 15_000, retry: 1, refetchOnWindowFocus: false } } }));
   const [session, setSession] = useState<Session | null>(null); const [ready, setReady] = useState(false);
-  useEffect(() => { const token = localStorage.getItem('osint.access-token'); setSession(process.env.NEXT_PUBLIC_DEMO_MODE === '1' ? { email: 'demo@localhost', name: 'Demo' } : token ? readSession(token) : null); if (token && !readSession(token)) localStorage.removeItem('osint.access-token'); const endSession = () => { setSession(null); client.clear(); }; window.addEventListener('osint:session-ended', endSession); setReady(true); return () => window.removeEventListener('osint:session-ended', endSession); }, [client]);
+  useEffect(() => {
+    let cancelled = false;
+    const endSession = () => { setSession(null); client.clear(); };
+    window.addEventListener('osint:session-ended', endSession);
+
+    (async () => {
+      if (process.env.NEXT_PUBLIC_DEMO_MODE === '1') {
+        if (!cancelled) { setSession({ email: 'demo@localhost', name: 'Demo' }); setReady(true); }
+        return;
+      }
+      const token = localStorage.getItem('osint.access-token');
+      const existing = token ? readSession(token) : null;
+      if (existing) {
+        if (!cancelled) { setSession(existing); setReady(true); }
+        return;
+      }
+      if (token) localStorage.removeItem('osint.access-token');
+      if (localStorage.getItem('osint.refresh-token')) {
+        const refreshed = await refreshAccessToken().catch(() => null);
+        if (!cancelled) {
+          setSession(refreshed ? readSession(refreshed) : null);
+          setReady(true);
+        }
+        return;
+      }
+      if (!cancelled) { setSession(null); setReady(true); }
+    })();
+
+    return () => { cancelled = true; window.removeEventListener('osint:session-ended', endSession); };
+  }, [client]);
   const auth = useMemo<AuthContextValue>(() => ({ session, ready, signIn(tokens) { localStorage.setItem('osint.access-token', tokens.accessToken); localStorage.setItem('osint.refresh-token', tokens.refreshToken); setSession(readSession(tokens.accessToken)); }, async signOut() { const refresh = localStorage.getItem('osint.refresh-token'); try { if (refresh) await api.logout(refresh); } finally { localStorage.removeItem('osint.access-token'); localStorage.removeItem('osint.refresh-token'); setSession(null); client.clear(); } } }), [client, ready, session]);
   return <QueryClientProvider client={client}><AuthContext.Provider value={auth}>{children}</AuthContext.Provider></QueryClientProvider>;
 }

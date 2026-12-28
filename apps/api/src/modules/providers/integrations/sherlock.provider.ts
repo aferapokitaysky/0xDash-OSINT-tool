@@ -25,7 +25,9 @@ export class SherlockProvider extends BaseProvider {
     homepage: 'https://github.com/sherlock-project/sherlock',
   };
 
-  constructor(private readonly executable?: string) { super(); }
+  constructor(private readonly executable?: string) {
+    super({ retry: { retries: 0 } });
+  }
 
   isEnabled(): boolean { return Boolean(this.executable); }
 

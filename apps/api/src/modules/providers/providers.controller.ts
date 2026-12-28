@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Put, Request, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { ProvidersService } from './providers.service';
 import { ProviderRegistry } from './provider.registry';
@@ -17,8 +17,8 @@ export class EnrichmentsController {
   @Get(':jobId')
   @Roles(Role.ADMIN, Role.ANALYST)
   @ApiOperation({ summary: 'Get enrichment job status/progress' })
-  getJobStatus(@Param('jobId') jobId: string) {
-    return this.providersService.getJobStatus(jobId);
+  getJobStatus(@Param('jobId') jobId: string, @Request() req: any) {
+    return this.providersService.getJobStatus(jobId, req.user);
   }
 }
 

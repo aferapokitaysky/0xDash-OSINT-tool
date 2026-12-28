@@ -22,7 +22,9 @@ export class HoleheProvider extends BaseProvider {
     homepage: 'https://github.com/megadose/holehe',
   };
 
-  constructor(private readonly executable?: string) { super(); }
+  constructor(private readonly executable?: string) {
+    super({ retry: { retries: 0 } });
+  }
 
   isEnabled(): boolean { return Boolean(this.executable); }
 

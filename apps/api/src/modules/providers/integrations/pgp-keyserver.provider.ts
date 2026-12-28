@@ -41,7 +41,13 @@ export class PgpKeyserverProvider extends BaseProvider {
         const parts = line.split(':');
         if (parts[1]) keyIds.push(parts[1]);
       } else if (line.startsWith('uid:')) {
-        const rawUid = decodeURIComponent(line.split(':')[1] || '');
+        const rawPart = line.split(':')[1] || '';
+        let rawUid = rawPart;
+        try {
+          rawUid = decodeURIComponent(rawPart);
+        } catch {
+          rawUid = rawPart;
+        }
         if (rawUid) {
           uids.push(rawUid);
           const emMatch = rawUid.match(/<([^>\s]+@[^>\s]+)>/);

@@ -26,7 +26,12 @@ export class WhoisProvider extends BaseProvider {
       const relatedEntities = [];
 
       if (entityKind === EntityKind.DOMAIN || entityKind === EntityKind.IP) {
-        data = await whoiser(value);
+        data = await Promise.race([
+          whoiser(value),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('WHOIS lookup timed out after 15000ms')), 15_000),
+          ),
+        ]);
         
         if (entityKind === EntityKind.DOMAIN) {
           // Extract registrar and contacts as potential related entities

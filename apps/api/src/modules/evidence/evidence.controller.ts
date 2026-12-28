@@ -19,6 +19,18 @@ import { Role } from '@osint/types';
 import { EvidenceService } from './evidence.service';
 import { Request } from 'express';
 
+const FILE_INTEL_ALLOWED_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/zip',
+  'application/x-zip-compressed',
+]);
+const FILE_INTEL_ALLOWED_EXTS = /\.(jpe?g|png|pdf|docx|xlsx|pptx)$/i;
+
 @ApiTags('Investigation Evidence')
 @ApiBearerAuth()
 @UseGuards(AuthGuard('jwt'), RolesGuard)
@@ -37,7 +49,7 @@ export class InvestigationEvidenceController {
   @Roles(Role.ADMIN, Role.ANALYST)
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload a file as evidence; queues hash + metadata analysis' })
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 25 * 1024 * 1024 } }))
+  @UseInterceptors(FileInterceptor('file'))
   async uploadFile(
     @Param('id') investigationId: string,
     @UploadedFile() file: Express.Multer.File,
@@ -53,7 +65,19 @@ export class InvestigationEvidenceController {
   @Roles(Role.ADMIN, Role.ANALYST)
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Synchronous OSINT file metadata extraction (EXIF/GPS/PDF/Office/SHA-256)' })
-  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } }))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: 10 * 1024 * 1024 },
+      fileFilter: (_req, file, cb) => {
+        if (FILE_INTEL_ALLOWED_MIMES.has(file.mimetype) || FILE_INTEL_ALLOWED_EXTS.test(file.originalname || '')) {
+          cb(null, true);
+          return;
+        }
+        cb(new BadRequestException(`Unsupported file type: ${file.mimetype}`), false);
+      },
+    }),
+  )
   async analyzeFileIntel(
     @Param('id') investigationId: string,
     @UploadedFile() file: Express.Multer.File,
