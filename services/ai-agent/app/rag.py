@@ -813,22 +813,22 @@ class HybridRagEngine:
             return await _safe_get("/search", "search", params)
 
         async def _fetch_graph() -> dict[str, Any] | None:
-            if not investigation_id:
+            if not investigation_id or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", investigation_id):
                 return None
             return await _safe_get(f"/investigations/{investigation_id}/graph", "graph")
 
         async def _fetch_timeline() -> dict[str, Any] | None:
-            if not investigation_id:
+            if not investigation_id or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", investigation_id):
                 return None
             return await _safe_get(f"/investigations/{investigation_id}/timeline", "timeline")
 
         async def _fetch_evidence() -> dict[str, Any] | None:
-            if not investigation_id:
+            if not investigation_id or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", investigation_id):
                 return None
             return await _safe_get(f"/investigations/{investigation_id}/evidence", "evidence")
 
         async def _fetch_correlations() -> dict[str, Any] | None:
-            if not investigation_id:
+            if not investigation_id or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", investigation_id):
                 return None
             return await _safe_get(f"/investigations/{investigation_id}/correlations", "correlations")
 

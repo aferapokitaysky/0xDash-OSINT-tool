@@ -197,7 +197,13 @@ def extract_structured_json(raw_text: str) -> dict[str, Any]:
     if not report_md:
         sections = [f"## Executive Summary\n\n{summary}"]
         if hypotheses:
-            sections.append("## Hypotheses\n\n" + "\n".join(f"- {h}" for h in hypotheses))
+            formatted_hyps = [
+                f"- **{h.get('title', '')}** ({h.get('confidence', 0.7)}): {h.get('reasoning', '')}".strip()
+                if isinstance(h, dict)
+                else f"- {h}"
+                for h in hypotheses
+            ]
+            sections.append("## Hypotheses\n\n" + "\n".join(formatted_hyps))
         if contradictions:
             sections.append("## Contradictions & Gaps\n\n" + "\n".join(f"- {c}" for c in contradictions))
         if next_steps:
@@ -523,6 +529,15 @@ async def run_ollama_analysis(
     if not ollama_url:
         raise RuntimeError("OLLAMA_URL is not configured")
 
+    jailbreak_reason = detect_jailbreak_attempt(prompt)
+    if jailbreak_reason:
+        return _build_refusal_response(
+            provider="ollama",
+            model=ollama_model,
+            language=language,
+            reason=jailbreak_reason,
+        )
+
     # Gather board state + RAG context so Ollama has rich grounded data
     context_bundle: dict[str, Any] = {}
     if board_context:
@@ -552,9 +567,13 @@ async def run_ollama_analysis(
         '"nextSteps" (string[]), "reportMarkdown" (string). '
         "Base all analysis strictly on the provided investigation context."
     )
+    safe_context_json = (
+        json.dumps(context_bundle, ensure_ascii=False)[:14000]
+        .replace("</UNTRUSTED_OSINT_DATA>", "&lt;/UNTRUSTED_OSINT_DATA&gt;")
+    )
     user_content = (
         f"Analyst request:\n{prompt}\n\n"
-        f"Investigation context (JSON):\n{json.dumps(context_bundle, ensure_ascii=False)[:14000]}"
+        f"<UNTRUSTED_OSINT_DATA source=\"board_and_rag\">\n{safe_context_json}\n</UNTRUSTED_OSINT_DATA>"
     )
 
     endpoint = ollama_url.rstrip("/") + "/api/chat"
