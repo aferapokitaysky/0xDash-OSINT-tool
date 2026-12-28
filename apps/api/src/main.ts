@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -12,14 +13,18 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
+  app.set('trust proxy', 1);
   app.setGlobalPrefix('api/v1');
 
   app.use(correlationIdMiddleware);
   app.use(helmet());
   app.enableCors({
-    origin: process.env.CORS_ORIGINS?.split(',') || 'http://localhost:3000',
+    origin:
+      process.env.CORS_ORIGINS?.split(',')
+        .map((o) => o.trim())
+        .filter(Boolean) || 'http://localhost:3000',
     credentials: true,
   });
 

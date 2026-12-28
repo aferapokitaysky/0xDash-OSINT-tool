@@ -370,13 +370,20 @@ export class WatchlistsService {
         ? opts.newFindings
         : entity.findings;
 
-    const effectiveInvestigationId =
-      opts?.investigationId ?? entity.investigations[0]?.investigationId ?? null;
     const dedupCutoff = new Date(Date.now() - DEDUP_WINDOW_MS);
 
     const createdAlerts = [];
 
     for (const wl of watchlists) {
+      const ownerLinks = entity.investigations.filter(
+        (link) => link.investigation.ownerId === wl.ownerId,
+      );
+      const effectiveInvestigationId =
+        (opts?.investigationId &&
+        ownerLinks.some((link) => link.investigationId === opts.investigationId)
+          ? opts.investigationId
+          : ownerLinks[0]?.investigationId) ?? null;
+
       const pattern = (
         wl.pattern && typeof wl.pattern === 'object' ? wl.pattern : {}
       ) as WatchlistPattern;
@@ -572,9 +579,7 @@ export class WatchlistsService {
         );
       }
 
-      // Emit to any connected sockets belonging to the watchlist owner (and user room)
-      server.to(`user:${ownerId}`).emit(WsEvent.AlertCreated, payload);
-
+      // Emit to any connected sockets belonging to the watchlist owner or ADMIN
       const socketsMap = (server as unknown as { sockets?: Map<string, { data?: { user?: SessionUser }; emit: (ev: string, data: unknown) => void }> }).sockets;
       if (socketsMap && typeof socketsMap.forEach === 'function') {
         socketsMap.forEach((socket) => {

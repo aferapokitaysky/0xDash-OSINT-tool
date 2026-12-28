@@ -10,6 +10,12 @@ export class TokenBucket {
     private readonly capacity: number,
     private readonly refillPerSecond: number,
   ) {
+    if (!Number.isFinite(capacity) || capacity <= 0) {
+      throw new RangeError('TokenBucket capacity must be a positive finite number');
+    }
+    if (!Number.isFinite(refillPerSecond) || refillPerSecond <= 0) {
+      throw new RangeError('TokenBucket refillPerSecond must be a positive finite number');
+    }
     this.tokens = capacity;
     this.lastRefill = Date.now();
   }
@@ -32,6 +38,9 @@ export class TokenBucket {
   }
 
   async take(count = 1): Promise<void> {
+    if (!Number.isFinite(count) || count < 0 || count > this.capacity) {
+      throw new RangeError(`Requested tokens (${count}) must be between 0 and capacity (${this.capacity})`);
+    }
     while (!this.tryRemove(count)) {
       const deficit = count - this.tokens;
       const waitMs = Math.max(50, Math.ceil((deficit / this.refillPerSecond) * 1000));

@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, Check, ExternalLink, Eye, EyeOff, KeyRound, Search, ShieldCheck, Trash2, Wifi } from 'lucide-react';
+import { safeHttpUrl } from '@/lib/utils';
 import { api, type Provider } from '@/lib/api';
 import { useAuth } from '@/components/providers';
 import { Badge, Button, QueryError, Skeleton } from '@/components/ui/primitives';
@@ -304,9 +305,9 @@ export default function SettingsPage() {
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="text-sm font-medium text-white">{provider.displayName}</p>
                           <span className="font-mono text-[10px] text-zinc-500">{provider.name}</span>
-                          {provider.homepage && (
+                          {safeHttpUrl(provider.homepage) && (
                             <a
-                              href={provider.homepage}
+                              href={safeHttpUrl(provider.homepage)!}
                               target="_blank"
                               rel="noopener noreferrer"
                               title="Получить API-ключ / сайт провайдера"

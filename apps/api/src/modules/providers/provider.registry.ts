@@ -151,11 +151,6 @@ export class ProviderRegistry implements OnModuleInit {
     } catch (err) {
       this.logger.warn(`Failed to persist provider keys to DB: ${(err as Error).message}`);
     }
-    try {
-      fs.writeFileSync(this.keysFile, JSON.stringify(this.uiKeys, null, 2), { mode: 0o600 });
-    } catch {
-      // ignore read-only container fs errors; Postgres is the source of truth
-    }
   }
 
   private maskKey(key?: string | null): string | null {

@@ -17,11 +17,18 @@ export class AuthService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    const seedEnabled = this.configService.get<string>('SEED_ADMIN_ENABLED') ?? 'true';
+    const isProd = this.configService.get<string>('NODE_ENV') === 'production';
+    const rawSeedFlag = this.configService.get<string>('SEED_ADMIN_ENABLED');
+    // Default to false in production unless explicitly opted-in via SEED_ADMIN_ENABLED=true
+    const seedEnabled = rawSeedFlag ?? (isProd ? 'false' : 'true');
     if (seedEnabled === 'false' || seedEnabled === '0') return;
 
     const email = (this.configService.get<string>('SEED_ADMIN_EMAIL') || 'admin@osint.local').trim().toLowerCase();
-    const password = this.configService.get<string>('SEED_ADMIN_PASSWORD') || 'Admin123!osint';
+    const password = this.configService.get<string>('SEED_ADMIN_PASSWORD') || (isProd ? '' : 'Admin123!osint');
+    if (!password) {
+      this.logger.warn('Skipping admin seed in production: SEED_ADMIN_PASSWORD is not configured');
+      return;
+    }
     const displayName = this.configService.get<string>('SEED_ADMIN_NAME') || 'Admin';
 
     try {
@@ -100,21 +107,24 @@ export class AuthService implements OnModuleInit {
 
   async refresh(refreshToken: string, ip?: string, userAgent?: string): Promise<AuthTokens> {
     const refreshTokenHash = await this.hashToken(refreshToken);
-    
+
     const session = await this.prisma.session.findUnique({
       where: { refreshTokenHash },
       include: { user: true },
     });
 
-    if (!session || session.revokedAt || session.expiresAt < new Date()) {
+    if (!session || session.revokedAt || session.expiresAt < new Date() || !session.user?.isActive) {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
 
-    // Revoke old session (rotation)
-    await this.prisma.session.update({
-      where: { id: session.id },
+    // Atomic rotation: only one concurrent refresh request can consume this token
+    const revoked = await this.prisma.session.updateMany({
+      where: { id: session.id, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+    if (revoked.count !== 1) {
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
 
     return this.generateTokens(session.user, ip, userAgent);
   }
@@ -264,6 +274,12 @@ export class AuthService implements OnModuleInit {
     await this.prisma.user.update({
       where: { id: userId },
       data: { passwordHash },
+    });
+
+    // Revoke all existing refresh sessions so compromised tokens cannot survive a password reset
+    await this.prisma.session.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
     });
 
     await this.prisma.activityLog.create({

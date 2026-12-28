@@ -87,6 +87,14 @@ export function SettingsModal({
 
   useEffect(() => {
     setTab(initialTab);
+    if (!open) {
+      setSeedPhrase(null);
+      setCurPass('');
+      setNewPass('');
+      setConfirmPass('');
+      setNickPassword('');
+      setSecMessage(null);
+    }
   }, [initialTab, open]);
 
   useEffect(() => {

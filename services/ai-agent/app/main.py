@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import os
+import urllib.parse
 from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
@@ -49,11 +51,27 @@ def _require_auth_and_internal_secret(
     internal_secret_header: str | None,
 ) -> str:
     expected_secret = os.getenv("AI_AGENT_INTERNAL_SECRET", "").strip()
-    if expected_secret and internal_secret_header != expected_secret:
+    if expected_secret and not hmac.compare_digest(internal_secret_header or "", expected_secret):
         raise HTTPException(status_code=403, detail="Forbidden: invalid internal service secret")
     if not authorization or not authorization.lower().startswith("bearer ") or len(authorization) < 16:
         raise HTTPException(status_code=401, detail="Unauthorized: Bearer token required")
     return authorization
+
+
+def _validate_ollama_override(raw_url: str | None) -> str | None:
+    if not raw_url or not raw_url.strip():
+        return None
+    candidate = raw_url.strip().rstrip("/")
+    parsed = urllib.parse.urlparse(candidate)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="Invalid X-Ollama-Url header")
+    # Only allow Ollama override when internal service secret is configured (trusted API proxy)
+    # or when targeting local Ollama endpoints.
+    expected_secret = os.getenv("AI_AGENT_INTERNAL_SECRET", "").strip()
+    host = parsed.hostname.lower()
+    if not expected_secret and host not in {"localhost", "127.0.0.1", "host.docker.internal", "ollama"}:
+        raise HTTPException(status_code=403, detail="X-Ollama-Url override requires AI_AGENT_INTERNAL_SECRET")
+    return candidate
 
 
 def _runtime_config() -> dict[str, Any]:
@@ -214,8 +232,9 @@ async def analyze(
     if x_gemini_api_key and x_gemini_api_key.strip():
         cfg["geminiKey"] = x_gemini_api_key.strip()
         cfg["geminiConfigured"] = True
-    if x_ollama_url and x_ollama_url.strip():
-        cfg["ollamaUrl"] = x_ollama_url.strip()
+    ollama_override = _validate_ollama_override(x_ollama_url)
+    if ollama_override:
+        cfg["ollamaUrl"] = ollama_override
         cfg["ollamaConfigured"] = True
     provider = _select_provider(req.provider, cfg)
     rag_engine = _get_rag_engine(gemini_key_override=cfg["geminiKey"])
@@ -274,8 +293,9 @@ async def agent_run(
     if x_gemini_api_key and x_gemini_api_key.strip():
         cfg["geminiKey"] = x_gemini_api_key.strip()
         cfg["geminiConfigured"] = True
-    if x_ollama_url and x_ollama_url.strip():
-        cfg["ollamaUrl"] = x_ollama_url.strip()
+    ollama_override = _validate_ollama_override(x_ollama_url)
+    if ollama_override:
+        cfg["ollamaUrl"] = ollama_override
         cfg["ollamaConfigured"] = True
     provider = _select_provider(req.provider, cfg)
     rag_engine = _get_rag_engine(gemini_key_override=cfg["geminiKey"])

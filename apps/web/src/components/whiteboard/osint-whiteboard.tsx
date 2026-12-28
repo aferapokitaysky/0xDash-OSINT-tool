@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { safeHttpUrl } from '@/lib/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -3002,12 +3003,13 @@ export function OsintWhiteboard({
                 <div className="wb-scroll max-h-[155px] overflow-y-auto px-3 py-2 text-[11px] select-none">
                   {(() => {
                     const rawData = rc.result.data as Record<string, unknown> | undefined;
-                    const shot = typeof rawData?.screenshot_url === 'string'
+                    const rawShot = typeof rawData?.screenshot_url === 'string'
                       ? rawData.screenshot_url
                       : typeof rawData?.urlscan_screenshot === 'string'
                         ? rawData.urlscan_screenshot
                         : null;
-                    const avatar = typeof rawData?.avatar_url === 'string' ? rawData.avatar_url : null;
+                    const shot = safeHttpUrl(rawShot);
+                    const avatar = safeHttpUrl(typeof rawData?.avatar_url === 'string' ? rawData.avatar_url : null);
                     if ((!shot && !avatar) || showRaw) return null;
                     return (
                       <div className="mb-2 space-y-1.5">

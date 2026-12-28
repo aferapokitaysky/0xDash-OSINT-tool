@@ -28,7 +28,8 @@ export class CircuitBreaker {
     if (this.state === 'OPEN') {
       throw new CircuitBreakerOpenError(this.name);
     }
-    if (this.state === 'HALF_OPEN') {
+    const wasHalfOpen = this.state === 'HALF_OPEN';
+    if (wasHalfOpen) {
       if (this.halfOpenInFlight >= this.opts.halfOpenMaxCalls) {
         throw new CircuitBreakerOpenError(this.name);
       }
@@ -43,7 +44,7 @@ export class CircuitBreaker {
       this.onFailure();
       throw err;
     } finally {
-      if (this.state === 'HALF_OPEN') {
+      if (wasHalfOpen) {
         this.halfOpenInFlight = Math.max(0, this.halfOpenInFlight - 1);
       }
     }
@@ -63,7 +64,7 @@ export class CircuitBreaker {
 
   private onFailure() {
     this.failures++;
-    if (this.failures >= this.opts.failureThreshold) {
+    if (this.state === 'HALF_OPEN' || this.failures >= this.opts.failureThreshold) {
       this.state = 'OPEN';
       this.openedAt = Date.now();
     }

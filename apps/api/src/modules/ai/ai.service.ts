@@ -191,11 +191,6 @@ export class AiService implements OnModuleInit {
     } catch (err) {
       this.logger.warn(`Failed to persist AI config to DB: ${(err as Error).message}`);
     }
-    try {
-      fs.writeFileSync(this.configFile, JSON.stringify(this.uiConfig, null, 2), { mode: 0o600 });
-    } catch {
-      // ignore read-only container fs errors; Postgres is the source of truth
-    }
   }
 
   private maskKey(key?: string | null): string | null {
@@ -866,11 +861,14 @@ export class AiService implements OnModuleInit {
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model,
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    )}:generateContent`;
 
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       body: JSON.stringify({
         systemInstruction: {

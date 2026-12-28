@@ -94,6 +94,9 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() body: SubscribeBody,
   ) {
+    if (!body || typeof body !== 'object') {
+      return { event: 'error', data: { message: 'Invalid subscription payload' } };
+    }
     const room = await this.resolveAuthorizedRoom(client.data.user!, body);
     if (!room) {
       return { event: 'error', data: { message: 'Access denied or invalid target' } };
@@ -109,6 +112,9 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() body: SubscribeBody,
   ) {
+    if (!body || typeof body !== 'object') {
+      return { event: 'error', data: { message: 'Invalid target' } };
+    }
     const room = body.entityId
       ? `entity:${body.entityId}`
       : body.investigationId
@@ -124,10 +130,6 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
 
   emitToRoom(room: string, event: string, data: unknown) {
     this.server.to(room).emit(event, data);
-  }
-
-  emitToAll(event: string, data: unknown) {
-    this.server.emit(event, data);
   }
 
   private extractToken(client: Socket): string | null {

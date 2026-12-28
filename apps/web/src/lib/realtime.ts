@@ -44,6 +44,8 @@ export function useEnrichmentUpdates(
   cbRef.current = callbacks;
 
   useEffect(() => {
+    setUpdates([]);
+    setConnectionError(null);
     if (!entityId) return;
     const token = localStorage.getItem('osint.access-token');
     if (!token) return;
@@ -207,11 +209,12 @@ export function useBoardLiveUpdates(
   return { connected, activeProgress };
 }
 
-export function useGlobalAlerts(onAlert?: (event: LiveAlertEvent) => void) {
+export function useGlobalAlerts(onAlert?: (event: LiveAlertEvent) => void, enabled = true) {
   const cbRef = useRef(onAlert);
   cbRef.current = onAlert;
 
   useEffect(() => {
+    if (!enabled) return;
     const token = localStorage.getItem('osint.access-token');
     if (!token) return;
     const socket: Socket = io(`${socketUrl()}/events`, {
@@ -230,5 +233,5 @@ export function useGlobalAlerts(onAlert?: (event: LiveAlertEvent) => void) {
     return () => {
       socket.disconnect();
     };
-  }, []);
+  }, [enabled]);
 }

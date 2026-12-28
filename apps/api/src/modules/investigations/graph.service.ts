@@ -253,15 +253,29 @@ export class GraphService {
       [key: string]: unknown;
     };
     const boardEntityIds = stateBefore.nodes.map((n) => n.id);
+    // For non-ADMIN users, only allow deleting ProviderResult rows on entities
+    // that are NOT attached to any other user's investigation (prevents cross-tenant data loss).
+    let deletableEntityIds = boardEntityIds;
+    if (user.role !== 'ADMIN' && boardEntityIds.length > 0 && typeof this.prisma.investigationEntity?.findMany === 'function') {
+      const foreignLinks = await this.prisma.investigationEntity.findMany({
+        where: {
+          entityId: { in: boardEntityIds },
+          investigation: { ownerId: { not: user.id } },
+        },
+        select: { entityId: true },
+      });
+      const sharedWithOthers = new Set(foreignLinks.map((l) => l.entityId));
+      deletableEntityIds = boardEntityIds.filter((id) => !sharedWithOthers.has(id));
+    }
 
     let removedFailedResults = 0;
     let deduplicatedResults = 0;
     const failedIdsToRemove: string[] = [];
     const dupIdsToRemove: string[] = [];
 
-    if (boardEntityIds.length > 0) {
+    if (deletableEntityIds.length > 0) {
       const allResults = await this.prisma.providerResult.findMany({
-        where: { entityId: { in: boardEntityIds } },
+        where: { entityId: { in: deletableEntityIds } },
         orderBy: { fetchedAt: 'desc' },
         select: { id: true, entityId: true, provider: true, status: true },
       });
