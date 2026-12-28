@@ -72,6 +72,7 @@ import { GlobalGeoMapModal } from './global-geo-map';
 import { CaseBriefingModal } from './case-briefing';
 import { PlaybookModal } from './playbook-modal';
 import { CryptoTraceModal } from './crypto-trace-modal';
+import { EntityInspectorDrawer } from './entity-inspector-drawer';
 import { AiAnalystModal, GeminiStarIcon, type PinnedChatItem } from './ai-analyst-modal';
 import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './crypto-badge';
 import { useBoardLiveUpdates } from '@/lib/realtime';
@@ -268,6 +269,7 @@ export function OsintWhiteboard({
   const [aiPinnedItems, setAiPinnedItems] = useState<PinnedChatItem[]>([]);
   const [playbookEntity, setPlaybookEntity] = useState<GraphNode | null>(null);
   const [cryptoTraceEntity, setCryptoTraceEntity] = useState<GraphNode | null>(null);
+  const [inspectEntityId, setInspectEntityId] = useState<string | null>(null);
   const [quickTracingId, setQuickTracingId] = useState<string | null>(null);
   const [correlatingHidden, setCorrelatingHidden] = useState(false);
 
@@ -1352,6 +1354,7 @@ export function OsintWhiteboard({
         setView3DOpen(false);
         setGlobalMapOpen(false);
         setBriefingOpen(false);
+        setInspectEntityId(null);
         setLayoutMenuOpen(false);
         setHighlightedPath(null);
         setSelectedIds([]);
@@ -2523,6 +2526,10 @@ export function OsintWhiteboard({
                   key={node.id}
                   data-board-card-id={node.id}
                   onPointerDown={(e) => startCardDrag(e, node.id)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    setInspectEntityId(node.id);
+                  }}
                   onContextMenu={(e) => onCardContextMenu(e, node.id)}
                   style={{ left: pos.x, top: pos.y, width: 244 }}
                   className={`pointer-events-auto absolute rounded-xl px-3.5 py-2.5 cursor-move transition-opacity duration-200 ${isCardDimmed(node.id) ? 'opacity-20' : 'opacity-100'} ${accentBorder(node.id)} ${isPathNode
@@ -2595,6 +2602,14 @@ export function OsintWhiteboard({
                           </button>
                         </>
                       )}
+                      <button
+                        onClick={() => setInspectEntityId(node.id)}
+                        title="Просмотр полной информации о карточке (2×клик)"
+                        className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-white/10 hover:text-white"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-[#98aee2]" />
+                        <span>Инфо</span>
+                      </button>
                       <button
                         onClick={() => pinToAiChat([{ kind: 'entity', id: node.id, label: node.label, entityKind: node.kind }])}
                         title="Закрепить карточку в AI-чате"
@@ -2700,7 +2715,10 @@ export function OsintWhiteboard({
                     </div>
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-2">
-                    <p className="truncate font-mono text-[13px] font-semibold text-white" title={node.label}>
+                    <p
+                      className={`font-mono text-[13px] font-semibold text-white ${selected ? 'line-clamp-2 break-words leading-snug' : 'truncate'}`}
+                      title={node.label}
+                    >
                       {node.label}
                     </p>
                     {(repeatedFieldsByEntity.get(node.id)?.length ?? 0) > 0 && <span className="shrink-0 rounded-full bg-[#6c8cd5]/15 px-1.5 py-0.5 text-[9px] text-[#98aee2]" title="Одинаковые поля в результатах разных провайдеров">{repeatedFieldsByEntity.get(node.id)?.length} общих</span>}
@@ -2754,6 +2772,10 @@ export function OsintWhiteboard({
                 key={rc.id}
                 data-board-card-id={rc.id}
                 onPointerDown={(e) => startCardDrag(e, rc.id)}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setInspectEntityId(rc.entityId);
+                }}
                 onContextMenu={(e) => onCardContextMenu(e, rc.id)}
                 style={{ left: pos.x, top: pos.y, width: 320 }}
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(rc.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(rc.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(rc.id) ? 'ring-2 ring-[#6c8cd5] z-20' : 'z-10'
@@ -2902,6 +2924,7 @@ export function OsintWhiteboard({
                 key={m.id}
                 data-board-card-id={m.id}
                 onPointerDown={(e) => startCardDrag(e, m.id)}
+                onDoubleClick={(e) => e.stopPropagation()}
                 onContextMenu={(e) => onCardContextMenu(e, m.id)}
                 style={{ left: pos.x, top: pos.y, width: 300 }}
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(m.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(m.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(m.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
@@ -2939,6 +2962,7 @@ export function OsintWhiteboard({
                 key={note.id}
                 data-board-card-id={note.id}
                 onPointerDown={(e) => startCardDrag(e, note.id)}
+                onDoubleClick={(e) => e.stopPropagation()}
                 onContextMenu={(e) => onCardContextMenu(e, note.id)}
                 style={{ left: pos.x, top: pos.y, width: 256 }}
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(note.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(note.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(note.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
@@ -4378,6 +4402,37 @@ export function OsintWhiteboard({
           onClose={() => setPlaybookEntity(null)}
         />
       )}
+
+      {/* Entity Quick-Inspector Slide-Over Drawer (opens on 2x-click or 'Инфо' button) */}
+      {inspectEntityId && (() => {
+        const inspectNode = graph.nodes.find((n) => n.id === inspectEntityId);
+        if (!inspectNode) return null;
+        return (
+          <EntityInspectorDrawer
+            node={inspectNode}
+            allNodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
+            allEdges={allEdges}
+            isAiCreated={aiCreatedSet.has(inspectNode.id)}
+            isTracked={inspectNode.kind === 'CRYPTO_WALLET' && trackedWalletSet.has(inspectNode.label.trim().toLowerCase())}
+            confidence={cardConfidence[inspectNode.id]}
+            isEnriching={Boolean(enrichingIds[inspectNode.id])}
+            onSelectNode={(targetId) => {
+              setInspectEntityId(targetId);
+              focusCard(targetId);
+            }}
+            onEnrich={(id) => void triggerEnrich([id])}
+            onPivot={(id) => void runPivot(id)}
+            onOpenPlaybook={(n) => setPlaybookEntity(n)}
+            onOpenCryptoTrace={(n) => setCryptoTraceEntity(n)}
+            onPinToAi={(n) => pinToAiChat([{ kind: 'entity', id: n.id, label: n.label, entityKind: n.kind }])}
+            onCopy={(text, lbl) => {
+              void navigator.clipboard?.writeText(text);
+              showToast(lbl ? `Скопировано: ${lbl}` : 'Скопировано в буфер');
+            }}
+            onClose={() => setInspectEntityId(null)}
+          />
+        );
+      })()}
 
       {/* Crypto Fund-Flow Tracer & Live Watchlist Tracking Modal */}
       {cryptoTraceEntity && (
