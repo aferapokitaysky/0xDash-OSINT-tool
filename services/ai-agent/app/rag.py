@@ -22,6 +22,7 @@ import threading
 import time
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
@@ -41,7 +42,26 @@ logger = logging.getLogger("oxdash.rag")
 EMBEDDING_MODEL = "gemini-embedding-001"
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9._:/@-]{2,}")
 _MAX_CHUNK_CHARS = 1800
+_CHUNK_OVERLAP_CHARS = 200
 _EMBED_BATCH_SIZE = 32
+
+
+def split_with_overlap(text: str, chunk_size: int = _MAX_CHUNK_CHARS, overlap: int = _CHUNK_OVERLAP_CHARS) -> list[str]:
+    """Split long OSINT payloads/notes into overlapping windows so details are never silently truncated."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= chunk_size:
+        return [cleaned]
+    step = max(200, chunk_size - overlap)
+    parts: list[str] = []
+    for start in range(0, len(cleaned), step):
+        piece = cleaned[start : start + chunk_size]
+        if piece:
+            parts.append(piece)
+        if start + chunk_size >= len(cleaned) or len(parts) >= 4:
+            break
+    return parts
 
 
 def sha256_text(text: str) -> str:
@@ -107,13 +127,61 @@ class RagChunk:
 
 
 class EmbeddingCache:
-    """Thread-safe in-memory LRU + TTL cache keyed by SHA-256 hash of chunk text."""
+    """Thread-safe LRU + TTL cache keyed by SHA-256 hash of chunk text, with optional disk persistence."""
 
-    def __init__(self, max_entries: int = 2048, ttl_seconds: float = 3600.0) -> None:
+    def __init__(
+        self,
+        max_entries: int = 4096,
+        ttl_seconds: float = 3600.0,
+        persist_path: str | None = None,
+    ) -> None:
         self.max_entries = max(1, max_entries)
         self.ttl_seconds = max(1.0, ttl_seconds)
+        self.persist_path = Path(persist_path) if persist_path else None
         self._store: OrderedDict[str, tuple[float, list[float]]] = OrderedDict()
         self._lock = threading.Lock()
+        self._dirty = 0
+        self._load_from_disk()
+
+    def _load_from_disk(self) -> None:
+        if not self.persist_path or not self.persist_path.is_file():
+            return
+        try:
+            raw = json.loads(self.persist_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            now = time.time()
+            mono_now = time.monotonic()
+            for key, item in raw.items():
+                if not isinstance(item, dict):
+                    continue
+                exp_epoch = float(item.get("exp", 0))
+                vec = item.get("v")
+                if exp_epoch > now and isinstance(vec, list) and vec:
+                    rem = min(self.ttl_seconds, exp_epoch - now)
+                    self._store[str(key)] = (mono_now + rem, [float(x) for x in vec])
+                    if len(self._store) >= self.max_entries:
+                        break
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not load persisted embedding cache: %s", exc)
+
+    def _flush_to_disk(self) -> None:
+        if not self.persist_path:
+            return
+        try:
+            self.persist_path.parent.mkdir(parents=True, exist_ok=True)
+            now = time.time()
+            mono_now = time.monotonic()
+            payload: dict[str, Any] = {}
+            for key, (exp_mono, vec) in list(self._store.items()):
+                rem = exp_mono - mono_now
+                if rem > 5.0:
+                    payload[key] = {"exp": round(now + rem, 1), "v": vec}
+            tmp = self.persist_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+            tmp.replace(self.persist_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not persist embedding cache: %s", exc)
 
     def get(self, text: str) -> list[float] | None:
         key = sha256_text(text)
@@ -137,6 +205,15 @@ class EmbeddingCache:
             self._store.move_to_end(key)
             while len(self._store) > self.max_entries:
                 self._store.popitem(last=False)
+            self._dirty += 1
+            if self.persist_path and self._dirty >= 16:
+                self._dirty = 0
+                self._flush_to_disk()
+
+    def flush(self) -> None:
+        with self._lock:
+            self._dirty = 0
+            self._flush_to_disk()
 
     def __len__(self) -> int:
         with self._lock:
@@ -415,6 +492,186 @@ class HybridRagEngine:
                             )
                         )
 
+        # Geo maps & clusters on the board
+        raw_maps = graph.get("maps")
+        if isinstance(raw_maps, list):
+            for m_idx, m in enumerate(raw_maps):
+                if not isinstance(m, dict):
+                    continue
+                mid = str(m.get("id") or f"map-{m_idx}")
+                label = str(m.get("label") or "Geo Point")
+                lat = m.get("lat")
+                lon = m.get("lon")
+                chunks.append(
+                    RagChunk(
+                        id=mid,
+                        source_type="geo_map",
+                        title=f"Geo: {label}",
+                        text=f"[GEO_MAP] {label} lat={lat} lon={lon} sourceNode={m.get('sourceNodeId', '')}"[:_MAX_CHUNK_CHARS],
+                        metadata={"investigationId": investigation_id, "lat": lat, "lon": lon},
+                    )
+                )
+
+        raw_clusters = graph.get("clusters")
+        if isinstance(raw_clusters, list):
+            for c_idx, cl in enumerate(raw_clusters):
+                if not isinstance(cl, dict):
+                    continue
+                cid = str(cl.get("id") or f"cluster-{c_idx}")
+                cname = str(cl.get("name") or "Cluster")
+                cids = cl.get("cardIds") if isinstance(cl.get("cardIds"), list) else []
+                members = [node_labels.get(str(x), str(x)) for x in cids[:20]]
+                chunks.append(
+                    RagChunk(
+                        id=cid,
+                        source_type="cluster",
+                        title=f"Cluster: {cname}",
+                        text=f"[CLUSTER] {cname} members={', '.join(members)}"[:_MAX_CHUNK_CHARS],
+                        metadata={"investigationId": investigation_id, "memberCount": len(cids)},
+                    )
+                )
+
+        return chunks
+
+    @staticmethod
+    def build_chunks_from_timeline(timeline: dict[str, Any], investigation_id: str | None = None) -> list[RagChunk]:
+        items = timeline.get("items") if isinstance(timeline, dict) else None
+        if not isinstance(items, list):
+            return []
+        chunks: list[RagChunk] = []
+        for idx, ev in enumerate(items[:60]):
+            if not isinstance(ev, dict):
+                continue
+            eid = str(ev.get("id") or f"tl-{idx}")
+            title = str(ev.get("title") or ev.get("kind") or "Timeline Event")
+            summary = str(ev.get("summary") or "")
+            occurred = str(ev.get("occurredAt") or "")
+            chunks.append(
+                RagChunk(
+                    id=eid,
+                    source_type="timeline",
+                    title=f"[{occurred[:10]}] {title}",
+                    text=f"[TIMELINE {ev.get('kind', '')} {occurred}] {title} | {summary}"[:_MAX_CHUNK_CHARS],
+                    metadata={"investigationId": investigation_id, "occurredAt": occurred, "severity": ev.get("severity")},
+                )
+            )
+        return chunks
+
+    @staticmethod
+    def build_chunks_from_evidence(evidence: dict[str, Any], investigation_id: str | None = None) -> list[RagChunk]:
+        items = evidence.get("items") if isinstance(evidence, dict) else None
+        if not isinstance(items, list):
+            return []
+        chunks: list[RagChunk] = []
+        for idx, ev in enumerate(items[:40]):
+            if not isinstance(ev, dict):
+                continue
+            eid = str(ev.get("id") or f"ev-{idx}")
+            title = str(ev.get("title") or "Evidence")
+            analysis = ev.get("analysis") if isinstance(ev.get("analysis"), dict) else {}
+            meta_str = _compact_json(analysis.get("metadata"), max_chars=2400)
+            warnings = analysis.get("warnings") if isinstance(analysis.get("warnings"), list) else []
+            full_text = (
+                f"[EVIDENCE {ev.get('kind', 'file')}] {title} mime={ev.get('mimeType', '')} "
+                f"sha256={ev.get('sha256') or analysis.get('sha256', '')} "
+                f"md5={analysis.get('md5', '')} warnings={warnings} | metadata={meta_str}"
+            )
+            for part_idx, piece in enumerate(split_with_overlap(full_text)):
+                chunks.append(
+                    RagChunk(
+                        id=f"{eid}#p{part_idx}" if part_idx else eid,
+                        source_type="evidence",
+                        title=f"Evidence: {title}",
+                        text=piece,
+                        metadata={"investigationId": investigation_id, "evidenceId": eid, "sha256": ev.get("sha256")},
+                    )
+                )
+        return chunks
+
+    @staticmethod
+    def build_chunks_from_correlations(corr_data: dict[str, Any], investigation_id: str | None = None) -> list[RagChunk]:
+        corr = corr_data.get("correlations") if isinstance(corr_data, dict) else None
+        if not isinstance(corr, dict):
+            return []
+        chunks: list[RagChunk] = []
+        for entity_id, cases in corr.items():
+            if not isinstance(cases, list) or not cases:
+                continue
+            case_names = ", ".join(f"{c.get('title', c.get('id'))} ({c.get('id')})" for c in cases if isinstance(c, dict))
+            chunks.append(
+                RagChunk(
+                    id=f"corr-{entity_id}",
+                    source_type="correlation",
+                    title=f"Cross-case correlation ({len(cases)} boards)",
+                    text=f"[CROSS_CASE_CORRELATION] entityId={entity_id} also appears in: {case_names}"[:_MAX_CHUNK_CHARS],
+                    metadata={"investigationId": investigation_id, "entityId": entity_id, "relatedCases": len(cases)},
+                )
+            )
+        return chunks
+
+    @staticmethod
+    def build_chunks_from_alerts_and_watchlists(
+        alerts_data: dict[str, Any] | None,
+        watchlists_data: list[Any] | None,
+    ) -> list[RagChunk]:
+        chunks: list[RagChunk] = []
+        items = alerts_data.get("items") if isinstance(alerts_data, dict) else None
+        if isinstance(items, list):
+            for idx, al in enumerate(items[:30]):
+                if not isinstance(al, dict):
+                    continue
+                aid = str(al.get("id") or f"alert-{idx}")
+                title = str(al.get("title") or "Alert")
+                desc = str(al.get("description") or "")
+                chunks.append(
+                    RagChunk(
+                        id=aid,
+                        source_type="alert",
+                        title=f"[{al.get('severity', 'MEDIUM')}] {title}",
+                        text=f"[ALERT {al.get('severity', '')} {al.get('status', '')}] {title} | {desc}"[:_MAX_CHUNK_CHARS],
+                        metadata={"alertId": aid, "investigationId": al.get("investigationId"), "severity": al.get("severity")},
+                    )
+                )
+        if isinstance(watchlists_data, list):
+            for idx, wl in enumerate(watchlists_data[:30]):
+                if not isinstance(wl, dict):
+                    continue
+                wid = str(wl.get("id") or f"wl-{idx}")
+                # Strip sensitive tokens before putting into RAG text
+                raw_pat = wl.get("pattern") if isinstance(wl.get("pattern"), dict) else {}
+                safe_pat = {k: v for k, v in raw_pat.items() if k not in {"telegramBotToken", "webhookUrl"}}
+                chunks.append(
+                    RagChunk(
+                        id=wid,
+                        source_type="watchlist",
+                        title=f"Watchlist: {wl.get('name', wid)}",
+                        text=f"[WATCHLIST {wl.get('trigger', '')} active={wl.get('isActive', True)}] {wl.get('name', '')} pattern={_compact_json(safe_pat, 400)}"[:_MAX_CHUNK_CHARS],
+                        metadata={"watchlistId": wid, "trigger": wl.get("trigger")},
+                    )
+                )
+        return chunks
+
+    @staticmethod
+    def build_chunks_from_activity(activity_data: dict[str, Any] | None) -> list[RagChunk]:
+        items = activity_data.get("items") if isinstance(activity_data, dict) else None
+        if not isinstance(items, list):
+            return []
+        chunks: list[RagChunk] = []
+        for idx, act in enumerate(items[:25]):
+            if not isinstance(act, dict):
+                continue
+            aid = str(act.get("id") or f"act-{idx}")
+            action = str(act.get("action") or "activity")
+            meta_str = _compact_json(act.get("metadata"), max_chars=400)
+            chunks.append(
+                RagChunk(
+                    id=aid,
+                    source_type="activity",
+                    title=f"Audit: {action}",
+                    text=f"[ACTIVITY {action} {act.get('createdAt', '')}] target={act.get('targetType', '')}:{act.get('targetId', '')} {meta_str}"[:_MAX_CHUNK_CHARS],
+                    metadata={"action": action, "targetId": act.get("targetId")},
+                )
+            )
         return chunks
 
     @staticmethod
@@ -540,31 +797,70 @@ class HybridRagEngine:
         chunks: list[RagChunk] = []
         errors: list[str] = []
 
+        async def _safe_get(path: str, label: str, params: dict[str, Any] | None = None) -> Any:
+            try:
+                resp = await http_client.get(path, params=params, headers=headers)
+                resp.raise_for_status()
+                return resp.json()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{label}: {type(exc).__name__}")
+                return None
+
         async def _fetch_search() -> dict[str, Any] | None:
             params: dict[str, Any] = {"q": query, "limit": 30}
             if search_type:
                 params["type"] = search_type
-            try:
-                resp = await http_client.get("/search", params=params, headers=headers)
-                resp.raise_for_status()
-                return resp.json()
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"search: {exc}")
-                return None
+            return await _safe_get("/search", "search", params)
 
         async def _fetch_graph() -> dict[str, Any] | None:
             if not investigation_id:
                 return None
-            try:
-                resp = await http_client.get(f"/investigations/{investigation_id}/graph", headers=headers)
-                resp.raise_for_status()
-                return resp.json()
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"graph: {exc}")
+            return await _safe_get(f"/investigations/{investigation_id}/graph", "graph")
+
+        async def _fetch_timeline() -> dict[str, Any] | None:
+            if not investigation_id:
                 return None
+            return await _safe_get(f"/investigations/{investigation_id}/timeline", "timeline")
+
+        async def _fetch_evidence() -> dict[str, Any] | None:
+            if not investigation_id:
+                return None
+            return await _safe_get(f"/investigations/{investigation_id}/evidence", "evidence")
+
+        async def _fetch_correlations() -> dict[str, Any] | None:
+            if not investigation_id:
+                return None
+            return await _safe_get(f"/investigations/{investigation_id}/correlations", "correlations")
+
+        async def _fetch_alerts() -> dict[str, Any] | None:
+            return await _safe_get("/alerts", "alerts", {"limit": 25})
+
+        async def _fetch_watchlists() -> list[Any] | None:
+            return await _safe_get("/watchlists", "watchlists")
+
+        async def _fetch_activity() -> dict[str, Any] | None:
+            return await _safe_get("/activity", "activity", {"limit": 25})
 
         try:
-            search_data, graph_data = await asyncio.gather(_fetch_search(), _fetch_graph())
+            (
+                search_data,
+                graph_data,
+                timeline_data,
+                evidence_data,
+                corr_data,
+                alerts_data,
+                watchlists_data,
+                activity_data,
+            ) = await asyncio.gather(
+                _fetch_search(),
+                _fetch_graph(),
+                _fetch_timeline(),
+                _fetch_evidence(),
+                _fetch_correlations(),
+                _fetch_alerts(),
+                _fetch_watchlists(),
+                _fetch_activity(),
+            )
         finally:
             if owns_client:
                 await http_client.aclose()
@@ -576,6 +872,18 @@ class HybridRagEngine:
         if isinstance(graph_data, dict):
             chunks.extend(self.build_chunks_from_graph(graph_data, investigation_id=investigation_id))
 
+        if isinstance(timeline_data, dict):
+            chunks.extend(self.build_chunks_from_timeline(timeline_data, investigation_id=investigation_id))
+
+        if isinstance(evidence_data, dict):
+            chunks.extend(self.build_chunks_from_evidence(evidence_data, investigation_id=investigation_id))
+
+        if isinstance(corr_data, dict):
+            chunks.extend(self.build_chunks_from_correlations(corr_data, investigation_id=investigation_id))
+
+        chunks.extend(self.build_chunks_from_alerts_and_watchlists(alerts_data, watchlists_data))
+        chunks.extend(self.build_chunks_from_activity(activity_data))
+
         ranked, used_embeddings = await asyncio.to_thread(
             self.rank_chunks,
             query,
@@ -583,6 +891,8 @@ class HybridRagEngine:
             top_k,
             True,
         )
+        if used_embeddings:
+            self.cache.flush()
 
         return {
             "query": query,

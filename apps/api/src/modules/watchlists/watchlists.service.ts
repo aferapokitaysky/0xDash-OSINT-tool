@@ -20,19 +20,17 @@ import { parseLimit, sliceCursorPage } from '../../common/pagination';
 import { resolvePublicTarget } from '../providers/integrations/ssrf.util';
 import { SessionUser, WsEvent, WsAlertCreatedPayload, Severity } from '@osint/types';
 
-export const watchlistPatternSchema = z
-  .object({
-    kind: z.string().min(1).max(40).optional(),
-    contains: z.string().min(1).max(256).optional(),
-    minSeverity: z.enum(['INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).optional(),
-    minScore: z.number().min(0).max(10000).optional(),
-    source: z.string().min(1).max(100).optional(),
-    type: z.string().min(1).max(100).optional(),
-    webhookUrl: z.string().url().max(2048).optional(),
-    telegramBotToken: z.string().min(1).max(256).optional(),
-    telegramChatId: z.string().min(1).max(128).optional(),
-  })
-  .passthrough();
+export const watchlistPatternSchema = z.object({
+  kind: z.string().min(1).max(40).optional(),
+  contains: z.string().min(1).max(256).optional(),
+  minSeverity: z.enum(['INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).optional(),
+  minScore: z.number().min(0).max(10000).optional(),
+  source: z.string().min(1).max(100).optional(),
+  type: z.string().min(1).max(100).optional(),
+  webhookUrl: z.string().url().max(2048).optional(),
+  telegramBotToken: z.string().min(1).max(256).optional(),
+  telegramChatId: z.string().min(1).max(128).optional(),
+});
 
 export type WatchlistPattern = z.infer<typeof watchlistPatternSchema>;
 
@@ -101,21 +99,58 @@ export class WatchlistsService {
     private readonly configService: ConfigService,
   ) {}
 
+  private sanitizeWatchlist<T extends { pattern: unknown }>(row: T): T {
+    if (!row.pattern || typeof row.pattern !== 'object' || Array.isArray(row.pattern)) {
+      return row;
+    }
+    const raw = row.pattern as Record<string, unknown>;
+    const { telegramBotToken, ...rest } = raw;
+    const sanitized: Record<string, unknown> = {
+      ...rest,
+      ...(typeof telegramBotToken === 'string' && telegramBotToken.trim()
+        ? { hasTelegramToken: true }
+        : {}),
+    };
+    return { ...row, pattern: sanitized };
+  }
+
+  private async validateWebhookUrl(webhookUrl?: string) {
+    if (!webhookUrl) return;
+    let parsed: URL;
+    try {
+      parsed = new URL(webhookUrl);
+    } catch {
+      throw new BadRequestException('Invalid webhookUrl');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new BadRequestException('webhookUrl must use http or https');
+    }
+    const defaultPort = parsed.protocol === 'https:' ? 443 : 80;
+    const hostPort = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+    try {
+      await resolvePublicTarget(hostPort, defaultPort);
+    } catch (err) {
+      throw new BadRequestException(`Unsafe webhookUrl: ${(err as Error).message}`);
+    }
+  }
+
   async listWatchlists(user: SessionUser) {
     const where: Prisma.WatchlistWhereInput =
       user.role === 'ADMIN' ? {} : { ownerId: user.id };
 
-    return this.prisma.watchlist.findMany({
+    const rows = await this.prisma.watchlist.findMany({
       where,
       orderBy: { createdAt: 'desc' },
       include: {
         _count: { select: { alerts: true } },
       },
     });
+    return rows.map((row) => this.sanitizeWatchlist(row));
   }
 
   async createWatchlist(dto: CreateWatchlistDto, user: SessionUser) {
-    return this.prisma.watchlist.create({
+    await this.validateWebhookUrl(dto.pattern.webhookUrl);
+    const created = await this.prisma.watchlist.create({
       data: {
         ownerId: user.id,
         name: dto.name.trim(),
@@ -127,6 +162,7 @@ export class WatchlistsService {
         _count: { select: { alerts: true } },
       },
     });
+    return this.sanitizeWatchlist(created);
   }
 
   async updateWatchlist(id: string, dto: UpdateWatchlistDto, user: SessionUser) {
@@ -138,19 +174,32 @@ export class WatchlistsService {
       throw new ForbiddenException('You do not have permission to update this watchlist');
     }
 
-    return this.prisma.watchlist.update({
+    let nextPattern = dto.pattern;
+    if (nextPattern) {
+      await this.validateWebhookUrl(nextPattern.webhookUrl);
+      const prev =
+        existing.pattern && typeof existing.pattern === 'object' && !Array.isArray(existing.pattern)
+          ? (existing.pattern as Record<string, unknown>)
+          : {};
+      if (!nextPattern.telegramBotToken && typeof prev.telegramBotToken === 'string') {
+        nextPattern = { ...nextPattern, telegramBotToken: prev.telegramBotToken };
+      }
+    }
+
+    const updated = await this.prisma.watchlist.update({
       where: { id },
       data: {
         ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
-        ...(dto.pattern !== undefined
-          ? { pattern: dto.pattern as Prisma.InputJsonValue }
+        ...(nextPattern !== undefined
+          ? { pattern: nextPattern as Prisma.InputJsonValue }
           : {}),
       },
       include: {
         _count: { select: { alerts: true } },
       },
     });
+    return this.sanitizeWatchlist(updated);
   }
 
   async deleteWatchlist(id: string, user: SessionUser) {
@@ -175,7 +224,6 @@ export class WatchlistsService {
     if (user.role !== 'ADMIN') {
       where.OR = [
         { watchlist: { ownerId: user.id } },
-        { investigation: { ownerId: user.id } },
         { assigneeId: user.id },
       ];
     }
@@ -568,6 +616,7 @@ export class WatchlistsService {
 
       const res = await fetch(webhookUrl, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'Content-Type': 'application/json',
           'User-Agent': '0xDash-AlertWebhook/1.0',

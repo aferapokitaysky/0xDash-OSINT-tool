@@ -224,9 +224,9 @@ export class PlaybooksService {
     let resolvedPlaybookId: string;
 
     if (dto.customSteps && dto.customSteps.length > 0) {
-      steps = dto.customSteps.map((s, idx) => ({
+      steps = dto.customSteps.slice(0, 5).map((s, idx) => ({
         label: s.label,
-        providers: Array.from(new Set(s.providers.map((p) => p.trim()).filter(Boolean))),
+        providers: Array.from(new Set(s.providers.map((p) => p.trim()).filter(Boolean))).slice(0, 15),
         depth: s.depth ?? idx,
       }));
       resolvedPlaybookId = dto.playbookId?.trim() || 'custom';
@@ -243,10 +243,12 @@ export class PlaybooksService {
       );
     }
 
+    const MAX_JOBS_PER_RUN = 15;
     const queuedJobs: PlaybookQueuedJob[] = [];
     let cachedNeighbors: Array<{ id: string; kind: EntityKind; value: string }> | null = null;
 
     for (let stepIndex = 0; stepIndex < steps.length; stepIndex++) {
+      if (queuedJobs.length >= MAX_JOBS_PER_RUN) break;
       const step = steps[stepIndex];
       if (!step.providers.length) continue;
 

@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
+import urllib.parse
 import uuid
 from typing import Any
 
@@ -317,6 +319,18 @@ def _extract_persistable_graph_data(graph: dict[str, Any]) -> dict[str, Any]:
     return persistable
 
 
+_SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+_SAFE_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_ALLOWED_WATCHLIST_PATTERN_KEYS = frozenset({"kind", "contains", "minSeverity", "minScore", "source", "type"})
+
+
+def validate_safe_id(raw: str, field_name: str = "id") -> str:
+    val = str(raw or "").strip()
+    if not _SAFE_ID_RE.match(val):
+        raise ValueError(f"Invalid {field_name}: must match ^[a-zA-Z0-9_-]{{1,64}}$")
+    return urllib.parse.quote(val, safe="")
+
+
 class OxDashToolkit:
     """Async toolkit executing OSINT actions against the 0xDash API on behalf of the user."""
 
@@ -329,7 +343,7 @@ class OxDashToolkit:
         http_client: Any | None = None,
     ) -> None:
         self.api_base_url = api_base_url.rstrip("/")
-        self.investigation_id = investigation_id
+        self.investigation_id = validate_safe_id(investigation_id, "investigation_id")
         self.auth_header = auth_header
         self.rag_engine = rag_engine or HybridRagEngine(api_base_url=self.api_base_url)
         self._external_client = http_client
@@ -486,9 +500,7 @@ class OxDashToolkit:
         providers: list[str] | None = None,
         force_refresh: bool = False,
     ) -> dict[str, Any]:
-        eid = str(entity_id or "").strip()
-        if not eid:
-            raise ValueError("entity_id is required")
+        eid = validate_safe_id(entity_id, "entity_id")
 
         body: dict[str, Any] = {"forceRefresh": bool(force_refresh)}
         if providers:
@@ -499,7 +511,9 @@ class OxDashToolkit:
         poll_status: dict[str, Any] = job if isinstance(job, dict) else {}
 
         # Poll GET /enrichments/{jobId} up to 25 seconds
+        safe_eid = validate_safe_id(eid, "entity_id")
         if job_id:
+            safe_job_id = validate_safe_id(str(job_id), "job_id")
             deadline = time.monotonic() + 25.0
             terminal_states = {"completed", "failed", "done", "error", "cancelled"}
             while time.monotonic() < deadline:
@@ -508,13 +522,13 @@ class OxDashToolkit:
                     break
                 await asyncio.sleep(1.2)
                 try:
-                    poll_status = await self._request_json("GET", f"/enrichments/{job_id}")
+                    poll_status = await self._request_json("GET", f"/enrichments/{safe_job_id}")
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("Enrichment poll failed for job %s: %s", job_id, exc)
+                    logger.warning("Enrichment poll failed for job %s: %s", safe_job_id, exc)
                     break
 
         # Fetch updated entity dossier so Gemini immediately sees new findings, relations & provider data
-        dossier = await self._request_json("GET", f"/entities/{eid}")
+        dossier = await self._request_json("GET", f"/entities/{safe_eid}")
         self.board_mutated = True
 
         findings = dossier.get("findings") if isinstance(dossier.get("findings"), list) else []
@@ -609,7 +623,8 @@ class OxDashToolkit:
     async def add_board_note(self, title: str, body: str, color: str = "#6c8cd5") -> dict[str, Any]:
         clean_title = str(title or "AI Analyst Note").strip()[:160]
         clean_body = str(body or "").strip()[:4000]
-        clean_color = str(color or "#6c8cd5").strip() or "#6c8cd5"
+        raw_color = str(color or "#6c8cd5").strip()
+        clean_color = raw_color if _SAFE_HEX_COLOR_RE.match(raw_color) else "#6c8cd5"
 
         graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
         persistable = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
@@ -660,13 +675,24 @@ class OxDashToolkit:
         if not isinstance(pattern, dict) or not pattern:
             raise ValueError("Watchlist pattern must be a non-empty JSON object")
 
+        # Hard anti-jailbreak / anti-exfiltration boundary:
+        # AI tool calls may NEVER set external callback URLs or Telegram bot tokens.
+        safe_pattern = {
+            k: v for k, v in pattern.items() if k in _ALLOWED_WATCHLIST_PATTERN_KEYS
+        }
+        if not safe_pattern:
+            raise ValueError(
+                "Watchlist pattern must include at least one allowed matching key: "
+                + ", ".join(sorted(_ALLOWED_WATCHLIST_PATTERN_KEYS))
+            )
+
         created = await self._request_json(
             "POST",
             "/watchlists",
             json={
                 "name": clean_name,
                 "trigger": norm_trigger,
-                "pattern": pattern,
+                "pattern": safe_pattern,
                 "isActive": True,
             },
         )

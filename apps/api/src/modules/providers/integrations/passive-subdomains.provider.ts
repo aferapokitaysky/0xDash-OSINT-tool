@@ -47,16 +47,19 @@ export function parseHackerTargetHostsearch(
     return { subdomains: [], ips: [] };
   }
 
+  const rootDomain = normalizeDomain(domain);
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || !line.includes(',')) continue;
     const [hostPart, ipPart] = line.split(',', 2);
     const host = normalizeDomain(hostPart ?? '');
     const ip = (ipPart ?? '').trim();
-    if (isValidSubdomainOf(host, domain)) {
+    const isSub = isValidSubdomainOf(host, rootDomain);
+    const isTarget = host === rootDomain || isSub;
+    if (isSub) {
       subs.add(host);
     }
-    if (IPV4_REGEX.test(ip)) {
+    if (isTarget && IPV4_REGEX.test(ip)) {
       ips.add(ip);
     }
   }
@@ -81,16 +84,17 @@ export function parseOtxPassiveDns(
     return { subdomains: [], ips: [] };
   }
 
+  const rootDomain = normalizeDomain(domain);
   for (const item of records) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
-    if (typeof rec.hostname === 'string') {
-      const host = normalizeDomain(rec.hostname);
-      if (isValidSubdomainOf(host, domain)) {
-        subs.add(host);
-      }
+    const host = typeof rec.hostname === 'string' ? normalizeDomain(rec.hostname) : '';
+    const isSub = host ? isValidSubdomainOf(host, rootDomain) : false;
+    const isTarget = !host || host === rootDomain || isSub;
+    if (isSub) {
+      subs.add(host);
     }
-    if (typeof rec.address === 'string') {
+    if (isTarget && typeof rec.address === 'string') {
       const addr = rec.address.trim();
       if (IPV4_REGEX.test(addr)) {
         ips.add(addr);

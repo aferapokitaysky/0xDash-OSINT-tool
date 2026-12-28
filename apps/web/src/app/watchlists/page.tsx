@@ -657,7 +657,7 @@ export default function WatchlistsPage() {
                   const pMinScore =
                     typeof pattern.minScore === 'number' ? pattern.minScore : null;
                   const hasWebhook = Boolean(pattern.webhookUrl);
-                  const hasTelegram = Boolean(pattern.telegramBotToken && pattern.telegramChatId);
+                  const hasTelegram = Boolean((pattern.hasTelegramToken || pattern.telegramBotToken) && pattern.telegramChatId);
 
                   const isToggling =
                     toggleWatchlistMut.isPending && toggleWatchlistMut.variables?.id === item.id;

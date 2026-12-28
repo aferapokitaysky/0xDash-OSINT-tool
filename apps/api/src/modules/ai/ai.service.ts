@@ -4,9 +4,12 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { SessionUser } from '@osint/types';
 import { AccessControlService } from '../../common/access-control.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -26,6 +29,10 @@ export interface AiStatusResponse {
   defaultProvider: AiProviderName | null;
   geminiModel: string;
   ollamaModel: string;
+  maskedGeminiKey: string | null;
+  geminiKeySource: 'ui' | 'env' | null;
+  ollamaUrlConfigured: string | null;
+  ollamaSource: 'ui' | 'env' | null;
 }
 
 export interface AiHypothesis {
@@ -58,8 +65,15 @@ const CONTEXT_CHAR_BUDGET = 12_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 
 @Injectable()
-export class AiService {
+export class AiService implements OnModuleInit {
   private readonly logger = new Logger(AiService.name);
+  private readonly configFile = path.join(process.cwd(), '.osint-ai-config.json');
+  private uiConfig: {
+    geminiApiKey?: string;
+    geminiModel?: string;
+    ollamaUrl?: string;
+    ollamaModel?: string;
+  } = {};
 
   constructor(
     private readonly prisma: PrismaService,
@@ -67,16 +81,131 @@ export class AiService {
     private readonly configService: ConfigService,
   ) {}
 
-  getStatus(): AiStatusResponse {
-    const geminiApiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim();
-    const ollamaUrl = this.configService.get<string>('OLLAMA_URL')?.trim();
-    const geminiModel =
-      this.configService.get<string>('GEMINI_MODEL')?.trim() || 'gemini-helium';
-    const ollamaModel =
-      this.configService.get<string>('OLLAMA_MODEL')?.trim() || 'llama3.1';
+  onModuleInit() {
+    this.loadUiConfigFromDisk();
+  }
 
-    const geminiConfigured = Boolean(geminiApiKey);
-    const ollamaConfigured = Boolean(ollamaUrl);
+  private loadUiConfigFromDisk() {
+    try {
+      if (fs.existsSync(this.configFile)) {
+        const parsed = JSON.parse(fs.readFileSync(this.configFile, 'utf8')) as Record<string, unknown>;
+        this.uiConfig = {
+          ...(typeof parsed.geminiApiKey === 'string' && parsed.geminiApiKey.trim()
+            ? { geminiApiKey: parsed.geminiApiKey.trim() }
+            : {}),
+          ...(typeof parsed.geminiModel === 'string' && parsed.geminiModel.trim()
+            ? { geminiModel: parsed.geminiModel.trim() }
+            : {}),
+          ...(typeof parsed.ollamaUrl === 'string' && parsed.ollamaUrl.trim()
+            ? { ollamaUrl: parsed.ollamaUrl.trim() }
+            : {}),
+          ...(typeof parsed.ollamaModel === 'string' && parsed.ollamaModel.trim()
+            ? { ollamaModel: parsed.ollamaModel.trim() }
+            : {}),
+        };
+      }
+    } catch (err) {
+      this.logger.warn(`Failed to load saved AI config: ${(err as Error).message}`);
+    }
+  }
+
+  private saveUiConfigToDisk() {
+    try {
+      fs.writeFileSync(this.configFile, JSON.stringify(this.uiConfig, null, 2), { mode: 0o600 });
+    } catch (err) {
+      this.logger.warn(`Failed to persist AI config: ${(err as Error).message}`);
+    }
+  }
+
+  private maskKey(key?: string | null): string | null {
+    if (!key) return null;
+    if (key.length <= 8) return `${key.slice(0, 2)}••••`;
+    return `${key.slice(0, 4)}••••${key.slice(-4)}`;
+  }
+
+  private resolveSecrets() {
+    const envGeminiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim() || '';
+    const envOllamaUrl = this.configService.get<string>('OLLAMA_URL')?.trim() || '';
+    const geminiApiKey = this.uiConfig.geminiApiKey || envGeminiKey;
+    const ollamaUrl = this.uiConfig.ollamaUrl || envOllamaUrl;
+    const geminiModel =
+      this.uiConfig.geminiModel ||
+      this.configService.get<string>('GEMINI_MODEL')?.trim() ||
+      'gemini-helium';
+    const ollamaModel =
+      this.uiConfig.ollamaModel ||
+      this.configService.get<string>('OLLAMA_MODEL')?.trim() ||
+      'llama3.1';
+    return {
+      geminiApiKey,
+      ollamaUrl,
+      geminiModel,
+      ollamaModel,
+      geminiKeySource: this.uiConfig.geminiApiKey ? ('ui' as const) : envGeminiKey ? ('env' as const) : null,
+      ollamaSource: this.uiConfig.ollamaUrl ? ('ui' as const) : envOllamaUrl ? ('env' as const) : null,
+    };
+  }
+
+  setUiConfig(dto: {
+    geminiApiKey?: string;
+    geminiModel?: string;
+    ollamaUrl?: string;
+    ollamaModel?: string;
+  }): AiStatusResponse {
+    if (dto.geminiApiKey !== undefined) {
+      const clean = dto.geminiApiKey.trim();
+      if (clean) {
+        if (clean.length < 10) throw new BadRequestException('Gemini API key is too short');
+        this.uiConfig.geminiApiKey = clean;
+      } else {
+        delete this.uiConfig.geminiApiKey;
+      }
+    }
+    if (dto.geminiModel !== undefined) {
+      const clean = dto.geminiModel.trim();
+      if (clean) this.uiConfig.geminiModel = clean;
+      else delete this.uiConfig.geminiModel;
+    }
+    if (dto.ollamaUrl !== undefined) {
+      const clean = dto.ollamaUrl.trim();
+      if (clean) {
+        let parsed: URL;
+        try {
+          parsed = new URL(clean);
+        } catch {
+          throw new BadRequestException('Invalid Ollama URL');
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw new BadRequestException('Ollama URL must use http or https');
+        }
+        this.uiConfig.ollamaUrl = clean.replace(/\/$/, '');
+      } else {
+        delete this.uiConfig.ollamaUrl;
+      }
+    }
+    if (dto.ollamaModel !== undefined) {
+      const clean = dto.ollamaModel.trim();
+      if (clean) this.uiConfig.ollamaModel = clean;
+      else delete this.uiConfig.ollamaModel;
+    }
+    this.saveUiConfigToDisk();
+    return this.getStatus();
+  }
+
+  clearUiConfig(): AiStatusResponse {
+    this.uiConfig = {};
+    try {
+      if (fs.existsSync(this.configFile)) fs.unlinkSync(this.configFile);
+    } catch {
+      // ignore
+    }
+    return this.getStatus();
+  }
+
+  getStatus(): AiStatusResponse {
+    const resolved = this.resolveSecrets();
+    const geminiConfigured = Boolean(resolved.geminiApiKey);
+    const ollamaConfigured = Boolean(resolved.ollamaUrl);
     const defaultProvider: AiProviderName | null = geminiConfigured
       ? 'gemini'
       : ollamaConfigured
@@ -87,8 +216,12 @@ export class AiService {
       geminiConfigured,
       ollamaConfigured,
       defaultProvider,
-      geminiModel,
-      ollamaModel,
+      geminiModel: resolved.geminiModel,
+      ollamaModel: resolved.ollamaModel,
+      maskedGeminiKey: this.maskKey(resolved.geminiApiKey),
+      geminiKeySource: resolved.geminiKeySource,
+      ollamaUrlConfigured: resolved.ollamaUrl || null,
+      ollamaSource: resolved.ollamaSource,
     };
   }
 
@@ -117,6 +250,8 @@ export class AiService {
       throw new ForbiddenException('Access denied to this investigation');
     }
 
+    const resolved = this.resolveSecrets();
+    const internalSecret = this.configService.get<string>('AI_AGENT_INTERNAL_SECRET')?.trim() || '';
     const agentUrl = (this.configService.get<string>('AI_AGENT_URL') || 'http://ai-agent:8001').replace(/\/$/, '');
     try {
       const res = await fetch(`${agentUrl}/agent`, {
@@ -124,6 +259,9 @@ export class AiService {
         headers: {
           'Content-Type': 'application/json',
           ...(authHeader ? { Authorization: authHeader } : {}),
+          ...(internalSecret ? { 'X-Internal-Secret': internalSecret } : {}),
+          ...(resolved.geminiApiKey ? { 'X-Gemini-Api-Key': resolved.geminiApiKey } : {}),
+          ...(resolved.ollamaUrl ? { 'X-Ollama-Url': resolved.ollamaUrl } : {}),
         },
         body: JSON.stringify({
           investigationId,
@@ -513,7 +651,7 @@ export class AiService {
     systemPrompt: string,
     userPrompt: string,
   ): Promise<string> {
-    const apiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim();
+    const apiKey = this.resolveSecrets().geminiApiKey;
     if (!apiKey) {
       throw new BadRequestException('GEMINI_API_KEY is not configured');
     }
@@ -578,10 +716,7 @@ export class AiService {
     systemPrompt: string,
     userPrompt: string,
   ): Promise<string> {
-    const baseUrl = this.configService
-      .get<string>('OLLAMA_URL')
-      ?.trim()
-      .replace(/\/+$/, '');
+    const baseUrl = this.resolveSecrets().ollamaUrl.replace(/\/+$/, '');
     if (!baseUrl) {
       throw new BadRequestException('OLLAMA_URL is not configured');
     }

@@ -26,17 +26,34 @@ GEMINI_MODEL = resolve_gemini_model(os.getenv("GEMINI_MODEL"))
 OLLAMA_URL = os.getenv("OLLAMA_URL", "").strip()
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.1:8b").strip() or "llama3.1:8b"
 
-# Shared in-memory embedding cache across requests
-_EMBEDDING_CACHE = EmbeddingCache(max_entries=2048, ttl_seconds=3600.0)
+# Shared embedding cache across requests (with optional disk persistence)
+_EMBEDDING_CACHE = EmbeddingCache(
+    max_entries=4096,
+    ttl_seconds=3600.0,
+    persist_path=os.getenv("RAG_CACHE_PATH", "/tmp/oxdash_rag_cache.json").strip() or None,
+)
 
 
-def _get_rag_engine() -> HybridRagEngine:
+def _get_rag_engine(gemini_key_override: str | None = None) -> HybridRagEngine:
+    effective_key = (gemini_key_override or os.getenv("GEMINI_API_KEY", GEMINI_API_KEY)).strip() or None
     return HybridRagEngine(
         api_base_url=OXDASH_API_URL,
-        gemini_api_key=os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip() or None,
+        gemini_api_key=effective_key,
         embedding_model=EMBEDDING_MODEL,
         cache=_EMBEDDING_CACHE,
     )
+
+
+def _require_auth_and_internal_secret(
+    authorization: str | None,
+    internal_secret_header: str | None,
+) -> str:
+    expected_secret = os.getenv("AI_AGENT_INTERNAL_SECRET", "").strip()
+    if expected_secret and internal_secret_header != expected_secret:
+        raise HTTPException(status_code=403, detail="Forbidden: invalid internal service secret")
+    if not authorization or not authorization.lower().startswith("bearer ") or len(authorization) < 16:
+        raise HTTPException(status_code=401, detail="Unauthorized: Bearer token required")
+    return authorization
 
 
 def _runtime_config() -> dict[str, Any]:
@@ -69,23 +86,30 @@ app = FastAPI(
     description="Autonomous Gemini Interactions API OSINT Copilot + Hybrid Vector/DB RAG microservice",
 )
 
+_CORS_ORIGINS = [
+    o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip() and o.strip() != "*"
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_CORS_ORIGINS or ["http://localhost:3000"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+
+_SAFE_ID_PATTERN = r"^[a-zA-Z0-9_-]{1,64}$"
+_SAFE_MODEL_PATTERN = r"^[a-zA-Z0-9._:/-]{1,80}$"
 
 
 class AnalyzeRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    investigationId: str = Field(..., min_length=1)
-    prompt: str | None = None
+    investigationId: str = Field(..., min_length=1, max_length=64, pattern=_SAFE_ID_PATTERN)
+    prompt: str | None = Field(default=None, max_length=4000)
     provider: Literal["gemini", "ollama", "auto"] = "auto"
-    model: str | None = None
-    language: str = "en"
+    model: str | None = Field(default=None, max_length=80, pattern=_SAFE_MODEL_PATTERN)
+    language: Literal["ru", "en"] = "ru"
     maxIterations: int = Field(default=6, ge=1, le=10)
     boardState: dict[str, Any] | None = None
 
@@ -93,14 +117,23 @@ class AnalyzeRequest(BaseModel):
 class AgentRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    investigationId: str = Field(..., min_length=1)
-    prompt: str = Field(..., min_length=1, max_length=12000)
+    investigationId: str = Field(..., min_length=1, max_length=64, pattern=_SAFE_ID_PATTERN)
+    prompt: str = Field(..., min_length=1, max_length=4000)
     provider: Literal["gemini", "ollama", "auto"] = "auto"
-    model: str | None = None
-    language: str = "en"
+    model: str | None = Field(default=None, max_length=80, pattern=_SAFE_MODEL_PATTERN)
+    language: Literal["ru", "en"] = "ru"
     maxIterations: int = Field(default=6, ge=1, le=10)
-    previousInteractionId: str | None = None
+    previousInteractionId: str | None = Field(default=None, max_length=200)
     boardState: dict[str, Any] | None = None
+
+
+class RagQueryRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    query: str = Field(..., min_length=1, max_length=500)
+    investigationId: str | None = Field(default=None, max_length=64, pattern=_SAFE_ID_PATTERN)
+    searchType: str | None = Field(default=None, max_length=40)
+    topK: int = Field(default=8, ge=1, le=30)
 
 
 @app.get("/health")
@@ -146,14 +179,46 @@ def _select_provider(requested: str, cfg: dict[str, Any]) -> Literal["gemini", "
     )
 
 
+@app.post("/rag/query")
+async def rag_query(
+    req: RagQueryRequest,
+    authorization: str | None = Header(default=None),
+    x_internal_secret: str | None = Header(default=None),
+    x_gemini_api_key: str | None = Header(default=None),
+) -> dict[str, Any]:
+    auth = _require_auth_and_internal_secret(authorization, x_internal_secret)
+    rag_engine = _get_rag_engine(gemini_key_override=x_gemini_api_key)
+    try:
+        return await rag_engine.retrieve(
+            query=req.query,
+            auth_header=auth,
+            investigation_id=req.investigationId,
+            search_type=req.searchType,
+            top_k=req.topK,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("RAG query failed")
+        raise HTTPException(status_code=502, detail="RAG retrieval failed")
+
+
 @app.post("/analyze")
 async def analyze(
     req: AnalyzeRequest,
     authorization: str | None = Header(default=None),
+    x_internal_secret: str | None = Header(default=None),
+    x_gemini_api_key: str | None = Header(default=None),
+    x_ollama_url: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    auth = _require_auth_and_internal_secret(authorization, x_internal_secret)
     cfg = _runtime_config()
+    if x_gemini_api_key and x_gemini_api_key.strip():
+        cfg["geminiKey"] = x_gemini_api_key.strip()
+        cfg["geminiConfigured"] = True
+    if x_ollama_url and x_ollama_url.strip():
+        cfg["ollamaUrl"] = x_ollama_url.strip()
+        cfg["ollamaConfigured"] = True
     provider = _select_provider(req.provider, cfg)
-    rag_engine = _get_rag_engine()
+    rag_engine = _get_rag_engine(gemini_key_override=cfg["geminiKey"])
 
     default_prompt = (
         "Perform a comprehensive one-click OSINT analysis of this investigation board. "
@@ -167,7 +232,7 @@ async def analyze(
             return await run_ollama_analysis(
                 investigation_id=req.investigationId,
                 prompt=effective_prompt,
-                auth_header=authorization,
+                auth_header=auth,
                 api_base_url=OXDASH_API_URL,
                 ollama_url=cfg["ollamaUrl"],
                 ollama_model=req.model or cfg["ollamaModel"],
@@ -179,7 +244,7 @@ async def analyze(
         return await run_gemini_agent(
             investigation_id=req.investigationId,
             prompt=effective_prompt,
-            auth_header=authorization,
+            auth_header=auth,
             api_base_url=OXDASH_API_URL,
             gemini_api_key=cfg["geminiKey"],
             rag_engine=rag_engine,
@@ -191,26 +256,36 @@ async def analyze(
         )
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         logger.exception("Analysis failed for investigation %s", req.investigationId)
-        raise HTTPException(status_code=502, detail=f"AI analysis failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail="AI analysis failed due to upstream provider error")
 
 
 @app.post("/agent")
 async def agent_run(
     req: AgentRequest,
     authorization: str | None = Header(default=None),
+    x_internal_secret: str | None = Header(default=None),
+    x_gemini_api_key: str | None = Header(default=None),
+    x_ollama_url: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    auth = _require_auth_and_internal_secret(authorization, x_internal_secret)
     cfg = _runtime_config()
+    if x_gemini_api_key and x_gemini_api_key.strip():
+        cfg["geminiKey"] = x_gemini_api_key.strip()
+        cfg["geminiConfigured"] = True
+    if x_ollama_url and x_ollama_url.strip():
+        cfg["ollamaUrl"] = x_ollama_url.strip()
+        cfg["ollamaConfigured"] = True
     provider = _select_provider(req.provider, cfg)
-    rag_engine = _get_rag_engine()
+    rag_engine = _get_rag_engine(gemini_key_override=cfg["geminiKey"])
 
     try:
         if provider == "ollama":
             return await run_ollama_analysis(
                 investigation_id=req.investigationId,
                 prompt=req.prompt,
-                auth_header=authorization,
+                auth_header=auth,
                 api_base_url=OXDASH_API_URL,
                 ollama_url=cfg["ollamaUrl"],
                 ollama_model=req.model or cfg["ollamaModel"],
@@ -222,7 +297,7 @@ async def agent_run(
         return await run_gemini_agent(
             investigation_id=req.investigationId,
             prompt=req.prompt,
-            auth_header=authorization,
+            auth_header=auth,
             api_base_url=OXDASH_API_URL,
             gemini_api_key=cfg["geminiKey"],
             rag_engine=rag_engine,
@@ -234,6 +309,6 @@ async def agent_run(
         )
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         logger.exception("Autonomous agent failed for investigation %s", req.investigationId)
-        raise HTTPException(status_code=502, detail=f"AI agent execution failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail="AI agent execution failed due to upstream provider error")
