@@ -1,22 +1,34 @@
 'use client';
 
+import { useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ExternalLink, FileSearch, Network, Sparkles } from 'lucide-react';
+import { ArrowLeft, ExternalLink, FileSearch, Network, RefreshCw, Sparkles, Wifi } from 'lucide-react';
 import { api } from '@/lib/api';
+import { useEnrichmentUpdates } from '@/lib/realtime';
 import { Badge, Button, EmptyState, QueryError, SeverityBadge, Skeleton } from '@/components/ui/primitives';
 
 export default function EntityDossierPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const [forceRefresh, setForceRefresh] = useState(false);
   const dossier = useQuery({ queryKey: ['entity', params.id], queryFn: () => api.entity(params.id) });
 
-  const enrich = useMutation({
-    mutationFn: () => api.enrich(params.id),
-    onSuccess: () => {
-      setTimeout(() => queryClient.invalidateQueries({ queryKey: ['entity', params.id] }), 2200);
+  const { updates, connected } = useEnrichmentUpdates(params.id, {
+    onProviderCompleted: () => {
+      queryClient.invalidateQueries({ queryKey: ['entity', params.id] });
     },
+    onCompleted: () => {
+      queryClient.invalidateQueries({ queryKey: ['entity', params.id] });
+    },
+  });
+
+  const latestProgress = [...updates].reverse().find((u) => typeof u.completed === 'number' && typeof u.total === 'number');
+  const isRunning = latestProgress && latestProgress.completed! < latestProgress.total!;
+
+  const enrich = useMutation({
+    mutationFn: () => api.enrich(params.id, undefined, forceRefresh),
   });
 
   if (dossier.isLoading) {
@@ -66,9 +78,32 @@ export default function EntityDossierPage() {
             </span>
           </div>
         </div>
-        <Button onClick={() => enrich.mutate()} loading={enrich.isPending}>
-          <Sparkles className="h-3.5 w-3.5" /> Проверить снова
-        </Button>
+        <div className="flex flex-col items-end gap-2">
+          <div className="flex items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] ${
+                connected ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/5 text-zinc-500'
+              }`}
+            >
+              <Wifi className="h-3 w-3" /> {connected ? 'Live WS' : 'Офлайн'}
+            </span>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-400">
+              <input
+                type="checkbox"
+                checked={forceRefresh}
+                onChange={(e) => setForceRefresh(e.target.checked)}
+                className="rounded border-white/20 bg-transparent"
+              />
+              <RefreshCw className="h-3 w-3" /> Без кэша
+            </label>
+          </div>
+          <Button onClick={() => enrich.mutate()} loading={enrich.isPending || Boolean(isRunning)}>
+            <Sparkles className="h-3.5 w-3.5" />{' '}
+            {isRunning
+              ? `Обогащение ${latestProgress!.completed}/${latestProgress!.total}…`
+              : 'Проверить снова'}
+          </Button>
+        </div>
       </header>
 
       <div className="grid gap-5 lg:grid-cols-[1.35fr_.65fr]">
