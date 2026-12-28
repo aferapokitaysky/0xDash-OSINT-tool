@@ -63,6 +63,7 @@ import {
   Radar,
   Filter,
 } from 'lucide-react';
+import { suggestBoardLinks } from './board-link-suggestions';
 import { Whiteboard3DModal } from './whiteboard-3d';
 import { GeoMapCard } from './geo-map-card';
 import { GlobalGeoMapModal } from './global-geo-map';
@@ -232,6 +233,8 @@ export function OsintWhiteboard({
   const [cardConfidence, setCardConfidence] = useState<Record<string, number>>(() => graph.cardConfidence ?? {});
   const [clusters, setClusters] = useState<BoardCluster[]>(() => graph.clusters ?? []);
   const [strokes, setStrokes] = useState<BoardStroke[]>(() => graph.strokes ?? []);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>([]);
   const [ctxConfidenceOpen, setCtxConfidenceOpen] = useState(false);
   const [ctxClusterOpen, setCtxClusterOpen] = useState(false);
   const [ctxQueriesOpen, setCtxQueriesOpen] = useState(false);
@@ -1851,6 +1854,7 @@ export function OsintWhiteboard({
     setPositions(mergedPositions);
     void saveImmediately({ positions: mergedPositions });
     setTimeout(() => fitToView(false), 60);
+    if (linkSuggestions.length) setSuggestionsOpen(true);
     const total = Object.keys(nextPos).length;
     pushNotification(`Доска приведена в порядок: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}`, 'success', 3000);
   }
@@ -1933,6 +1937,26 @@ export function OsintWhiteboard({
     setSearchOpen(false);
   }
 
+  const linkSuggestions = useMemo(() => suggestBoardLinks(
+    graph.nodes.filter((node) => !hiddenIds.includes(node.id)),
+    [...graph.edges, ...manualEdges],
+  ).filter((suggestion) => !dismissedSuggestions.includes(suggestion.key)), [graph.nodes, graph.edges, hiddenIds, manualEdges, dismissedSuggestions]);
+
+  useEffect(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(`board-dismissed-links:${investigation.id}`) || '[]');
+      setDismissedSuggestions(Array.isArray(saved) ? saved.filter((value): value is string => typeof value === 'string') : []);
+    } catch { setDismissedSuggestions([]); }
+  }, [investigation.id]);
+
+  function dismissSuggestion(key: string) {
+    setDismissedSuggestions((previous) => {
+      const next = [...previous, key];
+      try { localStorage.setItem(`board-dismissed-links:${investigation.id}`, JSON.stringify(next)); } catch { /* Хранение может быть недоступно. */ }
+      return next;
+    });
+  }
+
   const accentBorder = (id: string) => ACCENT_COLORS.find((c) => c.id === cardColors[id])?.border ?? '';
   const selectedEntityNodes = useMemo(() => graph.nodes.filter((n) => selectedSet.has(n.id)), [graph.nodes, selectedSet]);
   const isDropHover = (id: string) => dragConnect?.hoverTargetId === id;
@@ -1971,6 +1995,24 @@ export function OsintWhiteboard({
 
       {/* Main Whiteboard Workspace Pane (all toolbars stay inside this pane and never overlap the chat) */}
       <div className="relative flex-1 min-w-0 h-full overflow-hidden">
+      {suggestionsOpen && (
+        <section role="dialog" aria-label="Возможные связи" className="absolute right-5 top-16 z-40 max-h-[65vh] w-[min(26rem,90%)] overflow-y-auto rounded-2xl border border-white/10 bg-[#1b1b20] p-4 text-sm text-zinc-200 shadow-2xl">
+          <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold text-white">Возможные связи ({linkSuggestions.length})</h2><button type="button" aria-label="Закрыть" onClick={() => setSuggestionsOpen(false)}><X className="h-4 w-4" /></button></div>
+          <p className="mb-3 text-xs text-zinc-400">Совпадение значения в результате провайдера. Проверьте контекст перед добавлением.</p>
+          {linkSuggestions.length === 0 && <p className="text-xs text-zinc-400">Новых совпадений нет.</p>}
+          {linkSuggestions.map((item) => (
+            <div key={item.key} className="mb-2 rounded-xl border border-white/10 p-3">
+              <p className="break-words font-medium">{graph.nodes.find((node) => node.id === item.source)?.label} → {item.value}</p>
+              <p className="mt-1 break-words text-xs text-zinc-400">{item.provider} · {item.field} · {item.fetchedAt}</p>
+              <div className="mt-2 flex gap-2"><button type="button" className="rounded-lg bg-[#6c8cd5] px-2 py-1 text-xs text-white" onClick={() => {
+                const candidate = addUniqueEdge(manualEdges, item.source, item.target, 'совпадение значения');
+                const next = candidate.map((edge, index) => index === candidate.length - 1 && candidate.length > manualEdges.length ? { ...edge, sourceName: `${item.provider} · ${item.field} · ${item.fetchedAt}` } : edge);
+                pushHistory(); setManualEdges(next); void saveImmediately({ manualEdges: next }); dismissSuggestion(item.key);
+              }}>Добавить связь</button><button type="button" className="rounded-lg bg-white/10 px-2 py-1 text-xs" onClick={() => dismissSuggestion(item.key)}>Отклонить</button></div>
+            </div>
+          ))}
+        </section>
+      )}
       {/* Top Slim Board Header */}
       <header className="pointer-events-none absolute left-0 right-0 top-0 z-30 flex h-12 items-center justify-between px-4">
         <div className="pointer-events-auto flex items-center gap-1.5">
