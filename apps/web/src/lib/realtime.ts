@@ -123,7 +123,7 @@ export function useBoardLiveUpdates(
     socket.on('connect', () => {
       setConnected(true);
       socket.emit('subscribe', { investigationId });
-      for (const id of subscribed) {
+      for (const id of Array.from(subscribed)) {
         socket.emit('subscribe', { entityId: id });
       }
     });
@@ -176,7 +176,7 @@ export function useBoardLiveUpdates(
 
     return () => {
       socket.emit('unsubscribe', { investigationId });
-      for (const id of subscribed) {
+      for (const id of Array.from(subscribed)) {
         socket.emit('unsubscribe', { entityId: id });
       }
       subscribed.clear();
@@ -190,7 +190,7 @@ export function useBoardLiveUpdates(
     const subscribed = subscribedRef.current;
     const desired = new Set(entityKey ? entityKey.split(',') : []);
 
-    for (const id of desired) {
+    for (const id of Array.from(desired)) {
       if (!subscribed.has(id)) {
         subscribed.add(id);
         if (socket?.connected) socket.emit('subscribe', { entityId: id });
