@@ -81,6 +81,7 @@ import {
   type EntityKind,
   type Evidence,
   type GraphEdge,
+  type GraphNode,
   type Investigation,
   type InvestigationGraph,
   type Provider,
@@ -255,42 +256,6 @@ export function OsintWhiteboard({
   const [aiOpen, setAiOpen] = useState(false);
   const [playbookEntity, setPlaybookEntity] = useState<GraphNode | null>(null);
   const [correlatingHidden, setCorrelatingHidden] = useState(false);
-
-  // Live WebSocket updates for all entities on the board + investigation alerts
-  const boardEntityIds = useMemo(() => graph.nodes.map((n) => n.id), [graph.nodes]);
-  const liveRefreshTimerRef = useRef<number | null>(null);
-  useBoardLiveUpdates(investigation.id, boardEntityIds, {
-    onProviderCompleted: () => {
-      if (liveRefreshTimerRef.current) window.clearTimeout(liveRefreshTimerRef.current);
-      liveRefreshTimerRef.current = window.setTimeout(() => {
-        onRefresh();
-      }, 450);
-    },
-    onEnrichmentCompleted: () => {
-      onRefresh();
-    },
-    onAlertCreated: (ev) => {
-      showNotice(`Новый алерт (${ev.severity}): ${ev.title}`);
-    },
-  });
-
-  async function runCorrelateHidden() {
-    if (correlatingHidden) return;
-    setCorrelatingHidden(true);
-    try {
-      const res = await api.correlateHidden(investigation.id);
-      if (res.discovered > 0) {
-        showNotice(`Найдено скрытых связей: ${res.discovered}`);
-        onRefresh();
-      } else {
-        showNotice('Новых скрытых совпадений (трекеры, SSL, Favicon, ASN, PGP) не обнаружено');
-      }
-    } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Ошибка поиска скрытых связей');
-    } finally {
-      setCorrelatingHidden(false);
-    }
-  }
   const [focusMode, setFocusMode] = useState(false);
   const [kindFilter, setKindFilter] = useState<'ALL' | 'IP' | 'DOMAIN' | 'USERNAME' | 'CRYPTO_WALLET' | 'EMAIL' | 'RISK'>('ALL');
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -420,6 +385,42 @@ export function OsintWhiteboard({
     },
     [pushNotification],
   );
+
+  // Live WebSocket updates for all entities on the board + investigation alerts
+  const boardEntityIds = useMemo(() => graph.nodes.map((n) => n.id), [graph.nodes]);
+  const liveRefreshTimerRef = useRef<number | null>(null);
+  useBoardLiveUpdates(investigation.id, boardEntityIds, {
+    onProviderCompleted: () => {
+      if (liveRefreshTimerRef.current) window.clearTimeout(liveRefreshTimerRef.current);
+      liveRefreshTimerRef.current = window.setTimeout(() => {
+        onRefresh();
+      }, 450);
+    },
+    onEnrichmentCompleted: () => {
+      onRefresh();
+    },
+    onAlertCreated: (ev) => {
+      showToast(`Новый алерт (${ev.severity}): ${ev.title}`, 'info');
+    },
+  });
+
+  async function runCorrelateHidden() {
+    if (correlatingHidden) return;
+    setCorrelatingHidden(true);
+    try {
+      const res = await api.correlateHidden(investigation.id);
+      if (res.discovered > 0) {
+        showToast(`Найдено скрытых связей: ${res.discovered}`, 'success');
+        onRefresh();
+      } else {
+        showToast('Новых скрытых совпадений (трекеры, SSL, Favicon, ASN, PGP) не обнаружено', 'info');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Ошибка поиска скрытых связей', 'error');
+    } finally {
+      setCorrelatingHidden(false);
+    }
+  }
 
   const currentSnapshot = useCallback((): BoardSnapshot => ({
     positions,
@@ -3565,7 +3566,7 @@ export function OsintWhiteboard({
         <CaseBriefingModal
           investigation={investigation}
           nodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
-          edges={allEdges}
+          edges={allEdges.map((e) => ({ id: e.id, source: e.source, target: e.target, relation: e.label ?? 'linked' }))}
           maps={allMaps}
           clusters={clusters}
           hubs={centrality.hubs.map((id) => ({
@@ -3586,7 +3587,7 @@ export function OsintWhiteboard({
           entity={playbookEntity}
           availableProviders={providers}
           onLaunched={(res) => {
-            showNotice(`Плейбук запущен: ${res.totalQueued} задач обогащения в очереди`);
+            showToast(`Плейбук запущен: ${res.totalQueued} задач обогащения в очереди`, 'success');
             setPlaybookEntity(null);
           }}
           onClose={() => setPlaybookEntity(null)}
@@ -3605,11 +3606,11 @@ export function OsintWhiteboard({
             const nextNotes = [...notes, newNote];
             setNotes(nextNotes);
             saveImmediately({ notes: nextNotes });
-            showNotice('AI-отчёт добавлен на доску как заметка');
+            showToast('AI-отчёт добавлен на доску как заметка', 'success');
           }}
           onBoardMutated={() => {
             onRefresh();
-            showNotice('AI-агент обновил граф и доску');
+            showToast('AI-агент обновил граф и доску', 'success');
           }}
           onClose={() => setAiOpen(false)}
         />
