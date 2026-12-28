@@ -151,6 +151,10 @@ export interface AiStatus {
   defaultProvider: 'gemini' | 'ollama' | null;
   geminiModel: string;
   ollamaModel: string;
+  maskedGeminiKey?: string | null;
+  geminiKeySource?: 'ui' | 'env' | null;
+  ollamaUrlConfigured?: string | null;
+  ollamaSource?: 'ui' | 'env' | null;
 }
 export interface AiAgentAction {
   iteration: number;
@@ -377,6 +381,9 @@ export const api = {
     request<SearchResponse>(`/search?q=${encodeURIComponent(q)}${type ? `&type=${encodeURIComponent(type)}` : ''}`),
   reindexSearch: () => request<{ indexed: number; engine: string }>('/search/reindex', { method: 'POST' }),
   aiStatus: () => request<AiStatus>('/ai/status'),
+  setAiConfig: (body: { geminiApiKey?: string; geminiModel?: string; ollamaUrl?: string; ollamaModel?: string }) =>
+    request<AiStatus>('/ai/config', { method: 'PUT', body: JSON.stringify(body) }),
+  clearAiConfig: () => request<AiStatus>('/ai/config', { method: 'DELETE' }),
   analyzeInvestigation: (
     investigationId: string,
     body: { provider?: 'gemini' | 'ollama'; language?: 'ru' | 'en'; model?: string } = {},

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Bot,
@@ -13,12 +13,14 @@ import {
   FileText,
   GitFork,
   Info,
+  KeyRound,
   Loader2,
   Sparkles,
   StickyNote,
   X,
 } from 'lucide-react';
 import { api, type AiAnalysisResult } from '@/lib/api';
+import { useAuth } from '@/components/providers';
 import { Badge, Button, QueryError, Skeleton } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
 
@@ -47,7 +49,19 @@ export function AiAnalystModal({
   onBoardMutated?: () => void;
   onClose: () => void;
 }) {
+  const queryClient = useQueryClient();
+  const { session } = useAuth();
+  const isAdmin = session?.role === 'ADMIN';
+  const [quickGeminiKey, setQuickGeminiKey] = useState('');
   const [provider, setProvider] = useState<'gemini' | 'ollama'>('gemini');
+
+  const saveQuickKeyMut = useMutation({
+    mutationFn: () => api.setAiConfig({ geminiApiKey: quickGeminiKey.trim() }),
+    onSuccess: () => {
+      setQuickGeminiKey('');
+      queryClient.invalidateQueries({ queryKey: ['ai-status'] });
+    },
+  });
   const [language, setLanguage] = useState<'ru' | 'en'>('ru');
   const [customModel, setCustomModel] = useState('');
   const [agentPrompt, setAgentPrompt] = useState('');
@@ -385,29 +399,43 @@ export function AiAnalystModal({
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-100">
               <div className="flex items-start gap-2.5">
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                <div className="space-y-1.5">
+                <div className="flex-1 space-y-2.5">
                   <p className="font-semibold text-amber-200">
-                    AI-провайдеры не настроены на сервере
+                    AI-ассистент 0xDash сейчас недоступен — API-ключ проекта не задан
                   </p>
                   <p className="leading-5 text-amber-100/80">
-                    Чтобы включить AI-аналитика, добавьте в корневой файл{' '}
-                    <code className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[11px]">
-                      .env
-                    </code>{' '}
-                    переменную{' '}
-                    <code className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[11px]">
-                      GEMINI_API_KEY
-                    </code>{' '}
-                    (для Google Gemini) или{' '}
-                    <code className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[11px]">
-                      OLLAMA_URL
-                    </code>{' '}
-                    (для локального Ollama, например{' '}
-                    <code className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[11px]">
-                      http://localhost:11434
-                    </code>
-                    ) и перезапустите API.
+                    Все OSINT-провайдеры, граф, карты и поиск работают без ограничений. Чтобы включить AI-помощника,{' '}
+                    {isAdmin
+                      ? 'вставьте Gemini API Key прямо здесь (или настройте Gemini / Ollama в разделе «Провайдеры»):'
+                      : 'обратитесь к администратору для указания GEMINI_API_KEY или OLLAMA_URL в разделе «Провайдеры».'}
                   </p>
+                  {isAdmin && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (quickGeminiKey.trim().length < 10 || saveQuickKeyMut.isPending) return;
+                        saveQuickKeyMut.mutate();
+                      }}
+                      className="flex flex-wrap items-center gap-2 pt-1"
+                    >
+                      <input
+                        type="password"
+                        value={quickGeminiKey}
+                        onChange={(e) => setQuickGeminiKey(e.target.value)}
+                        placeholder="Вставьте GEMINI_API_KEY (AIzaSy…)"
+                        className="field max-w-sm flex-1 py-1.5 font-mono text-xs"
+                      />
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        loading={saveQuickKeyMut.isPending}
+                        disabled={quickGeminiKey.trim().length < 10}
+                      >
+                        <KeyRound className="h-3.5 w-3.5" /> Активировать AI
+                      </Button>
+                    </form>
+                  )}
+                  {saveQuickKeyMut.isError && <QueryError error={saveQuickKeyMut.error} />}
                 </div>
               </div>
             </div>

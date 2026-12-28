@@ -2,13 +2,53 @@
 
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ExternalLink, Eye, EyeOff, KeyRound, Search, ShieldCheck, Trash2, Wifi } from 'lucide-react';
+import { Bot, Check, ExternalLink, Eye, EyeOff, KeyRound, Search, ShieldCheck, Trash2, Wifi } from 'lucide-react';
 import { api, type Provider } from '@/lib/api';
-import { Badge, QueryError, Skeleton } from '@/components/ui/primitives';
+import { useAuth } from '@/components/providers';
+import { Badge, Button, QueryError, Skeleton } from '@/components/ui/primitives';
 
 export default function SettingsPage() {
   const queryClient = useQueryClient();
+  const { session } = useAuth();
+  const isAdmin = session?.role === 'ADMIN';
   const providers = useQuery({ queryKey: ['providers'], queryFn: api.providers });
+  const aiStatus = useQuery({ queryKey: ['ai-status'], queryFn: api.aiStatus });
+
+  const [aiGeminiKey, setAiGeminiKey] = useState('');
+  const [aiGeminiModel, setAiGeminiModel] = useState('');
+  const [aiOllamaUrl, setAiOllamaUrl] = useState('');
+  const [showAiKey, setShowAiKey] = useState(false);
+
+  const saveAiConfigMut = useMutation({
+    mutationFn: () =>
+      api.setAiConfig({
+        ...(aiGeminiKey.trim() ? { geminiApiKey: aiGeminiKey.trim() } : {}),
+        ...(aiGeminiModel.trim() ? { geminiModel: aiGeminiModel.trim() } : {}),
+        ...(aiOllamaUrl.trim() ? { ollamaUrl: aiOllamaUrl.trim() } : {}),
+      }),
+    onSuccess: () => {
+      setAiGeminiKey('');
+      setFeedback({ type: 'ok', text: 'Настройки AI-помощника 0xDash сохранены и сразу активированы' });
+      queryClient.invalidateQueries({ queryKey: ['ai-status'] });
+    },
+    onError: (err) => {
+      setFeedback({ type: 'err', text: `Ошибка сохранения настроек AI: ${(err as Error).message}` });
+    },
+  });
+
+  const clearAiConfigMut = useMutation({
+    mutationFn: () => api.clearAiConfig(),
+    onSuccess: () => {
+      setAiGeminiKey('');
+      setAiGeminiModel('');
+      setAiOllamaUrl('');
+      setFeedback({ type: 'ok', text: 'UI-настройки AI очищены (используются значения из .env, если заданы)' });
+      queryClient.invalidateQueries({ queryKey: ['ai-status'] });
+    },
+    onError: (err) => {
+      setFeedback({ type: 'err', text: `Ошибка сброса настроек AI: ${(err as Error).message}` });
+    },
+  });
 
   const [filterTab, setFilterTab] = useState<'all' | 'keys' | 'free'>('all');
   const [search, setSearch] = useState('');
@@ -95,6 +135,110 @@ export default function SettingsPage() {
           </button>
         </div>
       )}
+
+      {/* AI Assistant Project Configuration (Gemini / Ollama) */}
+      <section className="glass-panel p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 text-[#98aee2]">
+              <Bot className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-white">AI-помощник 0xDash (Gemini RAG + Ollama)</h2>
+              <p className="text-[11px] text-zinc-400">
+                Проект полностью работает и без AI. Задайте API-ключ Gemini или URL Ollama, чтобы активировать автономного OSINT-ассистента на доске.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge
+              value={aiStatus.data?.geminiConfigured ? `Gemini активен (${aiStatus.data.geminiModel})` : 'Gemini не задан'}
+              className={
+                aiStatus.data?.geminiConfigured
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-white/[0.07] bg-white/[0.03] text-zinc-400'
+              }
+            />
+            <Badge
+              value={aiStatus.data?.ollamaConfigured ? `Ollama (${aiStatus.data.ollamaModel})` : 'Ollama не задан'}
+              className={
+                aiStatus.data?.ollamaConfigured
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-white/[0.07] bg-white/[0.03] text-zinc-400'
+              }
+            />
+          </div>
+        </div>
+
+        {isAdmin ? (
+          <div className="grid gap-3 md:grid-cols-3">
+            <div>
+              <label className="field-label mb-1 block">
+                Gemini API Key {aiStatus.data?.maskedGeminiKey ? `(${aiStatus.data.maskedGeminiKey} · ${aiStatus.data.geminiKeySource})` : ''}
+              </label>
+              <div className="relative">
+                <input
+                  type={showAiKey ? 'text' : 'password'}
+                  value={aiGeminiKey}
+                  onChange={(e) => setAiGeminiKey(e.target.value)}
+                  placeholder="AIzaSy…"
+                  className="field pr-9 py-1.5 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAiKey((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+                >
+                  {showAiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="field-label mb-1 block">Модель Gemini</label>
+              <input
+                type="text"
+                value={aiGeminiModel}
+                onChange={(e) => setAiGeminiModel(e.target.value)}
+                placeholder={aiStatus.data?.geminiModel || 'gemini-helium'}
+                className="field py-1.5 font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="field-label mb-1 block">Ollama URL (опционально)</label>
+              <input
+                type="text"
+                value={aiOllamaUrl}
+                onChange={(e) => setAiOllamaUrl(e.target.value)}
+                placeholder={aiStatus.data?.ollamaUrlConfigured || 'http://host.docker.internal:11434'}
+                className="field py-1.5 font-mono text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2 md:col-span-3">
+              <Button
+                variant="primary"
+                loading={saveAiConfigMut.isPending}
+                disabled={!aiGeminiKey.trim() && !aiGeminiModel.trim() && !aiOllamaUrl.trim()}
+                onClick={() => saveAiConfigMut.mutate()}
+              >
+                <KeyRound className="h-3.5 w-3.5" /> Сохранить и активировать AI
+              </Button>
+              {(aiStatus.data?.geminiKeySource === 'ui' || aiStatus.data?.ollamaSource === 'ui') && (
+                <Button
+                  variant="ghost"
+                  loading={clearAiConfigMut.isPending}
+                  onClick={() => clearAiConfigMut.mutate()}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Сбросить UI-ключ
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-zinc-400">
+            Настройка API-ключа проекта для AI-ассистента доступна только пользователям с ролью <b className="text-zinc-200">ADMIN</b>.
+          </p>
+        )}
+      </section>
 
       <section className="grid gap-5 lg:grid-cols-[1.4fr_.6fr]">
         <div className="glass-panel p-5">
