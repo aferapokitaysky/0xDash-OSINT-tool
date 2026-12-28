@@ -10,7 +10,20 @@ type AuthContextValue = { session: Session | null; ready: boolean; signIn(tokens
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 function readSession(token: string): Session | null {
-  try { const payload = token.split('.')[1]; if (!payload) return null; const decoded = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/'))) as { email?: string; role?: string; name?: string; exp?: number }; if (decoded.exp && decoded.exp * 1000 < Date.now()) return null; return decoded; } catch { return null; }
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return null;
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    const json = new TextDecoder().decode(bytes);
+    const decoded = JSON.parse(json) as { email?: string; role?: string; name?: string; exp?: number };
+    if (decoded.exp && decoded.exp * 1000 < Date.now()) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
 }
 
 export function useAuth() { const value = useContext(AuthContext); if (!value) throw new Error('useAuth must be used inside Providers'); return value; }

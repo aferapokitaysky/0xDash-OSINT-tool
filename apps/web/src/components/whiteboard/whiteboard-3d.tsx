@@ -13,6 +13,7 @@ import {
   ExternalLink,
   Link2,
 } from 'lucide-react';
+import { safeHttpUrl } from '@/lib/utils';
 import type { BoardCluster } from '@/lib/api';
 import {
   computeFitCameraDistance,
@@ -904,10 +905,10 @@ export function Whiteboard3DModal({ nodes, edges, clusters, onFocusNode, onClose
 
           {/* Scrollable Body */}
           <div className="wb-scroll flex-1 space-y-3 overflow-y-auto px-4 py-3 text-xs select-text">
-            {selectedNode.meta?.avatarUrl && !inspectorRaw && (
+            {safeHttpUrl(selectedNode.meta?.avatarUrl) && !inspectorRaw && (
               <div className="flex items-center gap-2.5 rounded-xl border border-white/10 bg-black/30 p-2">
                 <img
-                  src={selectedNode.meta.avatarUrl}
+                  src={safeHttpUrl(selectedNode.meta?.avatarUrl)!}
                   alt={selectedNode.label}
                   className="h-10 w-10 rounded-full border border-white/15 object-cover"
                 />
@@ -918,15 +919,15 @@ export function Whiteboard3DModal({ nodes, edges, clusters, onFocusNode, onClose
               </div>
             )}
 
-            {selectedNode.meta?.screenshotUrl && !inspectorRaw && (
+            {safeHttpUrl(selectedNode.meta?.screenshotUrl) && !inspectorRaw && (
               <a
-                href={selectedNode.meta.screenshotUrl}
+                href={safeHttpUrl(selectedNode.meta?.screenshotUrl)!}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="block overflow-hidden rounded-xl border border-white/10 bg-black/40"
               >
                 <img
-                  src={selectedNode.meta.screenshotUrl}
+                  src={safeHttpUrl(selectedNode.meta?.screenshotUrl)!}
                   alt={selectedNode.label}
                   className="h-28 w-full object-cover object-top"
                 />

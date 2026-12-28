@@ -159,7 +159,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
 
   useGlobalAlerts(() => {
     queryClient.invalidateQueries({ queryKey: ['alerts'] });
-  });
+  }, Boolean(session));
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

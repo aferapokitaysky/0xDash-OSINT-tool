@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ExternalLink, FileSearch, Network, RefreshCw, Sparkles, Wifi } from 'lucide-react';
+import { safeHttpUrl } from '@/lib/utils';
 import { api } from '@/lib/api';
 import { useEnrichmentUpdates } from '@/lib/realtime';
 import { Badge, Button, EmptyState, QueryError, SeverityBadge, Skeleton } from '@/components/ui/primitives';
@@ -133,11 +134,11 @@ export default function EntityDossierPage() {
                   <p className="mt-1.5 text-xs leading-5 text-zinc-400">{finding.description}</p>
                   <div className="mt-3 flex items-center justify-between text-[11px] text-zinc-500">
                     <span>{new Date(finding.observedAt).toLocaleString('ru')}</span>
-                    {finding.sourceUrl && (
+                    {safeHttpUrl(finding.sourceUrl) && (
                       <a
-                        href={finding.sourceUrl}
+                        href={safeHttpUrl(finding.sourceUrl)!}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 text-zinc-300 hover:text-white"
                       >
                         Источник <ExternalLink className="h-3 w-3" />

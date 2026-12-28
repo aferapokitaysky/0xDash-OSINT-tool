@@ -26,8 +26,10 @@ export function InvestigationMap({ points, mode, compact = false, selectedIds = 
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const validPoints = useMemo(() => points.filter(isValidGeoPoint), [points]);
+  const hasPoints = validPoints.length > 0;
   const focusPoint = validPoints.find((point) => point.id === focusId);
   callbackRef.current = onSelectPoint;
+  initialRef.current = { points, mode };
 
   useEffect(() => {
     let cancelled = false;
@@ -96,7 +98,7 @@ export function InvestigationMap({ points, mode, compact = false, selectedIds = 
       map?.remove();
       if (instanceRef.current === map) instanceRef.current = null;
     };
-  }, [attempt, compact]);
+  }, [attempt, compact, hasPoints]);
 
   useEffect(() => {
     const map = instanceRef.current;

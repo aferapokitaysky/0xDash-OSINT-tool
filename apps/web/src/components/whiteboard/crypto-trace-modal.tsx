@@ -15,6 +15,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { safeHttpUrl } from '@/lib/utils';
 import {
   api,
   type CryptoTraceChain,
@@ -408,15 +409,17 @@ export function CryptoTraceModal({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <a
-                          href={cp.explorerUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="Открыть транзакцию в обозревателе блоков"
-                          className="rounded-lg border border-white/[0.08] p-1.5 text-zinc-400 transition hover:bg-white/[0.08] hover:text-white"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
+                        {safeHttpUrl(cp.explorerUrl) && (
+                          <a
+                            href={safeHttpUrl(cp.explorerUrl)!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Открыть транзакцию в обозревателе блоков"
+                            className="rounded-lg border border-white/[0.08] p-1.5 text-zinc-400 transition hover:bg-white/[0.08] hover:text-white"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
                         {cp.entityId && (
                           <button
                             type="button"
