@@ -423,7 +423,12 @@ export function detectEntityKind(value: string): EntityKind | null {
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(v) || (/^[0-9a-f:]+$/i.test(v) && v.includes(':'))) return 'IP';
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return 'EMAIL';
   if (/^(?:[a-f\d]{32}|[a-f\d]{40}|[a-f\d]{64})$/i.test(v)) return 'HASH';
-  if (/^(?:bc1[a-zA-HJ-NP-Z0-9]{25,62}|0x[a-fA-F0-9]{40}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|T[1-9A-HJ-NP-Za-km-z]{33})$/.test(v)) return 'CRYPTO_WALLET';
+  if (
+    /^(?:bc1[a-z0-9]{25,62}|0x[a-fA-F0-9]{40}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|T[1-9A-HJ-NP-Za-km-z]{33}|ltc1[a-z0-9]{25,62}|[LM][a-km-zA-HJ-NP-Z1-9]{26,33}|D[5-9A-HJ-NP-U][1-9A-HJ-NP-Za-km-z]{32}|(?:EQ|UQ)[A-Za-z0-9_-]{46})$/.test(v) ||
+    (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v) && /[0-9]/.test(v) && /[a-z]/.test(v) && /[A-Z]/.test(v))
+  ) {
+    return 'CRYPTO_WALLET';
+  }
   if (/^\+?[\d\s().-]{7,24}$/.test(v)) return 'PHONE';
   if (/^AS\d{1,10}$/i.test(v)) return 'ASN';
   if (/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i.test(v)) return 'DOMAIN';

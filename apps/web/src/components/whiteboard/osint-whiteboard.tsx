@@ -68,6 +68,7 @@ import { GlobalGeoMapModal } from './global-geo-map';
 import { CaseBriefingModal } from './case-briefing';
 import { PlaybookModal } from './playbook-modal';
 import { AiAnalystModal } from './ai-analyst-modal';
+import { CryptoLogo, CryptoNetworkPill, detectCryptoNetwork } from './crypto-badge';
 import { useBoardLiveUpdates } from '@/lib/realtime';
 import { buildMarkdownReport, buildPrintableHtmlReport, buildStix21Bundle } from './whiteboard-export';
 import {
@@ -1305,10 +1306,16 @@ export function OsintWhiteboard({
     if (e.button === 0) {
       setConnectingFrom(null);
       setSelectedEdgeId(null);
-      const additive = e.shiftKey;
-      if (!additive) setSelectedIds([]);
-      marqueeRef.current = { startX: world.x, startY: world.y, additive, baseSelection: additive ? selectedIds : [] };
-      setMarquee({ x1: world.x, y1: world.y, x2: world.x, y2: world.y });
+      // Shift + LMB drag on empty canvas performs marquee box-selection;
+      // plain LMB drag on empty canvas grabs & pans the board (ideal for Mac trackpad click-drag)
+      if (e.shiftKey) {
+        marqueeRef.current = { startX: world.x, startY: world.y, additive: true, baseSelection: selectedIds };
+        setMarquee({ x1: world.x, y1: world.y, x2: world.x, y2: world.y });
+        e.currentTarget.setPointerCapture(e.pointerId);
+        return;
+      }
+      setSelectedIds([]);
+      panDragRef.current = { startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y, button: e.button, moved: false };
       e.currentTarget.setPointerCapture(e.pointerId);
     }
   }
@@ -1994,11 +2001,9 @@ export function OsintWhiteboard({
             void handleFileIntelUpload(file, world);
           }
         }}
-        className={`relative h-full w-full overscroll-none touch-none ${fileDragOver ? 'ring-2 ring-inset ring-[#6c8cd5]' : ''} ${isMoving ? 'wb-moving' : ''} ${effectiveTool === 'pan'
-            ? 'cursor-grab active:cursor-grabbing'
-            : effectiveTool === 'connect' || connectingFrom || dragConnect || effectiveTool === 'draw'
-              ? 'cursor-crosshair'
-              : 'cursor-default'
+        className={`relative h-full w-full overscroll-none touch-none ${fileDragOver ? 'ring-2 ring-inset ring-[#6c8cd5]' : ''} ${isMoving ? 'wb-moving' : ''} ${effectiveTool === 'connect' || connectingFrom || dragConnect || effectiveTool === 'draw'
+            ? 'cursor-crosshair'
+            : 'cursor-grab active:cursor-grabbing'
           }`}
         style={{
           backgroundColor: '#141416',
@@ -2308,11 +2313,21 @@ export function OsintWhiteboard({
                   {selected && renderHandles(node.id)}
 
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <Icon className={`h-3.5 w-3.5 ${selected ? 'text-[#3b66c4]' : 'text-[#98aee2]'}`} />
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {(() => {
+                        const cryptoNet = node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label) ? detectCryptoNetwork(node.label) : null;
+                        return cryptoNet ? (
+                          <CryptoLogo network={cryptoNet.id} size={15} />
+                        ) : (
+                          <Icon className={`h-3.5 w-3.5 shrink-0 ${selected ? 'text-[#3b66c4]' : 'text-[#98aee2]'}`} />
+                        );
+                      })()}
                       <span className={`font-mono text-[10px] font-semibold uppercase tracking-wider ${selected ? 'text-zinc-600' : 'text-zinc-400'}`}>
                         {node.kind}
                       </span>
+                      {(node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label)) && (
+                        <CryptoNetworkPill value={node.label} />
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5">
                       {hubMode && deg > 0 && (
@@ -3262,28 +3277,41 @@ export function OsintWhiteboard({
         })}
       </div>
 
-      {/* Top-Center Push Notifications Stack */}
+      {/* Harmonious Top-Right Push Notifications Stack (full text, zero overlap with toolbars) */}
       {notifications.length > 0 && (
-        <div className="pointer-events-none fixed left-1/2 top-16 z-50 flex -translate-x-1/2 flex-col items-center gap-2">
-          {notifications.map((n) => (
-            <div
-              key={n.id}
-              className="pointer-events-auto liquid-glass-pill animate-fade-up flex items-center gap-2.5 rounded-full border border-white/10 px-3.5 py-2 text-xs text-zinc-100 shadow-[0_12px_32px_rgba(0,0,0,0.65)]"
-            >
-              {n.tone === 'loading' && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#6c8cd5]" />}
-              {n.tone === 'success' && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
-              {n.tone === 'error' && <X className="h-3.5 w-3.5 shrink-0 text-rose-400" />}
-              {n.tone === 'info' && <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />}
-              <span className="max-w-xs truncate sm:max-w-md">{n.text}</span>
-              <button
-                type="button"
-                onClick={() => dismissNotification(n.id)}
-                className="ml-0.5 text-zinc-500 transition hover:text-white"
+        <div className="pointer-events-none fixed right-[76px] top-16 z-50 flex w-[340px] max-w-[calc(100vw-6rem)] flex-col gap-2">
+          {notifications.map((n) => {
+            const accent =
+              n.tone === 'success'
+                ? 'border-l-emerald-400 bg-emerald-500/[0.08]'
+                : n.tone === 'error'
+                  ? 'border-l-rose-400 bg-rose-500/[0.09]'
+                  : n.tone === 'loading'
+                    ? 'border-l-[#6c8cd5] bg-[#6c8cd5]/[0.09]'
+                    : 'border-l-[#98aee2] bg-[#16161b]/90';
+            return (
+              <div
+                key={n.id}
+                className={`pointer-events-auto liquid-glass-pill animate-fade-up flex items-start gap-2.5 rounded-xl border border-white/[0.1] border-l-2 px-3.5 py-2.5 text-xs text-zinc-100 shadow-[0_14px_36px_rgba(0,0,0,0.68)] ${accent}`}
               >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          ))}
+                <span className="mt-0.5 shrink-0">
+                  {n.tone === 'loading' && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />}
+                  {n.tone === 'success' && <Check className="h-3.5 w-3.5 text-emerald-400" />}
+                  {n.tone === 'error' && <X className="h-3.5 w-3.5 text-rose-400" />}
+                  {n.tone === 'info' && <Sparkles className="h-3.5 w-3.5 text-[#98aee2]" />}
+                </span>
+                <p className="flex-1 whitespace-normal break-words leading-5 text-zinc-100">{n.text}</p>
+                <button
+                  type="button"
+                  onClick={() => dismissNotification(n.id)}
+                  className="mt-0.5 shrink-0 rounded p-0.5 text-zinc-500 transition hover:bg-white/10 hover:text-white"
+                  aria-label="Закрыть уведомление"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -3428,7 +3456,10 @@ export function OsintWhiteboard({
             </div>
             <div className="mt-4 space-y-3">
               <div>
-                <label className="field-label">Значение (IP, домен, email, URL, хэш…)</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="field-label">Значение (IP, домен, email, URL, крипто, хэш…)</label>
+                  <CryptoNetworkPill value={newValue} />
+                </div>
                 <input
                   autoFocus
                   value={newValue}
