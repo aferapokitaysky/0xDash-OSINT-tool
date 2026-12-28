@@ -197,6 +197,9 @@ export function AiAnalystModal({
   const [modelCatFilter, setModelCatFilter] = useState<'all' | AiModelOption['category']>('all');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [quickGeminiKey, setQuickGeminiKey] = useState('');
+  const [probedModels, setProbedModels] = useState<AiModelOption[] | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const [probingKey, setProbingKey] = useState(false);
   const [draft, setDraft] = useState('');
   const [interactionId, setInteractionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -359,10 +362,77 @@ export function AiAnalystModal({
       : status.ollamaConfigured
     : false;
 
+  // Auto-probe available generative models as soon as an admin pastes a Gemini API key
+  useEffect(() => {
+    const clean = quickGeminiKey.trim();
+    if (clean.length < 20) {
+      setProbedModels(null);
+      setProbeError(null);
+      setProbingKey(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setProbingKey(true);
+      setProbeError(null);
+      try {
+        const res = await api.probeAiModels(clean);
+        if (cancelled) return;
+        setProbedModels(res.models);
+        if (res.models.length > 0 && !res.models.some((m) => m.id === selectedModel)) {
+          const preferred =
+            res.models.find((m) => m.id.includes('flash')) ??
+            res.models.find((m) => m.id.includes('pro')) ??
+            res.models[0];
+          if (preferred) selectGeminiModel(preferred.id);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setProbedModels(null);
+        setProbeError(err instanceof Error ? err.message : 'Не удалось проверить ключ');
+      } finally {
+        if (!cancelled) setProbingKey(false);
+      }
+    }, 450);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickGeminiKey]);
+
+  // If live models load and current selectedModel isn't in the live list, auto-select the best live model
+  useEffect(() => {
+    if (modelsQuery.data?.source !== 'live') return;
+    const live = modelsQuery.data.models;
+    if (live.length === 0) return;
+    if (!live.some((m) => m.id === selectedModel)) {
+      const preferred =
+        live.find((m) => m.id.includes('flash')) ??
+        live.find((m) => m.id.includes('pro')) ??
+        live[0];
+      if (preferred) selectGeminiModel(preferred.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelsQuery.data]);
+
   const saveQuickKeyMut = useMutation({
-    mutationFn: () => api.setAiConfig({ geminiApiKey: quickGeminiKey.trim() }),
+    mutationFn: () =>
+      api.setAiConfig({
+        geminiApiKey: quickGeminiKey.trim(),
+        geminiModel: selectedModel || undefined,
+      }),
     onSuccess: () => {
+      if (probedModels && probedModels.length > 0) {
+        queryClient.setQueryData(['ai-models'], {
+          source: 'live',
+          fetchedAt: new Date().toISOString(),
+          models: probedModels,
+        });
+      }
       setQuickGeminiKey('');
+      setProbedModels(null);
+      setProbeError(null);
       queryClient.invalidateQueries({ queryKey: ['ai-status'] });
       queryClient.invalidateQueries({ queryKey: ['ai-models'] });
     },
@@ -602,7 +672,7 @@ export function AiAnalystModal({
                   if (quickGeminiKey.trim().length < 10 || saveQuickKeyMut.isPending) return;
                   saveQuickKeyMut.mutate();
                 }}
-                className="mt-5 w-full space-y-2.5"
+                className="mt-5 w-full space-y-2.5 text-left"
               >
                 <input
                   type="password"
@@ -611,11 +681,59 @@ export function AiAnalystModal({
                   placeholder="Вставьте Gemini API Key (AIzaSy…)"
                   className="field w-full py-2 font-mono text-xs"
                 />
+
+                {/* Live probed models preview right after pasting the API key */}
+                {probingKey && (
+                  <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-[11px] text-zinc-300">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />
+                    <span>Проверяю ключ и доступные генеративные модели…</span>
+                  </div>
+                )}
+
+                {probeError && !probingKey && (
+                  <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span className="break-words">{probeError}</span>
+                  </div>
+                )}
+
+                {probedModels && probedModels.length > 0 && !probingKey && (
+                  <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300">
+                        <Check className="h-3.5 w-3.5" />
+                        Ключ действителен · доступно {probedModels.length} моделей
+                      </span>
+                    </div>
+                    <div className="wb-scroll flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                      {probedModels.map((m) => {
+                        const active = selectedModel === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => selectGeminiModel(m.id)}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] transition',
+                              active
+                                ? 'border-[#6c8cd5]/60 bg-[#6c8cd5]/25 text-white'
+                                : 'border-white/[0.08] bg-black/25 text-zinc-300 hover:border-white/20 hover:text-white',
+                            )}
+                          >
+                            <GeminiStarIcon className="h-2.5 w-2.5 shrink-0" />
+                            <span className="max-w-[140px] truncate">{m.displayName}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <Button
                   type="submit"
                   variant="primary"
                   loading={saveQuickKeyMut.isPending}
-                  disabled={quickGeminiKey.trim().length < 10}
+                  disabled={quickGeminiKey.trim().length < 10 || probingKey}
                   className="w-full justify-center"
                 >
                   <Sparkles className="h-3.5 w-3.5" /> Подключить и открыть чат
@@ -641,6 +759,53 @@ export function AiAnalystModal({
                       Ассистент умеет проверять индикаторы, искать скрытые связи и наносить результаты прямо на доску.
                     </p>
                   </div>
+
+                  {/* Live Available Models Showcase for the connected API Key */}
+                  {provider === 'gemini' && availableModels.length > 0 && (
+                    <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[10.5px] font-medium text-zinc-300">
+                          <GeminiStarIcon className="h-3 w-3" />
+                          Доступные модели ({availableModels.length})
+                          {modelsQuery.data?.source === 'live' && (
+                            <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] text-emerald-300">
+                              Live API
+                            </span>
+                          )}
+                        </span>
+                        {availableModels.length > 6 && (
+                          <button
+                            type="button"
+                            onClick={() => setModelMenuOpen(true)}
+                            className="text-[10px] text-[#98aee2] hover:text-white"
+                          >
+                            Все ({availableModels.length}) →
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {availableModels.slice(0, 6).map((m) => {
+                          const active = selectedModel === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => selectGeminiModel(m.id)}
+                              className={cn(
+                                'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] transition',
+                                active
+                                  ? 'border-[#6c8cd5]/60 bg-[#6c8cd5]/20 text-white'
+                                  : 'border-white/[0.08] bg-[#16161b] text-zinc-300 hover:border-white/20 hover:text-white',
+                              )}
+                            >
+                              <span className="max-w-[130px] truncate">{m.displayName}</span>
+                              <span className="font-mono text-[9px] text-zinc-500">{m.badge}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="space-y-1.5">
                     {[

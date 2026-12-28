@@ -55,6 +55,23 @@ export class AiController {
     return this.aiService.listGeminiModels();
   }
 
+  @Post('models/probe')
+  @Roles(Role.ADMIN)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Probe a Gemini API key and return all generative models available for it (ADMIN only)' })
+  probeModels(
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          geminiApiKey: z.string().min(10).max(256),
+        }),
+      ),
+    )
+    dto: { geminiApiKey: string },
+  ) {
+    return this.aiService.probeGeminiModels(dto.geminiApiKey);
+  }
+
   @Put('config')
   @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Save and hot-activate AI API key / model / Ollama URL (ADMIN only)' })

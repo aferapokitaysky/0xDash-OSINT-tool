@@ -398,6 +398,8 @@ export const api = {
   reindexSearch: () => request<{ indexed: number; engine: string }>('/search/reindex', { method: 'POST' }),
   aiStatus: () => request<AiStatus>('/ai/status'),
   aiModels: () => request<AiModelsResponse>('/ai/models'),
+  probeAiModels: (geminiApiKey: string) =>
+    request<AiModelsResponse>('/ai/models/probe', { method: 'POST', body: JSON.stringify({ geminiApiKey }) }),
   setAiConfig: (body: { geminiApiKey?: string; geminiModel?: string; ollamaUrl?: string; ollamaModel?: string }) =>
     request<AiStatus>('/ai/config', { method: 'PUT', body: JSON.stringify(body) }),
   clearAiConfig: () => request<AiStatus>('/ai/config', { method: 'DELETE' }),

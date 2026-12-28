@@ -264,6 +264,93 @@ export class AiService implements OnModuleInit {
     return this.getStatus();
   }
 
+  private async fetchLiveGeminiModels(apiKey: string): Promise<AiModelOption[]> {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+      headers: { 'x-goog-api-key': apiKey },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const errJson = (await res.json()) as { error?: { message?: string } };
+        if (errJson?.error?.message) detail = errJson.error.message;
+      } catch {
+        // ignore parse errors
+      }
+      throw new BadRequestException(`Gemini API отклонил ключ: ${detail}`);
+    }
+    const data = (await res.json()) as {
+      models?: Array<{
+        name?: string;
+        displayName?: string;
+        description?: string;
+        supportedGenerationMethods?: string[];
+        inputTokenLimit?: number;
+        outputTokenLimit?: number;
+      }>;
+    };
+
+    const parsed: AiModelOption[] = [];
+    for (const raw of data.models ?? []) {
+      const methods = raw.supportedGenerationMethods ?? [];
+      if (!methods.includes('generateContent')) continue;
+      const id = (raw.name ?? '').replace(/^models\//, '').trim();
+      if (!id) continue;
+      const lower = id.toLowerCase();
+      if (!lower.startsWith('gemini')) continue;
+      if (EXCLUDED_MODEL_SUBSTRINGS.some((bad) => lower.includes(bad))) continue;
+
+      let category: AiModelOption['category'] = 'other';
+      let badge = 'Gemini';
+      if (lower.includes('preview') || lower.includes('exp') || lower.includes('thinking')) {
+        category = 'preview';
+        badge = lower.includes('thinking') ? 'Thinking' : lower.includes('exp') ? 'Exp' : 'Preview';
+      } else if (lower.includes('pro') || lower.includes('carbon') || lower.includes('neon') || lower.includes('ultra')) {
+        category = 'pro';
+        badge = lower.includes('ultra') ? 'Ultra' : 'Pro';
+      } else if (lower.includes('flash') || lower.includes('lite') || lower.includes('helium')) {
+        category = 'flash';
+        badge = lower.includes('lite') ? 'Lite' : 'Flash';
+      }
+
+      parsed.push({
+        id,
+        displayName: (raw.displayName || id).trim(),
+        description: (raw.description || '').trim(),
+        category,
+        badge,
+        inputTokenLimit: typeof raw.inputTokenLimit === 'number' ? raw.inputTokenLimit : undefined,
+        outputTokenLimit: typeof raw.outputTokenLimit === 'number' ? raw.outputTokenLimit : undefined,
+      });
+    }
+
+    const categoryRank: Record<AiModelOption['category'], number> = {
+      pro: 0,
+      flash: 1,
+      preview: 2,
+      other: 3,
+    };
+    parsed.sort((a, b) => {
+      const cDiff = categoryRank[a.category] - categoryRank[b.category];
+      if (cDiff !== 0) return cDiff;
+      return b.id.localeCompare(a.id);
+    });
+    return parsed;
+  }
+
+  async probeGeminiModels(geminiApiKey: string): Promise<AiModelsResponse> {
+    const clean = geminiApiKey.trim();
+    if (clean.length < 10) {
+      throw new BadRequestException('Введите корректный Gemini API Key');
+    }
+    const models = await this.fetchLiveGeminiModels(clean);
+    return {
+      source: 'live',
+      fetchedAt: new Date().toISOString(),
+      models,
+    };
+  }
+
   async listGeminiModels(): Promise<AiModelsResponse> {
     const { geminiApiKey } = this.resolveSecrets();
     if (!geminiApiKey) {
@@ -280,70 +367,7 @@ export class AiService implements OnModuleInit {
     }
 
     try {
-      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
-        headers: { 'x-goog-api-key': geminiApiKey },
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!res.ok) {
-        throw new Error(`Gemini models API HTTP ${res.status}`);
-      }
-      const data = (await res.json()) as {
-        models?: Array<{
-          name?: string;
-          displayName?: string;
-          description?: string;
-          supportedGenerationMethods?: string[];
-          inputTokenLimit?: number;
-          outputTokenLimit?: number;
-        }>;
-      };
-
-      const parsed: AiModelOption[] = [];
-      for (const raw of data.models ?? []) {
-        const methods = raw.supportedGenerationMethods ?? [];
-        if (!methods.includes('generateContent')) continue;
-        const id = (raw.name ?? '').replace(/^models\//, '').trim();
-        if (!id) continue;
-        const lower = id.toLowerCase();
-        if (!lower.startsWith('gemini')) continue;
-        if (EXCLUDED_MODEL_SUBSTRINGS.some((bad) => lower.includes(bad))) continue;
-
-        let category: AiModelOption['category'] = 'other';
-        let badge = 'Gemini';
-        if (lower.includes('preview') || lower.includes('exp') || lower.includes('thinking')) {
-          category = 'preview';
-          badge = lower.includes('thinking') ? 'Thinking' : lower.includes('exp') ? 'Exp' : 'Preview';
-        } else if (lower.includes('pro') || lower.includes('carbon') || lower.includes('neon') || lower.includes('ultra')) {
-          category = 'pro';
-          badge = lower.includes('ultra') ? 'Ultra' : 'Pro';
-        } else if (lower.includes('flash') || lower.includes('lite') || lower.includes('helium')) {
-          category = 'flash';
-          badge = lower.includes('lite') ? 'Lite' : 'Flash';
-        }
-
-        parsed.push({
-          id,
-          displayName: (raw.displayName || id).trim(),
-          description: (raw.description || '').trim(),
-          category,
-          badge,
-          inputTokenLimit: typeof raw.inputTokenLimit === 'number' ? raw.inputTokenLimit : undefined,
-          outputTokenLimit: typeof raw.outputTokenLimit === 'number' ? raw.outputTokenLimit : undefined,
-        });
-      }
-
-      const categoryRank: Record<AiModelOption['category'], number> = {
-        pro: 0,
-        flash: 1,
-        preview: 2,
-        other: 3,
-      };
-      parsed.sort((a, b) => {
-        const cDiff = categoryRank[a.category] - categoryRank[b.category];
-        if (cDiff !== 0) return cDiff;
-        return b.id.localeCompare(a.id);
-      });
-
+      const parsed = await this.fetchLiveGeminiModels(geminiApiKey);
       const payload: AiModelsResponse = {
         source: parsed.length > 0 ? 'live' : 'fallback',
         fetchedAt: new Date().toISOString(),
