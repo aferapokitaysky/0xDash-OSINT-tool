@@ -83,6 +83,14 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [uiLang, setUiLang] = useState<'RU' | 'UA' | 'EN'>(() => loadUiPrefs().lang);
+
+  function switchUiLang(nextLang: 'RU' | 'UA' | 'EN') {
+    const prefs = { ...loadUiPrefs(), lang: nextLang };
+    applyUiPrefs(prefs);
+    setUiLang(nextLang);
+    window.dispatchEvent(new Event('osint:prefs-changed'));
+  }
 
   const newAlertsQuery = useQuery({
     queryKey: ['alerts', 'new'],
@@ -736,6 +744,26 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
             </div>
 
             <div className="flex items-center gap-2">
+              <div
+                title="Язык интерфейса"
+                className="hidden sm:inline-flex items-center rounded-lg border border-white/[0.07] bg-[#1c1c20] p-0.5 text-[10.5px] font-medium"
+              >
+                {(['RU', 'UA', 'EN'] as const).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => switchUiLang(code)}
+                    className={cn(
+                      'rounded-md px-1.5 py-0.5 transition',
+                      uiLang === code
+                        ? 'bg-[#6c8cd5]/25 text-white'
+                        : 'text-zinc-400 hover:text-zinc-200',
+                    )}
+                  >
+                    {code}
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 onClick={() => setGlobalSearchOpen(true)}

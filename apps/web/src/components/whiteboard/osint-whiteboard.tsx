@@ -2518,7 +2518,7 @@ export function OsintWhiteboard({
                       : isHub
                         ? 'wb-card text-zinc-100 ring-2 ring-[#6c8cd5] shadow-[0_0_20px_rgba(108,140,213,0.3)] z-20'
                         : selected
-                          ? 'bg-[#f4f5f8] text-[#111216] wb-card-selected z-20'
+                          ? 'wb-card text-zinc-100 wb-card-selected z-20'
                           : isDropHover(node.id)
                             ? 'wb-card text-zinc-100 ring-2 ring-[#5b8def] z-20'
                             : 'wb-card text-zinc-100 z-10'
@@ -2627,10 +2627,10 @@ export function OsintWhiteboard({
                         return resolved?.primary ? (
                           <CryptoLogo network={resolved.primary.id} size={15} />
                         ) : (
-                          <Icon className={`h-3.5 w-3.5 shrink-0 ${selected ? 'text-[#3b66c4]' : 'text-[#98aee2]'}`} />
+                          <Icon className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />
                         );
                       })()}
-                      <span className={`font-mono text-[10px] font-semibold uppercase tracking-wider ${selected ? 'text-zinc-600' : 'text-zinc-400'}`}>
+                      <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                         {node.kind === 'CRYPTO_WALLET' ? 'WALLET' : node.kind}
                       </span>
                       {(node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label)) && (
@@ -2679,7 +2679,7 @@ export function OsintWhiteboard({
                     </div>
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-2">
-                    <p className={`truncate font-mono text-[13px] font-semibold ${selected ? 'text-[#111216]' : 'text-white'}`} title={node.label}>
+                    <p className="truncate font-mono text-[13px] font-semibold text-white" title={node.label}>
                       {node.label}
                     </p>
                     {(repeatedFieldsByEntity.get(node.id)?.length ?? 0) > 0 && <span className="shrink-0 rounded-full bg-[#6c8cd5]/15 px-1.5 py-0.5 text-[9px] text-[#98aee2]" title="Одинаковые поля в результатах разных провайдеров">{repeatedFieldsByEntity.get(node.id)?.length} общих</span>}
@@ -2705,13 +2705,9 @@ export function OsintWhiteboard({
                           }}
                           title={isExpanded ? 'Свернуть карточки отчётов провайдеров' : `Показать ${resCount} отчётов провайдеров`}
                           className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-medium transition ${
-                            selected
-                              ? isExpanded
-                                ? 'bg-[#3b66c4]/15 text-[#274b99] hover:bg-[#3b66c4]/25'
-                                : 'bg-black/10 text-zinc-700 hover:bg-black/15'
-                              : isExpanded
-                                ? 'bg-[#6c8cd5]/25 text-[#c7d6f5] hover:bg-[#6c8cd5]/35'
-                                : 'bg-white/[0.08] text-zinc-300 hover:bg-white/[0.14] hover:text-white'
+                            isExpanded
+                              ? 'bg-[#6c8cd5]/25 text-[#c7d6f5] hover:bg-[#6c8cd5]/35'
+                              : 'bg-white/[0.08] text-zinc-300 hover:bg-white/[0.14] hover:text-white'
                           }`}
                         >
                           <Database className="h-2.5 w-2.5" />
