@@ -1,3 +1,5 @@
+**[Русский](api-contract.md) · [🇺🇦 Українська](api-contract.uk.md) · [🇬🇧 English](api-contract.en.md)**
+
 # Контракт frontend ↔ backend
 
 Этот файл — источник истины для интеграции. Claude обновляет его при изменении API; Codex использует его для клиента и интерфейса.
