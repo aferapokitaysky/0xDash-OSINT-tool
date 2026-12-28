@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { safeHttpUrl } from '@/lib/utils';
+import { ENTITY_KIND_LABELS, groupProvidersIntoBlocks } from '@/lib/provider-blocks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -247,6 +248,7 @@ export function OsintWhiteboard({
   const [ctxConfidenceOpen, setCtxConfidenceOpen] = useState(false);
   const [ctxClusterOpen, setCtxClusterOpen] = useState(false);
   const [ctxQueriesOpen, setCtxQueriesOpen] = useState(false);
+  const [ctxCollapsedBlocks, setCtxCollapsedBlocks] = useState<Record<string, boolean>>({});
   const [clusterNameDraft, setClusterNameDraft] = useState('Кластер 1');
   const [clusterColorDraft, setClusterColorDraft] = useState(CLUSTER_COLORS[0]);
   const [iocModalOpen, setIocModalOpen] = useState(false);
@@ -3269,8 +3271,14 @@ export function OsintWhiteboard({
       {contextMenu && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          style={{ left: Math.max(8, Math.min(contextMenu.screenX, window.innerWidth - Math.min(280, window.innerWidth - 16))), top: Math.max(8, Math.min(contextMenu.screenY, window.innerHeight - Math.min(560, window.innerHeight - 16) - 8)), maxHeight: `min(560px, calc(100vh - 16px))` }}
-          className="liquid-glass-pill wb-select-pop wb-scroll fixed z-50 min-w-[230px] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-xl p-1.5 text-xs text-zinc-200"
+          style={{
+            left: Math.max(8, Math.min(contextMenu.screenX, window.innerWidth - Math.min(336, window.innerWidth - 16))),
+            top: Math.max(8, Math.min(contextMenu.screenY, window.innerHeight - Math.min(580, window.innerHeight - 16) - 8)),
+            maxHeight: `min(580px, calc(100vh - 16px))`,
+          }}
+          className={`liquid-glass-pill wb-select-pop wb-scroll fixed z-50 ${
+            contextMenu.targetType === 'card' ? 'w-[320px]' : 'min-w-[240px]'
+          } max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-xl p-1.5 text-xs text-zinc-200`}
         >
           {contextMenu.targetType === 'canvas' && (
             <>
@@ -3674,38 +3682,101 @@ export function OsintWhiteboard({
                   </div>
                 )}
 
-                {targetNode && compatibleProviders.length > 0 && (
-                  <>
-                    <div className="my-1.5 h-px bg-white/[0.08]" />
-                    <p className="px-2.5 py-1 text-[10.5px] text-zinc-500">
-                      Найти по этим данным — {targetNode.kind}
-                    </p>
-                    <div className="space-y-0.5">
-                      {compatibleProviders.map((prov) => (
-                        <button
-                          key={prov.name}
-                          type="button"
-                          disabled={!prov.enabled}
-                          onClick={() => {
-                            void triggerEnrich([targetNode.id], [prov.name]);
-                            setContextMenu(null);
-                          }}
-                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] transition hover:bg-[#27272c] disabled:opacity-45"
-                        >
-                          <span className="flex min-w-0 items-center gap-1.5 truncate text-zinc-200">
-                            <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500" />
-                            <span className="truncate">{prov.displayName}</span>
-                          </span>
-                          {!prov.enabled && (
-                            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] text-amber-300">
-                              нужен ключ
-                            </span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
+                {targetNode && compatibleProviders.length > 0 && (() => {
+                  const providerBlocks = groupProvidersIntoBlocks(compatibleProviders);
+                  const kindLabel = ENTITY_KIND_LABELS[targetNode.kind] ?? targetNode.kind;
+                  return (
+                    <>
+                      <div className="my-1.5 h-px bg-white/[0.08]" />
+                      <div className="flex items-center justify-between px-2 py-1">
+                        <p className="text-[10.5px] font-medium text-zinc-400">
+                          Инструменты · {kindLabel}
+                        </p>
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          {compatibleProviders.filter((p) => p.enabled).length}/{compatibleProviders.length}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {providerBlocks.map((block) => {
+                          const blockKey = `${targetNode.kind}:${block.meta.id}`;
+                          const isCollapsed = Boolean(ctxCollapsedBlocks[blockKey]);
+                          const enabledNames = block.providers.filter((p) => p.enabled).map((p) => p.name);
+                          return (
+                            <div
+                              key={block.meta.id}
+                              className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-1"
+                            >
+                              <div className="flex items-center justify-between gap-1.5 px-1.5 py-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCtxCollapsedBlocks((prev) => ({
+                                      ...prev,
+                                      [blockKey]: !prev[blockKey],
+                                    }))
+                                  }
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[10.5px] font-semibold text-zinc-200 transition hover:text-white"
+                                >
+                                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${block.meta.dotClass}`} />
+                                  <span className="truncate">{block.meta.title}</span>
+                                  <span className="shrink-0 font-mono text-[9.5px] font-normal text-zinc-500">
+                                    {block.providers.length}
+                                  </span>
+                                  <ChevronDown
+                                    className={`ml-auto h-3 w-3 shrink-0 text-zinc-500 transition-transform ${
+                                      isCollapsed ? '-rotate-90' : ''
+                                    }`}
+                                  />
+                                </button>
+                                {enabledNames.length > 1 && (
+                                  <button
+                                    type="button"
+                                    title={`Запустить весь блок «${block.meta.title}» (${enabledNames.length} шт.)`}
+                                    onClick={() => {
+                                      void triggerEnrich([targetNode.id], enabledNames);
+                                      setContextMenu(null);
+                                    }}
+                                    className="shrink-0 rounded-md border border-[#6c8cd5]/30 bg-[#6c8cd5]/15 px-1.5 py-0.5 text-[9.5px] font-medium text-[#b8cdf8] transition hover:bg-[#6c8cd5]/30 hover:text-white"
+                                  >
+                                    Блок ({enabledNames.length})
+                                  </button>
+                                )}
+                              </div>
+
+                              {!isCollapsed && (
+                                <div className="mt-0.5 space-y-0.5">
+                                  {block.providers.map((prov) => (
+                                    <button
+                                      key={prov.name}
+                                      type="button"
+                                      disabled={!prov.enabled}
+                                      title={prov.description ? `${prov.displayName} — ${prov.description}` : prov.displayName}
+                                      onClick={() => {
+                                        void triggerEnrich([targetNode.id], [prov.name]);
+                                        setContextMenu(null);
+                                      }}
+                                      className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] transition hover:bg-[#27272c] disabled:cursor-not-allowed disabled:opacity-45"
+                                    >
+                                      <span className="flex min-w-0 flex-1 items-center gap-1.5 text-zinc-200">
+                                        <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500" />
+                                        <span className="truncate">{prov.displayName}</span>
+                                      </span>
+                                      {!prov.enabled && (
+                                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-300">
+                                          ключ
+                                        </span>
+                                      )}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  );
+                })()}
 
                 {/* OSINT-запросы (Query Builder) */}
                 {targetNode && (

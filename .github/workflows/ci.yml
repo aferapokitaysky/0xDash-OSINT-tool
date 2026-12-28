@@ -39,6 +39,7 @@ jobs:
           apps/web/src/components/whiteboard/whiteboard-export.test.mjs
           apps/web/src/components/whiteboard/whiteboard-briefing.test.mjs
           apps/web/src/components/whiteboard/whiteboard-3d-physics.test.mjs
+          apps/web/src/lib/provider-blocks.test.mjs
 
   python-ai-agent:
     runs-on: ubuntu-latest
