@@ -61,13 +61,14 @@ import {
   ClipboardList,
   Bot,
   Radar,
+  Filter,
 } from 'lucide-react';
 import { Whiteboard3DModal } from './whiteboard-3d';
 import { GeoMapCard } from './geo-map-card';
 import { GlobalGeoMapModal } from './global-geo-map';
 import { CaseBriefingModal } from './case-briefing';
 import { PlaybookModal } from './playbook-modal';
-import { AiAnalystModal, type PinnedChatItem } from './ai-analyst-modal';
+import { AiAnalystModal, GeminiStarIcon, type PinnedChatItem } from './ai-analyst-modal';
 import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './crypto-badge';
 import { useBoardLiveUpdates } from '@/lib/realtime';
 import { buildMarkdownReport, buildPrintableHtmlReport, buildStix21Bundle } from './whiteboard-export';
@@ -273,6 +274,7 @@ export function OsintWhiteboard({
   }, []);
   const [focusMode, setFocusMode] = useState(false);
   const [kindFilter, setKindFilter] = useState<'ALL' | 'IP' | 'DOMAIN' | 'USERNAME' | 'CRYPTO_WALLET' | 'EMAIL' | 'RISK'>('ALL');
+  const [filterBarOpen, setFilterBarOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [livePeers, setLivePeers] = useState(1);
   const bcRef = useRef<{ ch: BroadcastChannel; peerId: string } | null>(null);
@@ -666,10 +668,36 @@ export function OsintWhiteboard({
 
       const nextPos = { ...resolvedPositions, [created.entity.id]: spot };
       const nextEdges = fromId ? addUniqueEdge(manualEdges, fromId, created.entity.id, 'linked') : manualEdges;
+      const nextHidden = hiddenIds.filter((id) => id !== created.entity.id);
       setPositions(nextPos);
       setManualEdges(nextEdges);
+      if (nextHidden.length !== hiddenIds.length) {
+        setHiddenIds(nextHidden);
+      }
+      if (kindFilter !== 'ALL' && kindFilter !== 'RISK' && kindFilter !== created.entity.kind) {
+        setKindFilter('ALL');
+      }
       setSelectedIds([created.entity.id]);
-      scheduleSave({ positions: nextPos, manualEdges: nextEdges });
+      scheduleSave({ positions: nextPos, manualEdges: nextEdges, hiddenIds: nextHidden });
+
+      // Optimistically insert the new node into the cached graph so it appears immediately
+      queryClient.setQueryData<InvestigationGraph>(['graph', investigation.id], (old) => {
+        const base = old ?? { nodes: [], edges: [] };
+        if (base.nodes.some((n) => n.id === created.entity.id)) return base;
+        const optimisticNode: GraphNode = {
+          id: created.entity.id,
+          kind: created.entity.kind,
+          label: created.entity.value,
+          riskScore: created.entity.riskScore ?? 0,
+          results: [],
+          findings: [],
+        };
+        return {
+          ...base,
+          nodes: [...base.nodes, optimisticNode],
+        };
+      });
+
       pushNotification(`Добавлена карточка ${created.entity.kind}: ${created.entity.value}`, 'success', 2800);
       setNewValue('');
       setAddTargetPos(null);
@@ -678,6 +706,10 @@ export function OsintWhiteboard({
       queryClient.invalidateQueries({ queryKey: ['graph', investigation.id] });
       queryClient.invalidateQueries({ queryKey: ['case-entities', investigation.id] });
       queryClient.invalidateQueries({ queryKey: ['timeline', investigation.id] });
+      onRefresh();
+    },
+    onError: (err) => {
+      pushNotification(err instanceof Error ? err.message : 'Не удалось добавить индикатор', 'error', 4000);
     },
   });
 
@@ -1158,18 +1190,27 @@ export function OsintWhiteboard({
         return;
       }
 
-      // Classic discrete line-mode mouse wheel zooms; pixel-mode (Mac trackpad / Magic Mouse) pans smoothly
+      // Classic discrete line-mode mouse wheel zooms around cursor
       if (e.deltaMode !== 0) {
         const factor = e.deltaY < 0 ? 1.12 : 0.89;
         zoomAtPoint(e.clientX, e.clientY, factor);
         return;
       }
 
-      // Smooth 2-finger trackpad pan (inverted natural scroll matches Figma / Miro / macOS)
-      setPan((prevPan) => ({
-        x: prevPan.x - e.deltaX,
-        y: prevPan.y - e.deltaY,
-      }));
+      // Shift + 2-finger trackpad scroll pans smoothly
+      if (e.shiftKey) {
+        setPan((prevPan) => ({
+          x: prevPan.x - e.deltaX,
+          y: prevPan.y - e.deltaY,
+        }));
+        return;
+      }
+
+      // Default Mac trackpad 2-finger vertical scroll: smooth zoom around cursor
+      if (Math.abs(e.deltaY) > 0.01) {
+        const factor = Math.max(0.86, Math.min(1.16, Math.exp(-e.deltaY * 0.0045)));
+        zoomAtPoint(e.clientX, e.clientY, factor);
+      }
     }
 
     // Native Safari trackpad pinch gesture events (prevents full-page browser zoom)
@@ -2595,7 +2636,10 @@ export function OsintWhiteboard({
         {/* Empty canvas prompt */}
         {graph.nodes.length === 0 && notes.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="pointer-events-auto liquid-glass max-w-sm rounded-2xl p-6 text-center">
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto liquid-glass max-w-sm rounded-2xl p-6 text-center"
+            >
               <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#5b8def]/15 text-[#98aee2]">
                 <Sparkles className="h-5 w-5" />
               </div>
@@ -2604,7 +2648,13 @@ export function OsintWhiteboard({
                 Двойной клик или ПКМ по доске — добавить индикатор или заметку. Потяните синюю точку на карточке — сразу создастся связанный блок.
               </p>
               <button
-                onClick={() => { setConnectNewFromId(null); setAddTargetPos(null); setAddModalOpen(true); }}
+                type="button"
+                onClick={() => {
+                  addEntityMut.reset();
+                  setConnectNewFromId(null);
+                  setAddTargetPos(null);
+                  setAddModalOpen(true);
+                }}
                 className="mt-4 inline-flex items-center gap-2 rounded-full bg-[#5b8def] px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-[#5b8def]/25 transition hover:bg-[#6d9af5]"
               >
                 <Plus className="h-4 w-4" /> Добавить индикатор
@@ -3278,15 +3328,15 @@ export function OsintWhiteboard({
 
         <button
           type="button"
-          onClick={() => setAiOpen(true)}
-          title="AI-ассистент 0xDash"
-          className={`liquid-glass-pill flex h-12 w-12 items-center justify-center rounded-full transition ${
+          onClick={() => setAiOpen((v) => !v)}
+          title={aiOpen ? 'Свернуть Gemini AI' : 'Открыть Gemini AI'}
+          className={`liquid-glass-pill group flex h-12 w-12 items-center justify-center rounded-full transition-all duration-300 ease-out active:scale-95 ${
             aiOpen
-              ? 'bg-[#6c8cd5]/30 text-white ring-1 ring-[#6c8cd5]/60'
-              : 'text-[#98aee2] hover:bg-[#2b3140] hover:text-white'
+              ? 'bg-[#6c8cd5]/30 text-white ring-1 ring-[#6c8cd5]/60 shadow-[0_0_24px_rgba(108,140,213,0.45)]'
+              : 'text-[#98aee2] hover:scale-105 hover:bg-[#2b3140] hover:text-white'
           }`}
         >
-          <Bot className="h-[18px] w-[18px]" strokeWidth={1.75} />
+          <GeminiStarIcon className={`h-5 w-5 transition-transform duration-300 ease-out ${aiOpen ? 'rotate-45 scale-110' : 'group-hover:rotate-12'}`} />
         </button>
       </div>
 
@@ -3381,49 +3431,100 @@ export function OsintWhiteboard({
         );
       })()}
 
-      {/* Top-Left Compact Filter & Focus Bar */}
-      <div className="fixed left-4 top-20 z-30 hidden lg:left-[256px] md:flex items-center gap-1 liquid-glass-pill rounded-full px-2 py-1 text-[11px]">
-        {(
-          [
-            ['ALL', 'Все'],
-            ['DOMAIN', 'Домены'],
-            ['IP', 'IP'],
-            ['USERNAME', 'Ники'],
-            ['CRYPTO_WALLET', 'Крипто'],
-            ['EMAIL', 'Email'],
-            ['RISK', 'Риски'],
-          ] as const
-        ).map(([key, label]) => {
-          const count = filterCounts[key] ?? 0;
-          return (
-            <button
-              key={key}
-              type="button"
-              onClick={() => {
-                setKindFilter(key);
-                if (key !== 'ALL') {
-                  pushNotification(
-                    count > 0
-                      ? `Фильтр «${label}»: найдено ${count} ${pluralRu(count, 'карточка', 'карточки', 'карточек')}`
-                      : `Фильтр «${label}»: ничего не найдено (0)`,
-                    count > 0 ? 'info' : 'error',
-                    2400,
-                  );
-                }
-              }}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 transition ${
-                kindFilter === key ? 'bg-[#6c8cd5] text-white font-medium' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
-              }`}
-            >
-              <span>{label}</span>
-              {count > 0 && (
-                <span className={`font-mono text-[9.5px] ${kindFilter === key ? 'text-white/90' : 'text-zinc-500'}`}>
-                  {count}
-                </span>
-              )}
-            </button>
-          );
-        })}
+      {/* Bottom-Left Compact Collapsible Filter Pill (aligned with bottom dock & minimap) */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="fixed bottom-5 left-4 z-30 hidden lg:left-[256px] md:flex items-center gap-1 liquid-glass-pill rounded-full p-1 text-[11px]"
+      >
+        <button
+          type="button"
+          onClick={() => setFilterBarOpen((v) => !v)}
+          title="Фильтр карточек на доске"
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition ${
+            filterBarOpen || kindFilter !== 'ALL'
+              ? 'bg-[#6c8cd5]/25 text-white font-medium'
+              : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+          }`}
+        >
+          <Filter className="h-3 w-3 text-[#98aee2]" />
+          <span>
+            {kindFilter === 'ALL'
+              ? 'Фильтр'
+              : (
+                  {
+                    DOMAIN: 'Домены',
+                    IP: 'IP',
+                    USERNAME: 'Ники',
+                    CRYPTO_WALLET: 'Крипто',
+                    EMAIL: 'Email',
+                    RISK: 'Риски',
+                  } as const
+                )[kindFilter]}
+          </span>
+          {kindFilter !== 'ALL' && (
+            <span className="font-mono text-[9.5px] text-[#bacaee]">
+              {filterCounts[kindFilter] ?? 0}
+            </span>
+          )}
+        </button>
+
+        {kindFilter !== 'ALL' && !filterBarOpen && (
+          <button
+            type="button"
+            onClick={() => setKindFilter('ALL')}
+            title="Сбросить фильтр"
+            className="rounded-full p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+
+        {filterBarOpen && (
+          <div className="flex items-center gap-0.5 pl-0.5">
+            {(
+              [
+                ['ALL', 'Все'],
+                ['DOMAIN', 'Домены'],
+                ['IP', 'IP'],
+                ['USERNAME', 'Ники'],
+                ['CRYPTO_WALLET', 'Крипто'],
+                ['EMAIL', 'Email'],
+                ['RISK', 'Риски'],
+              ] as const
+            ).map(([key, label]) => {
+              const count = filterCounts[key] ?? 0;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setKindFilter(key);
+                    setFilterBarOpen(false);
+                    if (key !== 'ALL') {
+                      pushNotification(
+                        count > 0
+                          ? `Фильтр «${label}»: найдено ${count} ${pluralRu(count, 'карточка', 'карточки', 'карточек')}`
+                          : `Фильтр «${label}»: ничего не найдено (0)`,
+                        count > 0 ? 'info' : 'error',
+                        2400,
+                      );
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
+                    kindFilter === key ? 'bg-[#6c8cd5] text-white font-medium' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {count > 0 && (
+                    <span className={`font-mono text-[9.5px] ${kindFilter === key ? 'text-white/90' : 'text-zinc-500'}`}>
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Harmonious Top-Right Push Notifications Stack (full text, zero overlap with toolbars) */}
@@ -3593,13 +3694,30 @@ export function OsintWhiteboard({
 
       {/* Quick Add Indicator Modal */}
       {addModalOpen && (
-        <div className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={() => setAddModalOpen(false)}>
-          <div className="liquid-glass-pill animate-scale-up w-full max-w-md rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => setAddModalOpen(false)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newValue.trim() || addEntityMut.isPending) return;
+              addEntityMut.mutate(undefined);
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="liquid-glass-pill animate-scale-up w-full max-w-md rounded-2xl p-5"
+          >
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-white">
                 {connectNewFromId ? 'Добавить связанный индикатор' : 'Добавить индикатор на доску'}
               </h2>
-              <button onClick={() => setAddModalOpen(false)} className="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white">
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -3613,11 +3731,11 @@ export function OsintWhiteboard({
                   autoFocus
                   value={newValue}
                   onChange={(e) => {
-                    setNewValue(e.target.value);
-                    const detected = detectEntityKind(e.target.value);
+                    const val = e.target.value;
+                    setNewValue(val);
+                    const detected = detectEntityKind(val);
                     if (detected) setNewKind(detected);
                   }}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && newValue.trim()) addEntityMut.mutate(undefined); }}
                   placeholder="например, 92.119.112.22 или example.com"
                   className="field mt-1.5 font-mono"
                 />
@@ -3648,12 +3766,16 @@ export function OsintWhiteboard({
                 </p>
               )}
               <div className="flex justify-end gap-2 pt-2">
-                <button onClick={() => setAddModalOpen(false)} className="rounded-lg px-3.5 py-2 text-xs text-zinc-400 hover:bg-white/10 hover:text-white">
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(false)}
+                  className="rounded-lg px-3.5 py-2 text-xs text-zinc-400 hover:bg-white/10 hover:text-white"
+                >
                   Отмена
                 </button>
                 <button
+                  type="submit"
                   disabled={!newValue.trim() || addEntityMut.isPending}
-                  onClick={() => addEntityMut.mutate(undefined)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#5b8def] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#6c9bf5] disabled:opacity-50"
                 >
                   {addEntityMut.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
@@ -3661,7 +3783,7 @@ export function OsintWhiteboard({
                 </button>
               </div>
             </div>
-          </div>
+          </form>
         </div>
       )}
 
@@ -3831,35 +3953,35 @@ export function OsintWhiteboard({
       )}
 
       {/* AI Case Assistant Slide-Over Chat Drawer */}
-      {aiOpen && (
-        <AiAnalystModal
-          investigationId={investigation.id}
-          investigationTitle={investigation.title}
-          nodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
-          clusters={clusters}
-          selectedIds={selectedIds}
-          pinnedItems={aiPinnedItems}
-          onPinItems={pinToAiChat}
-          onUnpinItem={(kind, id) =>
-            setAiPinnedItems((prev) => prev.filter((p) => !(p.kind === kind && p.id === id)))
-          }
-          onClearPins={() => setAiPinnedItems([])}
-          onAddNote={(title, body) => {
-            const id = `note-${Date.now()}`;
-            const spot = { x: Math.round((-pan.x + 260) / zoom), y: Math.round((-pan.y + 180) / zoom) };
-            const newNote: BoardNote = { id, title, body, x: spot.x, y: spot.y, color: '#6c8cd5' };
-            const nextNotes = [...notes, newNote];
-            setNotes(nextNotes);
-            saveImmediately({ notes: nextNotes });
-            showToast('AI-сводка добавлена на доску как заметка', 'success');
-          }}
-          onBoardMutated={() => {
-            onRefresh();
-            showToast('AI-ассистент обновил доску', 'success');
-          }}
-          onClose={() => setAiOpen(false)}
-        />
-      )}
+      {/* AI Assistant Floating Movable & Resizable Window (z-20 behind toolbars, mounted for smooth open/close animations) */}
+      <AiAnalystModal
+        open={aiOpen}
+        investigationId={investigation.id}
+        investigationTitle={investigation.title}
+        nodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
+        clusters={clusters}
+        selectedIds={selectedIds}
+        pinnedItems={aiPinnedItems}
+        onPinItems={pinToAiChat}
+        onUnpinItem={(kind, id) =>
+          setAiPinnedItems((prev) => prev.filter((p) => !(p.kind === kind && p.id === id)))
+        }
+        onClearPins={() => setAiPinnedItems([])}
+        onAddNote={(title, body) => {
+          const id = `note-${Date.now()}`;
+          const spot = { x: Math.round((-pan.x + 260) / zoom), y: Math.round((-pan.y + 180) / zoom) };
+          const newNote: BoardNote = { id, title, body, x: spot.x, y: spot.y, color: '#6c8cd5' };
+          const nextNotes = [...notes, newNote];
+          setNotes(nextNotes);
+          saveImmediately({ notes: nextNotes });
+          showToast('AI-сводка добавлена на доску как заметка', 'success');
+        }}
+        onBoardMutated={() => {
+          onRefresh();
+          showToast('AI-ассистент обновил доску', 'success');
+        }}
+        onClose={() => setAiOpen(false)}
+      />
 
       {/* Global Geo Map Modal (2D/3D + Distance & Travel Time Calculator) */}
       {globalMapOpen && (

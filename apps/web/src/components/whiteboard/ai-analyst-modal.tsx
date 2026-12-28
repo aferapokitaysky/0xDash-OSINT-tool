@@ -4,17 +4,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
-  Bot,
   Boxes,
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   KeyRound,
   Loader2,
+  Maximize2,
+  Minimize2,
   Paperclip,
   Send,
-  Settings2,
   Sparkles,
   StickyNote,
   Trash2,
@@ -30,6 +31,60 @@ import { useAuth } from '@/components/providers';
 import { Badge, Button, QueryError } from '@/components/ui/primitives';
 import { CryptoLogo, resolveNodeCryptoNetworks } from './crypto-badge';
 import { cn } from '@/lib/utils';
+
+/** Iconic Gemini 4-point sparkle star logo */
+export function GeminiStarIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 28 28"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <defs>
+        <linearGradient id="gemini-star-grad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#60a5fa" />
+          <stop offset="52%" stopColor="#818cf8" />
+          <stop offset="100%" stopColor="#c084fc" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M14 2C14.7 9.1 18.9 13.3 26 14C18.9 14.7 14.7 18.9 14 26C13.3 18.9 9.1 14.7 2 14C9.1 13.3 13.3 9.1 14 2Z"
+        fill="url(#gemini-star-grad)"
+      />
+    </svg>
+  );
+}
+
+interface GeminiModelOption {
+  id: string;
+  label: string;
+  badge: string;
+  description: string;
+}
+
+const GEMINI_MODELS: GeminiModelOption[] = [
+  {
+    id: 'gemini-helium',
+    label: 'Gemini Helium',
+    badge: 'Быстрая',
+    description: 'Молниеносные ответы и быстрый разбор доски',
+  },
+  {
+    id: 'gemini-4-neon',
+    label: 'Gemini 4 Neon',
+    badge: 'Баланс',
+    description: 'Глубокое рассуждение и многошаговые проверки',
+  },
+  {
+    id: 'gemini-4-carbon',
+    label: 'Gemini 4 Carbon',
+    badge: 'Pro',
+    description: 'Максимум аналитики для сложных расследований',
+  },
+];
+
+const MODEL_STORAGE_KEY = '0xdash:gemini-model';
 
 export type PinnedChatItem =
   | { kind: 'entity'; id: string; label: string; entityKind: GraphNode['kind'] }
@@ -58,6 +113,7 @@ function confidenceBadgeClass(confidence: string | number): string {
 }
 
 export function AiAnalystModal({
+  open,
   investigationId,
   investigationTitle,
   nodes,
@@ -71,6 +127,7 @@ export function AiAnalystModal({
   onBoardMutated,
   onClose,
 }: {
+  open: boolean;
   investigationId: string;
   investigationTitle: string;
   nodes: GraphNode[];
@@ -90,8 +147,17 @@ export function AiAnalystModal({
 
   const [provider, setProvider] = useState<'gemini' | 'ollama'>('gemini');
   const [language, setLanguage] = useState<'ru' | 'en'>('ru');
-  const [customModel, setCustomModel] = useState('');
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [selectedModel, setSelectedModel] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'gemini-helium';
+    try {
+      const saved = window.localStorage.getItem(MODEL_STORAGE_KEY);
+      if (saved && GEMINI_MODELS.some((m) => m.id === saved)) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'gemini-helium';
+  });
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [quickGeminiKey, setQuickGeminiKey] = useState('');
   const [draft, setDraft] = useState('');
@@ -104,6 +170,138 @@ export function AiAnalystModal({
   const feedRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
+  // Floating window geometry: spawns full-height along right edge BEHIND the z-30 toolbars
+  const [winRect, setWinRect] = useState<{ x: number; y: number; w: number; h: number }>(() => {
+    if (typeof window === 'undefined') return { x: 820, y: 12, w: 430, h: 760 };
+    const w = Math.min(440, Math.max(340, window.innerWidth - 100));
+    const h = Math.max(420, window.innerHeight - 24);
+    return { x: Math.max(12, window.innerWidth - w - 12), y: 12, w, h };
+  });
+  const [isInteracting, setIsInteracting] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const prevRectRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+  const dragOpRef = useRef<{
+    mode: 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+    startX: number;
+    startY: number;
+    orig: { x: number; y: number; w: number; h: number };
+  } | null>(null);
+
+  // Keep window inside viewport on browser resize
+  useEffect(() => {
+    function handleResize() {
+      setWinRect((prev) => {
+        const maxW = Math.max(320, window.innerWidth - 24);
+        const maxH = Math.max(360, window.innerHeight - 24);
+        const w = Math.min(prev.w, maxW);
+        const h = Math.min(prev.h, maxH);
+        const x = Math.max(12, Math.min(prev.x, window.innerWidth - w - 12));
+        const y = Math.max(12, Math.min(prev.y, window.innerHeight - h - 12));
+        return { x, y, w, h };
+      });
+    }
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // Global pointer move/up for smooth dragging & resizing
+  useEffect(() => {
+    function onMove(e: PointerEvent) {
+      const op = dragOpRef.current;
+      if (!op) return;
+      const dx = e.clientX - op.startX;
+      const dy = e.clientY - op.startY;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const minW = 320;
+      const minH = 360;
+      const maxW = vw - 24;
+      const maxH = vh - 24;
+
+      if (op.mode === 'move') {
+        const nx = Math.max(8, Math.min(vw - op.orig.w - 8, op.orig.x + dx));
+        const ny = Math.max(8, Math.min(vh - op.orig.h - 8, op.orig.y + dy));
+        setWinRect({ ...op.orig, x: nx, y: ny });
+        return;
+      }
+
+      let { x, y, w, h } = op.orig;
+      if (op.mode.includes('e')) {
+        w = Math.max(minW, Math.min(maxW - (x - 12), op.orig.w + dx));
+      }
+      if (op.mode.includes('s')) {
+        h = Math.max(minH, Math.min(maxH - (y - 12), op.orig.h + dy));
+      }
+      if (op.mode.includes('w')) {
+        const nextW = Math.max(minW, Math.min(op.orig.x + op.orig.w - 12, op.orig.w - dx));
+        x = op.orig.x + (op.orig.w - nextW);
+        w = nextW;
+      }
+      if (op.mode.includes('n')) {
+        const nextH = Math.max(minH, Math.min(op.orig.y + op.orig.h - 12, op.orig.h - dy));
+        y = op.orig.y + (op.orig.h - nextH);
+        h = nextH;
+      }
+      setWinRect({ x, y, w, h });
+    }
+    function onUp() {
+      if (!dragOpRef.current) return;
+      dragOpRef.current = null;
+      setIsInteracting(false);
+    }
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
+  function startWindowOp(
+    e: React.PointerEvent,
+    mode: 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw',
+  ) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setIsExpanded(false);
+    setIsInteracting(true);
+    dragOpRef.current = {
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      orig: { ...winRect },
+    };
+  }
+
+  function toggleExpandWindow() {
+    if (typeof window === 'undefined') return;
+    if (!isExpanded) {
+      prevRectRef.current = { ...winRect };
+      const sidebarOffset = window.innerWidth >= 1024 ? 256 : 16;
+      setWinRect({
+        x: sidebarOffset,
+        y: 12,
+        w: Math.max(420, window.innerWidth - sidebarOffset - 12),
+        h: Math.max(420, window.innerHeight - 24),
+      });
+      setIsExpanded(true);
+    } else {
+      if (prevRectRef.current) {
+        setWinRect(prevRectRef.current);
+      } else {
+        const w = Math.min(440, Math.max(340, window.innerWidth - 100));
+        setWinRect({
+          x: Math.max(12, window.innerWidth - w - 12),
+          y: 12,
+          w,
+          h: Math.max(420, window.innerHeight - 24),
+        });
+      }
+      setIsExpanded(false);
+    }
+  }
+
   const statusQuery = useQuery({
     queryKey: ['ai-status'],
     queryFn: () => api.aiStatus(),
@@ -111,14 +309,27 @@ export function AiAnalystModal({
 
   useEffect(() => {
     if (!statusQuery.data) return;
-    if (statusQuery.data.defaultProvider) {
-      setProvider(statusQuery.data.defaultProvider);
-    } else if (statusQuery.data.geminiConfigured) {
+    if (statusQuery.data.geminiConfigured) {
       setProvider('gemini');
     } else if (statusQuery.data.ollamaConfigured) {
       setProvider('ollama');
     }
   }, [statusQuery.data]);
+
+  function selectGeminiModel(modelId: string) {
+    setProvider('gemini');
+    setSelectedModel(modelId);
+    setInteractionId(null);
+    setModelMenuOpen(false);
+    try {
+      window.localStorage.setItem(MODEL_STORAGE_KEY, modelId);
+    } catch {
+      // ignore
+    }
+  }
+
+  const activeGeminiOption =
+    GEMINI_MODELS.find((m) => m.id === selectedModel) ?? GEMINI_MODELS[0];
 
   useEffect(() => {
     feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' });
@@ -185,11 +396,12 @@ export function AiAnalystModal({
       pins: PinnedChatItem[];
       mode: 'agent' | 'analyze';
     }) => {
+      const activeModel = provider === 'gemini' ? selectedModel : status?.ollamaModel || undefined;
       if (mode === 'analyze') {
         return api.analyzeInvestigation(investigationId, {
           provider,
           language,
-          model: customModel.trim() || undefined,
+          model: activeModel,
         });
       }
       const composed = buildPromptWithContext(userText, pins);
@@ -197,7 +409,7 @@ export function AiAnalystModal({
         prompt: composed,
         provider,
         language,
-        model: customModel.trim() || undefined,
+        model: activeModel,
         maxIterations: 6,
         previousInteractionId: interactionId ?? undefined,
       });
@@ -280,26 +492,59 @@ export function AiAnalystModal({
 
   return (
     <aside
-      aria-label="AI-ассистент 0xDash"
+      aria-label="AI-ассистент Gemini"
+      aria-hidden={!open}
       onPointerDown={(e) => e.stopPropagation()}
-      className="wb-card animate-fade-up fixed bottom-20 right-[76px] top-16 z-40 flex w-[410px] max-w-[calc(100vw-6rem)] flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#121216]/95 shadow-[0_24px_80px_-16px_rgba(0,0,0,0.85)] backdrop-blur-xl"
+      style={{
+        left: winRect.x,
+        top: winRect.y,
+        width: winRect.w,
+        height: winRect.h,
+      }}
+      className={cn(
+        'wb-card fixed z-20 flex flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#121216]/95 shadow-[0_24px_80px_-16px_rgba(0,0,0,0.85)] backdrop-blur-xl',
+        !isInteracting && 'transition-[opacity,transform,left,top,width,height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
+        open
+          ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
+          : 'pointer-events-none translate-y-6 scale-[0.96] opacity-0',
+      )}
     >
-      {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
+      {/* 8-way invisible resize handles */}
+      <div onPointerDown={(e) => startWindowOp(e, 'n')} className="absolute inset-x-3 top-0 z-20 h-1.5 cursor-ns-resize" />
+      <div onPointerDown={(e) => startWindowOp(e, 's')} className="absolute inset-x-3 bottom-0 z-20 h-1.5 cursor-ns-resize" />
+      <div onPointerDown={(e) => startWindowOp(e, 'w')} className="absolute inset-y-3 left-0 z-20 w-1.5 cursor-ew-resize" />
+      <div onPointerDown={(e) => startWindowOp(e, 'e')} className="absolute inset-y-3 right-0 z-20 w-1.5 cursor-ew-resize" />
+      <div onPointerDown={(e) => startWindowOp(e, 'nw')} className="absolute left-0 top-0 z-30 h-3 w-3 cursor-nwse-resize" />
+      <div onPointerDown={(e) => startWindowOp(e, 'ne')} className="absolute right-0 top-0 z-30 h-3 w-3 cursor-nesw-resize" />
+      <div onPointerDown={(e) => startWindowOp(e, 'sw')} className="absolute bottom-0 left-0 z-30 h-3 w-3 cursor-nesw-resize" />
+      <div onPointerDown={(e) => startWindowOp(e, 'se')} className="absolute bottom-0 right-0 z-30 h-3 w-3 cursor-nwse-resize" />
+
+      {/* Draggable Header */}
+      <div
+        onPointerDown={(e) => {
+          if ((e.target as HTMLElement).closest('button')) return;
+          startWindowOp(e, 'move');
+        }}
+        onDoubleClick={toggleExpandWindow}
+        title="Потяните, чтобы переместить окно (двойной клик — развернуть)"
+        className="flex cursor-grab select-none items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3 active:cursor-grabbing"
+      >
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 text-[#98aee2]">
-            <Bot className="h-4 w-4" />
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#6c8cd5]/35 bg-[#6c8cd5]/10">
+            <GeminiStarIcon className="h-4 w-4" />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <h2 className="truncate text-sm font-semibold text-white">AI-ассистент</h2>
+              <h2 className="truncate text-sm font-semibold text-white">Gemini AI</h2>
               {status && !neitherConfigured && (
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="Активен" />
               )}
             </div>
             <p className="truncate text-[10.5px] text-zinc-500">
               {status && !neitherConfigured
-                ? `${provider === 'gemini' ? 'Gemini' : 'Ollama'} · ${customModel.trim() || (provider === 'gemini' ? status.geminiModel : status.ollamaModel)}`
+                ? provider === 'gemini'
+                  ? activeGeminiOption.label
+                  : `Ollama · ${status.ollamaModel}`
                 : 'Ожидает настройки ключа'}
             </p>
           </div>
@@ -321,14 +566,11 @@ export function AiAnalystModal({
           )}
           <button
             type="button"
-            onClick={() => setSettingsOpen((v) => !v)}
-            title="Настройки модели и языка"
-            className={cn(
-              'rounded-lg p-1.5 transition',
-              settingsOpen ? 'bg-[#6c8cd5]/20 text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white',
-            )}
+            onClick={toggleExpandWindow}
+            title={isExpanded ? 'Восстановить размер окна' : 'Развернуть на весь экран'}
+            className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.06] hover:text-white"
           >
-            <Settings2 className="h-3.5 w-3.5" />
+            {isExpanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </button>
           <button
             type="button"
@@ -340,57 +582,6 @@ export function AiAnalystModal({
           </button>
         </div>
       </div>
-
-      {/* Collapsible compact settings bar */}
-      {settingsOpen && (
-        <div className="border-b border-white/[0.08] bg-[#16161b] px-4 py-3 space-y-2.5 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">Провайдер</span>
-            <div className="liquid-glass-pill inline-flex rounded-lg p-0.5">
-              {(['gemini', 'ollama'] as const).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setProvider(p)}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 text-[11px] font-medium capitalize transition',
-                    provider === p ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-400 hover:text-zinc-200',
-                  )}
-                >
-                  {p}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">Язык ответов</span>
-            <div className="liquid-glass-pill inline-flex rounded-lg p-0.5">
-              {([['ru', 'Русский'], ['en', 'English']] as const).map(([code, lbl]) => (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => setLanguage(code)}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 text-[11px] font-medium transition',
-                    language === code ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-400 hover:text-zinc-200',
-                  )}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div>
-            <input
-              type="text"
-              value={customModel}
-              onChange={(e) => setCustomModel(e.target.value)}
-              placeholder={`Модель (${provider === 'gemini' ? status?.geminiModel || 'gemini-helium' : status?.ollamaModel || 'llama3.1'})`}
-              className="field py-1.5 font-mono text-[11px]"
-            />
-          </div>
-        </div>
-      )}
 
       {/* Main Content Area: Activation Gate OR Chat Feed */}
       {neitherConfigured ? (
@@ -441,8 +632,8 @@ export function AiAnalystModal({
             {messages.length === 0 ? (
               <div className="flex h-full flex-col justify-center space-y-4 py-6">
                 <div className="text-center">
-                  <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl border border-[#6c8cd5]/30 bg-[#6c8cd5]/10 text-[#98aee2]">
-                    <Bot className="h-5 w-5" />
+                  <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl border border-[#6c8cd5]/30 bg-[#6c8cd5]/10">
+                    <GeminiStarIcon className="h-5 w-5" />
                   </div>
                   <p className="mt-3 text-xs font-medium text-zinc-200">
                     Закрепите карточку или кластер и задайте вопрос
@@ -796,18 +987,62 @@ export function AiAnalystModal({
               </div>
             )}
 
-            <div className="flex items-end gap-1.5 rounded-xl border border-white/[0.08] bg-[#101013] p-1.5 focus-within:border-[#6c8cd5]/60">
-              <button
-                type="button"
-                onClick={() => setPickerOpen((v) => !v)}
-                title="Прикрепить карточку или кластер"
-                className={cn(
-                  'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition',
-                  pickerOpen ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white',
-                )}
-              >
-                <Paperclip className="h-4 w-4" />
-              </button>
+            <div className="relative rounded-xl border border-white/[0.08] bg-[#101013] p-1.5 focus-within:border-[#6c8cd5]/60">
+              {/* Upward Gemini Model Switcher Popover */}
+              {modelMenuOpen && (
+                <div className="absolute bottom-full left-0 z-30 mb-2 w-64 rounded-xl border border-white/[0.1] bg-[#16161b] p-1.5 shadow-[0_16px_48px_rgba(0,0,0,0.85)]">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Модель Gemini
+                  </div>
+                  {GEMINI_MODELS.map((opt) => {
+                    const active = provider === 'gemini' && selectedModel === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => selectGeminiModel(opt.id)}
+                        className={cn(
+                          'flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition',
+                          active ? 'bg-[#6c8cd5]/20 text-white' : 'text-zinc-300 hover:bg-white/[0.06]',
+                        )}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs font-medium">
+                            <GeminiStarIcon className="h-3.5 w-3.5 shrink-0" />
+                            <span>{opt.label}</span>
+                            <span className="rounded bg-white/[0.07] px-1.5 py-0.5 text-[9.5px] font-normal text-zinc-400">
+                              {opt.badge}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[10.5px] leading-4 text-zinc-500">{opt.description}</p>
+                        </div>
+                        {active && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#98aee2]" />}
+                      </button>
+                    );
+                  })}
+                  {status?.ollamaConfigured && (
+                    <>
+                      <div className="my-1 border-t border-white/[0.07]" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProvider('ollama');
+                          setInteractionId(null);
+                          setModelMenuOpen(false);
+                        }}
+                        className={cn(
+                          'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition',
+                          provider === 'ollama' ? 'bg-[#6c8cd5]/20 text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200',
+                        )}
+                      >
+                        <span>Ollama ({status.ollamaModel})</span>
+                        {provider === 'ollama' && <Check className="h-3.5 w-3.5 text-[#98aee2]" />}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+
               <textarea
                 ref={inputRef}
                 rows={1}
@@ -820,21 +1055,72 @@ export function AiAnalystModal({
                   }
                 }}
                 placeholder="Спросите или поставьте задачу… (Enter)"
-                className="max-h-28 min-h-[32px] flex-1 resize-none bg-transparent py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
+                className="max-h-28 min-h-[34px] w-full resize-none bg-transparent px-2 py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
               />
-              <button
-                type="button"
-                disabled={!draft.trim() || sendMut.isPending}
-                onClick={() => submitMessage()}
-                title="Отправить (Enter)"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#6c8cd5] text-white transition hover:bg-[#7d9ce0] disabled:opacity-40"
-              >
-                {sendMut.isPending ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Send className="h-3.5 w-3.5" />
-                )}
-              </button>
+
+              {/* Composer bottom toolbar: Attach + Gemini model pill + Language + Send */}
+              <div className="mt-1 flex items-center justify-between gap-1.5 border-t border-white/[0.06] pt-1.5">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickerOpen((v) => !v);
+                      setModelMenuOpen(false);
+                    }}
+                    title="Прикрепить карточку или кластер"
+                    className={cn(
+                      'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
+                      pickerOpen ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white',
+                    )}
+                  >
+                    <Paperclip className="h-3.5 w-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModelMenuOpen((v) => !v);
+                      setPickerOpen(false);
+                    }}
+                    title="Выбрать модель Gemini"
+                    className={cn(
+                      'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition',
+                      modelMenuOpen
+                        ? 'border-[#6c8cd5]/50 bg-[#6c8cd5]/20 text-white'
+                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:border-white/[0.15] hover:bg-white/[0.06] hover:text-white',
+                    )}
+                  >
+                    <GeminiStarIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="max-w-[125px] truncate">
+                      {provider === 'gemini' ? activeGeminiOption.label : `Ollama`}
+                    </span>
+                    <ChevronUp className={cn('h-3 w-3 text-zinc-400 transition-transform', modelMenuOpen && 'rotate-180')} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setLanguage((l) => (l === 'ru' ? 'en' : 'ru'))}
+                    title="Язык ответов (RU / EN)"
+                    className="h-7 rounded-lg px-1.5 font-mono text-[10px] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100"
+                  >
+                    {language.toUpperCase()}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!draft.trim() || sendMut.isPending}
+                  onClick={() => submitMessage()}
+                  title="Отправить (Enter)"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#6c8cd5] text-white transition hover:bg-[#7d9ce0] disabled:opacity-40"
+                >
+                  {sendMut.isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Send className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </>
