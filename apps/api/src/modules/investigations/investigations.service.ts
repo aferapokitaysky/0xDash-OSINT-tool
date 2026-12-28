@@ -1,5 +1,5 @@
 import { parseLimit, sliceCursorPage } from '../../common/pagination';
-import { Injectable, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccessControlService } from '../../common/access-control.service';
 import { ProvidersService } from '../providers/providers.service';
@@ -95,6 +95,11 @@ export class InvestigationsService {
     const allowed = await this.accessControl.canAccessInvestigation(user, id);
     if (!allowed) {
       throw new ForbiddenException('Access denied to this investigation');
+    }
+
+    const VALID_STATUSES = new Set(['OPEN', 'IN_PROGRESS', 'CLOSED', 'ARCHIVED']);
+    if (body.status !== undefined && !VALID_STATUSES.has(body.status)) {
+      throw new BadRequestException(`Invalid status: ${body.status}`);
     }
 
     return this.prisma.investigation.update({
