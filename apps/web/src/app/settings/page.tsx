@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  RotateCcw,
   Search,
   Trash2,
   Wifi,
@@ -20,10 +21,29 @@ import { api, type Provider } from '@/lib/api';
 import { useAuth } from '@/components/providers';
 import { Badge, Button, QueryError, Skeleton } from '@/components/ui/primitives';
 import {
+  ENTITY_KIND_LABELS,
+  getProviderBlockId,
   groupProvidersIntoBlocks,
   PROVIDER_BLOCKS,
   type ProviderBlockId,
 } from '@/lib/provider-blocks';
+
+type AccessFilter = 'all' | 'active' | 'free' | 'keys' | 'disabled';
+
+const ENTITY_FILTER_ORDER = [
+  'EMAIL',
+  'USERNAME',
+  'PHONE',
+  'DOMAIN',
+  'IP',
+  'CRYPTO_WALLET',
+  'PERSON',
+  'COMPANY',
+  'URL',
+  'ASN',
+  'HASH',
+  'SOCIAL_PROFILE',
+];
 
 function SettingsPageContent() {
   const queryClient = useQueryClient();
@@ -42,8 +62,9 @@ function SettingsPageContent() {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [showKey, setShowKey] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
-  const [filterTab, setFilterTab] = useState<'all' | 'keys' | 'free'>('all');
+  const [filterTab, setFilterTab] = useState<AccessFilter>('all');
   const [blockFilter, setBlockFilter] = useState<'all' | ProviderBlockId>('all');
+  const [entityFilter, setEntityFilter] = useState<string>('all');
   const [collapsedBlocks, setCollapsedBlocks] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -51,7 +72,9 @@ function SettingsPageContent() {
     if (!focusedProvider || !providers.data) return;
     setFilterTab('all');
     setBlockFilter('all');
+    setEntityFilter('all');
     setSearch('');
+    setCollapsedBlocks({});
     const timer = setTimeout(() => {
       const el = document.getElementById(`provider-card-${focusedProvider}`);
       if (el) {
@@ -122,40 +145,123 @@ function SettingsPageContent() {
   });
 
   const list = useMemo(() => providers.data ?? [], [providers.data]);
-  const acceptsKey = (p: Provider) => Boolean(p.supportsApiKey || p.requiresApiKey || p.name === 'shodan');
-  const keyProvidersCount = list.filter(acceptsKey).length;
-  const freeActiveCount = list.filter((p) => !p.requiresApiKey && p.enabled).length;
+  const acceptsKey = useCallback(
+    (p: Provider) => Boolean(p.supportsApiKey || p.requiresApiKey || p.name === 'shodan'),
+    [],
+  );
 
-  const groupedBlocks = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const filtered = list
-      .filter((p) => {
-        if (filterTab === 'keys') return acceptsKey(p);
-        if (filterTab === 'free') return !p.requiresApiKey;
-        return true;
-      })
-      .filter((p) => {
-        if (!q) return true;
-        return (
-          p.displayName.toLowerCase().includes(q) ||
-          p.name.toLowerCase().includes(q) ||
-          (p.description ?? '').toLowerCase().includes(q) ||
-          p.supports.some((s) => s.toLowerCase().includes(q))
-        );
-      });
+  const matchesSearch = useCallback(
+    (p: Provider) => {
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      const blockTitle = PROVIDER_BLOCKS[getProviderBlockId(p.name)].title.toLowerCase();
+      return (
+        p.displayName.toLowerCase().includes(q) ||
+        p.name.toLowerCase().includes(q) ||
+        blockTitle.includes(q) ||
+        (p.description ?? '').toLowerCase().includes(q) ||
+        p.supports.some((s) => s.toLowerCase().includes(q))
+      );
+    },
+    [search],
+  );
 
-    const blocks = groupProvidersIntoBlocks(filtered);
-    if (blockFilter === 'all') return blocks;
-    return blocks.filter((b) => b.meta.id === blockFilter);
-  }, [list, filterTab, search, blockFilter]);
+  const matchesAccess = useCallback(
+    (p: Provider, tab: AccessFilter) => {
+      if (tab === 'active') return p.enabled;
+      if (tab === 'disabled') return !p.enabled;
+      if (tab === 'keys') return acceptsKey(p);
+      if (tab === 'free') return !p.requiresApiKey;
+      return true;
+    },
+    [acceptsKey],
+  );
 
-  const allBlocksCount = useMemo(() => {
+  const matchesEntity = useCallback(
+    (p: Provider, kind: string) => kind === 'all' || p.supports.includes(kind),
+    [],
+  );
+
+  const matchesBlock = useCallback(
+    (p: Provider, blk: 'all' | ProviderBlockId) => blk === 'all' || getProviderBlockId(p.name) === blk,
+    [],
+  );
+
+  // Faceted counts: each filter group's counts reflect all OTHER active filters!
+  const accessCounts = useMemo(() => {
+    const base = list.filter((p) => matchesSearch(p) && matchesBlock(p, blockFilter) && matchesEntity(p, entityFilter));
+    return {
+      all: base.length,
+      active: base.filter((p) => p.enabled).length,
+      free: base.filter((p) => !p.requiresApiKey).length,
+      keys: base.filter(acceptsKey).length,
+      disabled: base.filter((p) => !p.enabled).length,
+    };
+  }, [list, matchesSearch, matchesBlock, blockFilter, matchesEntity, entityFilter, acceptsKey]);
+
+  const blockCounts = useMemo(() => {
+    const base = list.filter((p) => matchesSearch(p) && matchesAccess(p, filterTab) && matchesEntity(p, entityFilter));
     const map = new Map<ProviderBlockId, number>();
-    for (const b of groupProvidersIntoBlocks(list)) {
-      map.set(b.meta.id, b.providers.length);
+    for (const p of base) {
+      const id = getProviderBlockId(p.name);
+      map.set(id, (map.get(id) ?? 0) + 1);
     }
-    return map;
-  }, [list]);
+    return { total: base.length, map };
+  }, [list, matchesSearch, matchesAccess, filterTab, matchesEntity, entityFilter]);
+
+  const entityCounts = useMemo(() => {
+    const base = list.filter((p) => matchesSearch(p) && matchesAccess(p, filterTab) && matchesBlock(p, blockFilter));
+    const map = new Map<string, number>();
+    for (const p of base) {
+      for (const s of p.supports) {
+        map.set(s, (map.get(s) ?? 0) + 1);
+      }
+    }
+    const availableKinds = ENTITY_FILTER_ORDER.filter((k) =>
+      list.some((p) => p.supports.includes(k)),
+    );
+    return { total: base.length, map, availableKinds };
+  }, [list, matchesSearch, matchesAccess, filterTab, matchesBlock, blockFilter]);
+
+  // Final filtered & grouped list
+  const groupedBlocks = useMemo(() => {
+    const filtered = list.filter(
+      (p) =>
+        matchesSearch(p) &&
+        matchesAccess(p, filterTab) &&
+        matchesBlock(p, blockFilter) &&
+        matchesEntity(p, entityFilter),
+    );
+    return groupProvidersIntoBlocks(filtered);
+  }, [list, matchesSearch, matchesAccess, filterTab, matchesBlock, blockFilter, matchesEntity, entityFilter]);
+
+  const totalShown = useMemo(
+    () => groupedBlocks.reduce((acc, b) => acc + b.providers.length, 0),
+    [groupedBlocks],
+  );
+
+  const hasActiveFilters =
+    filterTab !== 'all' || blockFilter !== 'all' || entityFilter !== 'all' || search.trim().length > 0;
+
+  const allCollapsed =
+    groupedBlocks.length > 0 && groupedBlocks.every((b) => Boolean(collapsedBlocks[b.meta.id]));
+
+  function resetAllFilters() {
+    setFilterTab('all');
+    setBlockFilter('all');
+    setEntityFilter('all');
+    setSearch('');
+  }
+
+  function toggleCollapseAll() {
+    if (allCollapsed) {
+      setCollapsedBlocks({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const b of groupedBlocks) next[b.meta.id] = true;
+      setCollapsedBlocks(next);
+    }
+  }
 
   return (
     <div className="mx-auto max-w-6xl animate-fade-up space-y-6 pb-12">
@@ -295,18 +401,24 @@ function SettingsPageContent() {
 
       <section>
         <div className="glass-panel p-5 space-y-4">
-          <div className="flex flex-col gap-3 border-b border-white/[0.07] pb-4 sm:flex-row sm:items-center sm:justify-between">
+          {/* Header + Faceted Status/Access Tabs */}
+          <div className="flex flex-col gap-3 border-b border-white/[0.07] pb-4 md:flex-row md:items-center md:justify-between">
             <div className="flex items-center gap-2">
               <Wifi className="h-4 w-4 text-[#98aee2]" />
-              <h2 className="text-sm font-semibold text-white">Каталог провайдеров по блокам</h2>
+              <h2 className="text-sm font-semibold text-white">Каталог провайдеров</h2>
+              <span className="rounded-md bg-white/[0.06] px-2 py-0.5 font-mono text-[10.5px] text-zinc-300">
+                Показано: {totalShown}
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  ['all', `Все (${list.length})`],
-                  ['keys', `С API-ключом (${keyProvidersCount})`],
-                  ['free', `Бесплатные (${freeActiveCount})`],
+                  ['all', `Все (${accessCounts.all})`],
+                  ['active', `Активные (${accessCounts.active})`],
+                  ['free', `Бесплатные (${accessCounts.free})`],
+                  ['keys', `С API-ключом (${accessCounts.keys})`],
+                  ['disabled', `Отключённые (${accessCounts.disabled})`],
                 ] as const
               ).map(([tab, label]) => (
                 <button
@@ -314,7 +426,9 @@ function SettingsPageContent() {
                   type="button"
                   onClick={() => setFilterTab(tab)}
                   className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                    filterTab === tab ? 'bg-[#6c8cd5] text-white' : 'bg-[#1c1c20] text-zinc-400 hover:text-zinc-100'
+                    filterTab === tab
+                      ? 'bg-[#6c8cd5] text-white'
+                      : 'bg-[#1c1c20] text-zinc-400 hover:text-zinc-100'
                   }`}
                 >
                   {label}
@@ -323,34 +437,71 @@ function SettingsPageContent() {
             </div>
           </div>
 
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Поиск провайдера по названию, категории или типу (IP, DOMAIN, EMAIL, PHONE…)"
-              className="w-full rounded-lg border border-white/[0.07] bg-[#141416] py-2 pl-9 pr-3 text-xs text-zinc-200 outline-none placeholder:text-zinc-500 focus:border-[#6c8cd5]"
-            />
+          {/* Search + Entity Kind Filter + Controls */}
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Поиск по названию, категории, описанию или типу (EMAIL, PHONE, IP…)"
+                className="w-full rounded-lg border border-white/[0.07] bg-[#141416] py-2 pl-9 pr-3 text-xs text-zinc-200 outline-none placeholder:text-zinc-500 focus:border-[#6c8cd5]"
+              />
+            </div>
+
+            <select
+              value={entityFilter}
+              onChange={(e) => setEntityFilter(e.target.value)}
+              aria-label="Фильтр по типу сущности"
+              className="rounded-lg border border-white/[0.08] bg-[#141416] px-3 py-2 text-xs text-zinc-200 outline-none focus:border-[#6c8cd5]"
+            >
+              <option value="all">Все типы ({entityCounts.total})</option>
+              {entityCounts.availableKinds.map((kind) => (
+                <option key={kind} value={kind}>
+                  {ENTITY_KIND_LABELS[kind] ?? kind} ({entityCounts.map.get(kind) ?? 0})
+                </option>
+              ))}
+            </select>
+
+            {groupedBlocks.length > 1 && (
+              <button
+                type="button"
+                onClick={toggleCollapseAll}
+                className="shrink-0 rounded-lg border border-white/[0.08] bg-[#1c1c20] px-3 py-2 text-[11px] font-medium text-zinc-300 transition hover:bg-[#27272c] hover:text-white"
+              >
+                {allCollapsed ? 'Развернуть все' : 'Свернуть все'}
+              </button>
+            )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] font-medium text-rose-300 transition hover:bg-rose-500/20 hover:text-white"
+              >
+                <RotateCcw className="h-3 w-3" /> Сбросить
+              </button>
+            )}
           </div>
 
-          {/* Logical block quick-filter pills */}
+          {/* Faceted Logical Block Pills */}
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setBlockFilter('all')}
-              className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                 blockFilter === 'all'
                   ? 'border-[#6c8cd5]/50 bg-[#6c8cd5]/20 text-white'
                   : 'border-white/[0.07] bg-[#141416] text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              Все блоки
+              <span>Все блоки</span>
+              <span className="font-mono text-[10px] text-zinc-400">{blockCounts.total}</span>
             </button>
             {Object.values(PROVIDER_BLOCKS)
               .sort((a, b) => a.order - b.order)
               .map((meta) => {
-                const count = allBlocksCount.get(meta.id) ?? 0;
-                if (count === 0) return null;
+                const count = blockCounts.map.get(meta.id) ?? 0;
                 const active = blockFilter === meta.id;
                 return (
                   <button
@@ -359,8 +510,10 @@ function SettingsPageContent() {
                     onClick={() => setBlockFilter(active ? 'all' : meta.id)}
                     className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                       active
-                        ? 'border-white/25 bg-white/[0.1] text-white'
-                        : 'border-white/[0.07] bg-[#141416] text-zinc-400 hover:text-zinc-200'
+                        ? 'border-white/25 bg-white/[0.12] text-white'
+                        : count === 0
+                          ? 'border-white/[0.05] bg-[#141416]/60 text-zinc-500 opacity-45 hover:opacity-75'
+                          : 'border-white/[0.07] bg-[#141416] text-zinc-300 hover:border-white/[0.14] hover:text-white'
                     }`}
                   >
                     <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
@@ -381,8 +534,17 @@ function SettingsPageContent() {
           {providers.isError && <QueryError error={providers.error} />}
 
           {providers.data && groupedBlocks.length === 0 && (
-            <div className="rounded-xl border border-white/[0.07] bg-[#141416] p-6 text-center text-xs text-zinc-500">
-              По текущему фильтру провайдеры не найдены.
+            <div className="rounded-xl border border-white/[0.07] bg-[#141416] p-6 text-center space-y-2.5">
+              <p className="text-xs text-zinc-400">По выбранной комбинации фильтров провайдеры не найдены.</p>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#6c8cd5]/20 px-3 py-1.5 text-xs font-medium text-[#b8cdf8] transition hover:bg-[#6c8cd5]/35 hover:text-white"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> Сбросить все фильтры
+                </button>
+              )}
             </div>
           )}
 
