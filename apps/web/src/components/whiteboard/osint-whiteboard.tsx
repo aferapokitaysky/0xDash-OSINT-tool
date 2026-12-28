@@ -11,6 +11,7 @@ import {
   Map as MapIcon,
   StickyNote,
   MapPin,
+  Pin,
   Sparkles,
   Link2,
   ExternalLink,
@@ -63,12 +64,13 @@ import {
   Radar,
   Filter,
 } from 'lucide-react';
-import { findRepeatedResultFields, suggestBoardLinks } from './board-link-suggestions';
+import { findPotentialEntityDuplicates, findRepeatedResultFields, suggestBoardLinks } from './board-link-suggestions';
 import { Whiteboard3DModal } from './whiteboard-3d';
 import { GeoMapCard } from './geo-map-card';
 import { GlobalGeoMapModal } from './global-geo-map';
 import { CaseBriefingModal } from './case-briefing';
 import { PlaybookModal } from './playbook-modal';
+import { CryptoTraceModal } from './crypto-trace-modal';
 import { AiAnalystModal, GeminiStarIcon, type PinnedChatItem } from './ai-analyst-modal';
 import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './crypto-badge';
 import { useBoardLiveUpdates } from '@/lib/realtime';
@@ -99,7 +101,6 @@ import {
   bestAnchors,
   bezierPath,
   buildOsintQueries,
-  computeAutoLayout,
   computeClusterLayout,
   computeDegreeCentrality,
   computeRadialLayout,
@@ -265,6 +266,8 @@ export function OsintWhiteboard({
   const [aiOpen, setAiOpen] = useState(false);
   const [aiPinnedItems, setAiPinnedItems] = useState<PinnedChatItem[]>([]);
   const [playbookEntity, setPlaybookEntity] = useState<GraphNode | null>(null);
+  const [cryptoTraceEntity, setCryptoTraceEntity] = useState<GraphNode | null>(null);
+  const [quickTracingId, setQuickTracingId] = useState<string | null>(null);
   const [correlatingHidden, setCorrelatingHidden] = useState(false);
 
   const pinToAiChat = useCallback((items: PinnedChatItem[]) => {
@@ -284,6 +287,7 @@ export function OsintWhiteboard({
   const [filterBarOpen, setFilterBarOpen] = useState(false);
   // Keep dense provider JSON cards folded when an entity has >= 3 reports so the graph stays compact and readable
   const [showAllReports, setShowAllReports] = useState(false);
+  const [showAllEdgeLabels, setShowAllEdgeLabels] = useState(false);
   const [expandedReportNodes, setExpandedReportNodes] = useState<Record<string, boolean>>({});
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [livePeers, setLivePeers] = useState(1);
@@ -327,6 +331,58 @@ export function OsintWhiteboard({
     staleTime: 60_000,
   });
   const correlationsMap = correlationsQuery.data?.correlations ?? {};
+
+  const watchlistsQuery = useQuery({
+    queryKey: ['watchlists'],
+    queryFn: () => api.watchlists(),
+    staleTime: 60_000,
+  });
+  const trackedWalletSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const w of watchlistsQuery.data ?? []) {
+      if (!w.isActive) continue;
+      const pat = (w.pattern ?? {}) as Record<string, unknown>;
+      const val = String(pat.value ?? pat.contains ?? pat.pattern ?? '').trim().toLowerCase();
+      if (val) s.add(val);
+    }
+    return s;
+  }, [watchlistsQuery.data]);
+
+  async function quickBranchWallet(node: GraphNode) {
+    if (quickTracingId) return;
+    setQuickTracingId(node.id);
+    const loadingId = pushNotification(`Трассировка переводов: ${node.label.slice(0, 12)}…`, 'loading', 0);
+    try {
+      const res = await api.traceCryptoWallet(investigation.id, {
+        entityId: node.id,
+        chain: 'auto',
+        direction: 'out',
+        depth: 1,
+        limit: 10,
+        stopOnKnownExchanges: true,
+      });
+      dismissNotification(loadingId);
+      if (res.counterparties.length > 0) {
+        pushNotification(
+          `${res.chain}: найдено ${res.counterparties.length} контрагентов (+${res.nodesAdded} кошельков, +${res.edgesAdded} переводов)`,
+          'success',
+          4200,
+        );
+      } else {
+        pushNotification(
+          `${res.chain}: исходящих переводов не найдено — откройте «Трек / Потоки» для выбора другой сети или входящих`,
+          'info',
+          4200,
+        );
+      }
+      onRefresh();
+    } catch (err) {
+      dismissNotification(loadingId);
+      pushNotification(err instanceof Error ? err.message : 'Ошибка трассировки кошелька', 'error', 4200);
+    } finally {
+      setQuickTracingId(null);
+    }
+  }
 
   // Undo / Redo stacks
   const [past, setPast] = useState<BoardSnapshot[]>([]);
@@ -377,10 +433,17 @@ export function OsintWhiteboard({
   } | null>(null);
   const marqueeRef = useRef<{ startX: number; startY: number; additive: boolean; baseSelection: string[] } | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const flushSaveRef = useRef<() => void>(() => {});
+  const saveVersionRef = useRef(0);
+  const pendingSaveRef = useRef<(BoardSnapshot & { snapshots: BoardSavedSnapshot[]; zoom: number; pan: { x: number; y: number } }) | null>(null);
 
   useEffect(() => {
     return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        flushSaveRef.current();
+      }
     };
   }, []);
 
@@ -468,67 +531,52 @@ export function OsintWhiteboard({
     setFuture([]);
   }, [currentSnapshot]);
 
-  const scheduleSave = useCallback(
-    (next: Partial<BoardSnapshot> & { snapshots?: BoardSavedSnapshot[]; zoom?: number; pan?: { x: number; y: number } }) => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      setSaveStatus('saving');
-      saveTimerRef.current = setTimeout(async () => {
-        try {
-          await api.saveGraph(investigation.id, {
-            positions: next.positions ?? positions,
-            notes: next.notes ?? notes,
-            maps: next.maps ?? maps,
-            manualEdges: next.manualEdges ?? manualEdges,
-            hiddenIds: next.hiddenIds ?? hiddenIds,
-            cardColors: next.cardColors ?? cardColors,
-            cardConfidence: next.cardConfidence ?? cardConfidence,
-            clusters: next.clusters ?? clusters,
-            strokes: next.strokes ?? strokes,
-            pinnedIds: next.pinnedIds ?? pinnedIds,
-            dismissedLinkKeys: next.dismissedLinkKeys ?? dismissedSuggestions,
-            snapshots: next.snapshots ?? savedSnapshots,
-            zoom: next.zoom ?? zoom,
-            pan: next.pan ?? pan,
-          });
-          bcRef.current?.ch.postMessage({ type: 'updated', peerId: bcRef.current.peerId });
-          setSaveStatus('saved');
-        } catch {
-          setSaveStatus('idle');
-        }
-      }, 650);
-    },
-    [investigation.id, positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, pinnedIds, dismissedSuggestions, savedSnapshots, zoom, pan],
-  );
-
-  const saveImmediately = useCallback(
-    async (next: Partial<BoardSnapshot> & { snapshots?: BoardSavedSnapshot[]; zoom?: number; pan?: { x: number; y: number } }) => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      setSaveStatus('saving');
-      try {
-        await api.saveGraph(investigation.id, {
-          positions: next.positions ?? positions,
-          notes: next.notes ?? notes,
-          maps: next.maps ?? maps,
-          manualEdges: next.manualEdges ?? manualEdges,
-          hiddenIds: next.hiddenIds ?? hiddenIds,
-          cardColors: next.cardColors ?? cardColors,
-          cardConfidence: next.cardConfidence ?? cardConfidence,
-          clusters: next.clusters ?? clusters,
-          strokes: next.strokes ?? strokes,
-          pinnedIds: next.pinnedIds ?? pinnedIds,
-          dismissedLinkKeys: next.dismissedLinkKeys ?? dismissedSuggestions,
-          snapshots: next.snapshots ?? savedSnapshots,
-          zoom: next.zoom ?? zoom,
-          pan: next.pan ?? pan,
-        });
-        bcRef.current?.ch.postMessage({ type: 'updated', peerId: bcRef.current.peerId });
-        setSaveStatus('saved');
-      } catch {
+  const queueSave = useCallback((payload: BoardSnapshot & { snapshots: BoardSavedSnapshot[]; zoom: number; pan: { x: number; y: number } }, version: number) => {
+    const save = saveChainRef.current.catch(() => {}).then(async () => {
+      await api.saveGraph(investigation.id, payload as unknown as Record<string, unknown>);
+      bcRef.current?.ch.postMessage({ type: 'updated', peerId: bcRef.current.peerId });
+      if (saveVersionRef.current === version) setSaveStatus('saved');
+    });
+    saveChainRef.current = save.catch(() => {
+      if (saveVersionRef.current === version) {
         setSaveStatus('idle');
+        showToast('Не удалось сохранить доску. Проверьте соединение.', 'error');
       }
-    },
-    [investigation.id, positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, pinnedIds, dismissedSuggestions, savedSnapshots, zoom, pan],
-  );
+    });
+    return saveChainRef.current;
+  }, [investigation.id, showToast]);
+
+  flushSaveRef.current = () => {
+    if (pendingSaveRef.current) void queueSave(pendingSaveRef.current, saveVersionRef.current);
+  };
+
+  const prepareSave = useCallback((next: Partial<BoardSnapshot> & { snapshots?: BoardSavedSnapshot[]; zoom?: number; pan?: { x: number; y: number } }) => {
+    const current = pendingSaveRef.current ?? {
+      positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes,
+      pinnedIds, dismissedLinkKeys: dismissedSuggestions, snapshots: savedSnapshots, zoom, pan,
+    };
+    const payload = { ...current, ...next };
+    pendingSaveRef.current = payload;
+    saveVersionRef.current += 1;
+    setSaveStatus('saving');
+    return { payload, version: saveVersionRef.current };
+  }, [positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, pinnedIds, dismissedSuggestions, savedSnapshots, zoom, pan]);
+
+  const scheduleSave = useCallback((next: Partial<BoardSnapshot> & { snapshots?: BoardSavedSnapshot[]; zoom?: number; pan?: { x: number; y: number } }) => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    const pending = prepareSave(next);
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      void queueSave(pending.payload, pending.version);
+    }, 650);
+  }, [prepareSave, queueSave]);
+
+  const saveImmediately = useCallback((next: Partial<BoardSnapshot> & { snapshots?: BoardSavedSnapshot[]; zoom?: number; pan?: { x: number; y: number } }) => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+    const pending = prepareSave(next);
+    return queueSave(pending.payload, pending.version);
+  }, [prepareSave, queueSave]);
 
   const applySnapshot = useCallback((snap: BoardSnapshot) => {
     setPositions(snap.positions);
@@ -651,10 +699,10 @@ export function OsintWhiteboard({
 
   // All edges
   const allEdges = useMemo(() => {
-    const list: Array<{ id: string; source: string; target: string; label?: string; manual?: boolean }> = [];
+    const list: Array<{ id: string; source: string; target: string; label?: string; manual?: boolean; sourceName?: string }> = [];
     for (const e of graph.edges) {
       if (geometries[e.source] && geometries[e.target]) {
-        list.push({ id: e.id || `${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation.replaceAll('_', ' ') });
+        list.push({ id: e.id || `${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation.replaceAll('_', ' '), sourceName: e.sourceName });
       }
     }
     for (const r of resultCards) {
@@ -669,7 +717,7 @@ export function OsintWhiteboard({
     }
     for (const e of manualEdges) {
       if (geometries[e.source] && geometries[e.target]) {
-        list.push({ id: e.id || `m-${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation, manual: true });
+        list.push({ id: e.id || `m-${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation, manual: true, sourceName: e.sourceName });
       }
     }
     return list;
@@ -1082,23 +1130,6 @@ export function OsintWhiteboard({
     scheduleSave({ positions: nextPos });
     showToast('Выровнено по сетке');
   }, [selectedIds, geometries, pushHistory, resolvedPositions, scheduleSave, showToast]);
-
-  const autoLayout = useCallback(() => {
-    pushHistory();
-    const nextPos = computeAutoLayout({
-      nodes: graph.nodes,
-      edges: graph.edges,
-      resultCards,
-      allMaps,
-      notes,
-      hiddenIds,
-    });
-    setPositions(nextPos);
-    setPan({ x: 80, y: 60 });
-    setZoom(0.92);
-    scheduleSave({ positions: nextPos, pan: { x: 80, y: 60 }, zoom: 0.92 });
-    showToast('Доска выровнена');
-  }, [pushHistory, graph.nodes, graph.edges, hiddenIds, resultCards, allMaps, notes, scheduleSave, showToast]);
 
   const fitToView = useCallback((onlySelected = false) => {
     const cards = onlySelected && selectedIds.length > 0
@@ -1892,12 +1923,13 @@ export function OsintWhiteboard({
     } else {
       void saveImmediately({ positions: mergedPositions });
     }
-    if (linkSuggestions.length) setSuggestionsOpen(true);
     const total = Object.keys(nextPos).length;
-    pushNotification(`Доска приведена в порядок: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}`, 'success', 3000);
+    const matches = linkSuggestions.length + potentialDuplicates.length;
+    const details = matches ? ` · Возможных совпадений: ${matches}` : '';
+    pushNotification(`Доска приведена в порядок: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}${details}`, 'success', 4200);
   }
 
-  function applyLayoutMode(mode: 'hierarchy' | 'radial' | 'cluster' | 'tidy') {
+  function applyLayoutMode(mode: 'radial' | 'cluster' | 'tidy') {
     if (mode === 'tidy') {
       tidyBoard();
       setLayoutMenuOpen(false);
@@ -1905,21 +1937,42 @@ export function OsintWhiteboard({
     }
     pushHistory();
     const visibleIds = Object.keys(geometries);
-    const allEdges = [...graph.edges, ...manualEdges];
+    const dimensions = Object.fromEntries(Array.from(containerRef.current?.querySelectorAll<HTMLElement>('[data-board-card-id]') ?? []).map((element) => [element.dataset.boardCardId!, { w: element.offsetWidth, h: element.offsetHeight }]));
     let nextPos: Record<string, { x: number; y: number }>;
     if (mode === 'radial') {
-      nextPos = computeRadialLayout(visibleIds, allEdges, primarySelectedId ?? undefined);
+      nextPos = computeRadialLayout(visibleIds, allEdges, primarySelectedId ?? undefined, dimensions);
       showToast('Радиальная раскладка применена');
     } else if (mode === 'cluster') {
-      nextPos = computeClusterLayout(visibleIds, clusters);
+      nextPos = computeClusterLayout(visibleIds, clusters, allEdges, dimensions);
       showToast('Раскладка по кластерам применена');
     } else {
-      autoLayout();
-      setLayoutMenuOpen(false);
       return;
     }
-    setPositions((prev) => ({ ...prev, ...nextPos }));
-    void saveImmediately({ positions: { ...positions, ...nextPos } });
+    const fixedIds = new Set([...pinnedIds, ...notes.map((note) => note.id)]);
+    const occupied = Object.values(geometries).filter((card) => fixedIds.has(card.id)).map(({ x, y, w, h }) => ({ x, y, w, h }));
+    const adjusted = { ...positions };
+    for (const card of Object.values(geometries)) {
+      if (fixedIds.has(card.id)) {
+        adjusted[card.id] = { x: card.x, y: card.y };
+        continue;
+      }
+      const desired = nextPos[card.id] ?? { x: card.x, y: card.y };
+      const spot = findFreeSpot(desired, card.w, card.h, occupied, 36, 8, 'vertical');
+      adjusted[card.id] = spot;
+      occupied.push({ ...spot, w: card.w, h: card.h });
+    }
+    setPositions(adjusted);
+    const rect = containerRef.current?.getBoundingClientRect();
+    const arranged = Object.values(geometries).map((card) => ({ ...card, ...adjusted[card.id], ...(dimensions[card.id] ?? {}) }));
+    if (rect && arranged.length) {
+      const minX = Math.min(...arranged.map((card) => card.x)), minY = Math.min(...arranged.map((card) => card.y));
+      const maxX = Math.max(...arranged.map((card) => card.x + card.w)), maxY = Math.max(...arranged.map((card) => card.y + card.h));
+      const scale = Math.max(0.25, Math.min(1.15, rect.width / (maxX - minX + 180), rect.height / (maxY - minY + 180)));
+      const nextPan = { x: rect.width / 2 - (minX + maxX) / 2 * scale, y: rect.height / 2 - (minY + maxY) / 2 * scale };
+      setZoom(scale);
+      setPan(nextPan);
+      void saveImmediately({ positions: adjusted, zoom: scale, pan: nextPan });
+    } else void saveImmediately({ positions: adjusted });
     setLayoutMenuOpen(false);
   }
 
@@ -1979,6 +2032,7 @@ export function OsintWhiteboard({
     graph.nodes.filter((node) => !hiddenIds.includes(node.id)),
     [...graph.edges, ...manualEdges],
   ).filter((suggestion) => !dismissedSuggestions.includes(suggestion.key)), [graph.nodes, graph.edges, hiddenIds, manualEdges, dismissedSuggestions]);
+  const potentialDuplicates = useMemo(() => findPotentialEntityDuplicates(graph.nodes.filter((node) => !hiddenIds.includes(node.id))).filter((item) => !dismissedSuggestions.includes(item.key)), [graph.nodes, hiddenIds, dismissedSuggestions]);
 
   function dismissSuggestion(key: string) {
     const next = [...dismissedSuggestions, key];
@@ -2026,16 +2080,32 @@ export function OsintWhiteboard({
       <div className="relative flex-1 min-w-0 h-full overflow-hidden">
       {suggestionsOpen && (
         <section role="dialog" aria-label="Возможные связи" className="absolute right-5 top-16 z-40 max-h-[65vh] w-[min(26rem,90%)] overflow-y-auto rounded-2xl border border-white/10 bg-[#1b1b20] p-4 text-sm text-zinc-200 shadow-2xl">
-          <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold text-white">Возможные связи ({linkSuggestions.length})</h2><button type="button" aria-label="Закрыть" onClick={() => setSuggestionsOpen(false)}><X className="h-4 w-4" /></button></div>
+          <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold text-white">Проверка совпадений ({linkSuggestions.length + potentialDuplicates.length})</h2><button type="button" aria-label="Закрыть" onClick={() => setSuggestionsOpen(false)}><X className="h-4 w-4" /></button></div>
           <p className="mb-3 text-xs text-zinc-400">Совпадение значения в результате провайдера. Проверьте контекст перед добавлением.</p>
-          {linkSuggestions.length === 0 && <p className="text-xs text-zinc-400">Новых совпадений нет.</p>}
+          {linkSuggestions.length === 0 && potentialDuplicates.length === 0 && <p className="text-xs text-zinc-400">Новых совпадений нет.</p>}
+          {potentialDuplicates.map((item) => <div key={item.key} className="mb-2 rounded-xl border border-amber-400/20 p-3"><p className="font-medium text-amber-200">Похожие названия организаций</p><p className="mt-1 break-words text-xs text-zinc-300">{item.firstLabel} · {item.secondLabel}</p><p className="mt-1 text-xs text-zinc-400">Проверьте, относятся ли карточки к одной организации. Автоматического объединения нет.</p><div className="mt-2 flex gap-2"><button type="button" onClick={() => {
+              const first = geometries[item.firstId];
+              const second = geometries[item.secondId];
+              const rect = containerRef.current?.getBoundingClientRect();
+              if (first && second && rect) {
+                const minX = Math.min(first.x, second.x), minY = Math.min(first.y, second.y);
+                const maxX = Math.max(first.x + first.w, second.x + second.w), maxY = Math.max(first.y + first.h, second.y + second.h);
+                const scale = Math.max(0.25, Math.min(1, rect.width / (maxX - minX + 160), rect.height / (maxY - minY + 160)));
+                setZoom(scale);
+                setPan({ x: rect.width / 2 - (minX + maxX) / 2 * scale, y: rect.height / 2 - (minY + maxY) / 2 * scale });
+              }
+              setSelectedIds([item.firstId, item.secondId]);
+              setSuggestionsOpen(false);
+            }} className="rounded-lg bg-white/10 px-2 py-1 text-xs">Показать карточки</button><button type="button" onClick={() => dismissSuggestion(item.key)} className="rounded-lg bg-white/10 px-2 py-1 text-xs">Отклонить</button></div></div>)}
           {linkSuggestions.map((item) => (
             <div key={item.key} className="mb-2 rounded-xl border border-white/10 p-3">
               <p className="break-words font-medium">{graph.nodes.find((node) => node.id === item.source)?.label} → {item.value}</p>
+              {item.sharedValue && <p className="mt-1 break-all text-xs text-amber-200">Общее значение: {item.sharedValue}. Это совпадение не подтверждает общего владельца.</p>}
               <p className="mt-1 break-words text-xs text-zinc-400">{item.provider} · {item.field} · {item.fetchedAt}</p>
+              {item.supportingSource && <p className="mt-1 break-words text-xs text-zinc-400">{item.supportingSource.provider} · {item.supportingSource.field} · {item.supportingSource.fetchedAt}</p>}
               <div className="mt-2 flex gap-2"><button type="button" className="rounded-lg bg-[#6c8cd5] px-2 py-1 text-xs text-white" onClick={() => {
                 const candidate = addUniqueEdge(manualEdges, item.source, item.target, 'совпадение значения');
-                const next = candidate.map((edge, index) => index === candidate.length - 1 && candidate.length > manualEdges.length ? { ...edge, sourceName: `${item.provider} · ${item.field} · ${item.fetchedAt}` } : edge);
+                const next = candidate.map((edge, index) => index === candidate.length - 1 && candidate.length > manualEdges.length ? { ...edge, sourceName: `${item.provider} · ${item.field} · ${item.fetchedAt}${item.supportingSource ? `; ${item.supportingSource.provider} · ${item.supportingSource.field} · ${item.supportingSource.fetchedAt}; ${item.sharedValue}` : ''}` } : edge);
                 pushHistory();
                 setManualEdges(next);
                 void saveImmediately({ manualEdges: next });
@@ -2065,7 +2135,7 @@ export function OsintWhiteboard({
           )}
         </div>
 
-        {linkSuggestions.length > 0 && <button type="button" onClick={() => setSuggestionsOpen(true)} className="pointer-events-auto rounded-full border border-[#6c8cd5]/30 bg-[#222a3c] px-3 py-1.5 text-xs text-[#c7d6f5]">Возможные связи · {linkSuggestions.length}</button>}
+        {(linkSuggestions.length > 0 || potentialDuplicates.length > 0) && <button type="button" onClick={() => setSuggestionsOpen(true)} className="pointer-events-auto rounded-full border border-[#6c8cd5]/30 bg-[#222a3c] px-3 py-1.5 text-xs text-[#c7d6f5]">Совпадения · {linkSuggestions.length + potentialDuplicates.length}</button>}
 
         <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/[0.07] bg-[#141418]/80 px-4 py-1.5 backdrop-blur-xl">
           <span className="text-[11px] text-zinc-500">Доска:</span>
@@ -2256,6 +2326,7 @@ export function OsintWhiteboard({
               const midY = (y1 + y2) / 2;
               return (
                 <g key={edge.id}>
+                  {edge.sourceName && <title>{edge.sourceName}</title>}
                   {edge.manual && (
                     <path
                       d={d}
@@ -2301,7 +2372,7 @@ export function OsintWhiteboard({
                     strokeDasharray={edge.manual ? '5 4' : edge.label === 'inferred_link' ? '4 4' : undefined}
                     markerEnd={isPathEdge ? 'url(#wb-arrow-path)' : isHighlighted ? 'url(#wb-arrow-active)' : 'url(#wb-arrow)'}
                   />
-                  {edge.label && (
+                  {edge.label && (showAllEdgeLabels || isHighlighted || graph.edges.length + manualEdges.length <= 12) && (
                     <g transform={`translate(${midX}, ${midY})`}>
                       <rect
                         x={-(edge.label.length * 3.3 + 8)}
@@ -2453,6 +2524,7 @@ export function OsintWhiteboard({
                             : 'wb-card text-zinc-100 z-10'
                     }`}
                 >
+                  {pinnedIds.includes(node.id) && <span title="Закреплено при расстановке" className="absolute -right-2 -top-2 z-20 rounded-full bg-[#6c8cd5] p-1 text-white"><Pin className="h-3 w-3" /></span>}
                   {/* Floating Liquid Glass Contextual Pill Toolbar */}
                   {showSingleToolbar && (
                     <div
@@ -2486,6 +2558,31 @@ export function OsintWhiteboard({
                         <GitBranch className="h-3.5 w-3.5" />
                         <span>Плейбук</span>
                       </button>
+                      {(node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label)) && (
+                        <>
+                          <button
+                            onClick={() => setCryptoTraceEntity(node)}
+                            title="Трассировка переводов и трекинг кошелька (1–3 хопа)"
+                            className="flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/35 hover:text-white"
+                          >
+                            <Radar className="h-3.5 w-3.5" />
+                            <span>Трек / Потоки</span>
+                          </button>
+                          <button
+                            onClick={() => void quickBranchWallet(node)}
+                            disabled={quickTracingId === node.id}
+                            title="Быстро ветвить исходящие переводы (+1 хоп) прямо на граф"
+                            className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-amber-300 transition hover:bg-amber-400/20 hover:text-white"
+                          >
+                            {quickTracingId === node.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <GitBranch className="h-3.5 w-3.5" />
+                            )}
+                            <span>+1 хоп</span>
+                          </button>
+                        </>
+                      )}
                       <button
                         onClick={() => pinToAiChat([{ kind: 'entity', id: node.id, label: node.label, entityKind: node.kind }])}
                         title="Закрепить карточку в AI-чате"
@@ -2557,6 +2654,15 @@ export function OsintWhiteboard({
                         </Link>
                       )}
                       {isEnriching && <Loader2 className="h-3 w-3 animate-spin text-[#5b8def]" />}
+                      {node.kind === 'CRYPTO_WALLET' && trackedWalletSet.has(node.label.trim().toLowerCase()) && (
+                        <span
+                          title="Кошелёк на мониторинге (Watchlist)"
+                          className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300"
+                        >
+                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                          TRACK
+                        </span>
+                      )}
                       {cardConfidence[node.id] !== undefined && (
                         <span
                           title={`Степень уверенности: ${cardConfidence[node.id]}%`}
@@ -2576,6 +2682,7 @@ export function OsintWhiteboard({
                     <p className={`truncate font-mono text-[13px] font-semibold ${selected ? 'text-[#111216]' : 'text-white'}`} title={node.label}>
                       {node.label}
                     </p>
+                    {(repeatedFieldsByEntity.get(node.id)?.length ?? 0) > 0 && <span className="shrink-0 rounded-full bg-[#6c8cd5]/15 px-1.5 py-0.5 text-[9px] text-[#98aee2]" title="Одинаковые поля в результатах разных провайдеров">{repeatedFieldsByEntity.get(node.id)?.length} общих</span>}
                     {(() => {
                       const resCount = (node.results ?? []).filter((r) => !hiddenIds.includes(`res-${r.id}`)).length;
                       if (resCount === 0) return null;
@@ -2635,6 +2742,7 @@ export function OsintWhiteboard({
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(rc.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(rc.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(rc.id) ? 'ring-2 ring-[#6c8cd5] z-20' : 'z-10'
                   }`}
               >
+                {pinnedIds.includes(rc.id) && <span title="Закреплено при расстановке" className="absolute -right-2 -top-2 z-20 rounded-full bg-[#6c8cd5] p-1 text-white"><Pin className="h-3 w-3" /></span>}
                 {selected && renderHandles(rc.id)}
                 <div className="border-b border-white/[0.07] px-3 pt-2.5 pb-2 cursor-move">
                   <div className="flex items-center justify-between gap-2">
@@ -2724,7 +2832,7 @@ export function OsintWhiteboard({
                             <dt className="truncate font-mono text-[9.5px] text-zinc-500" title={k}>{k}
                               {(() => {
                                 const match = repeatedFields.find((entry) => entry.field.toLowerCase() === k.toLowerCase() && entry.value.trim().toLowerCase() === v.trim().toLowerCase());
-                                return match ? <span className="ml-1 text-[#98aee2]" title={`То же значение: ${match.providers.join(', ')}`}>· {match.providers.length} источника</span> : null;
+                                return match ? <span className="ml-1 text-[#98aee2]" title={`То же значение: ${match.providers.join(', ')}`}>· {match.providers.length} {pluralRu(match.providers.length, 'источник', 'источника', 'источников')}</span> : null;
                               })()}
                             </dt>
                             <dd className="mt-0.5 break-all font-mono text-[10.5px] text-zinc-200">
@@ -2782,6 +2890,7 @@ export function OsintWhiteboard({
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(m.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(m.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(m.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
                   }`}
               >
+                {pinnedIds.includes(m.id) && <span title="Закреплено при расстановке" className="absolute -right-2 -top-2 z-20 rounded-full bg-[#6c8cd5] p-1 text-white"><Pin className="h-3 w-3" /></span>}
                 {selected && renderHandles(m.id)}
                 <GeoMapCard
                   map={m}
@@ -2818,6 +2927,7 @@ export function OsintWhiteboard({
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(note.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(note.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(note.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
                   }`}
               >
+                {pinnedIds.includes(note.id) && <span title="Закреплено при расстановке" className="absolute -right-2 -top-2 z-20 rounded-full bg-[#6c8cd5] p-1 text-white"><Pin className="h-3 w-3" /></span>}
                 {selected && renderHandles(note.id)}
                 <div className="flex items-center justify-between border-b border-white/[0.07] px-3 py-1.5 cursor-move">
                   <input
@@ -2981,7 +3091,7 @@ export function OsintWhiteboard({
                 <span className="text-[10px] text-zinc-500">Ctrl+A</span>
               </button>
               <button
-                onClick={() => { autoLayout(); setContextMenu(null); }}
+                onClick={() => { tidyBoard(); setContextMenu(null); }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 transition hover:bg-white/10"
               >
                 <LayoutGrid className="h-3.5 w-3.5 text-zinc-400" /> Авто-выравнивание
@@ -3074,6 +3184,26 @@ export function OsintWhiteboard({
                         <GitBranch className="h-3.5 w-3.5" /> Плейбук
                       </button>
                     )}
+                  </div>
+                )}
+
+                {targetNode && (targetNode.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(targetNode.label)) && (
+                  <div className="mt-1.5 flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => { setCryptoTraceEntity(targetNode); setContextMenu(null); }}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25 hover:text-white"
+                    >
+                      <Radar className="h-3.5 w-3.5" /> Трек и переводы…
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { void quickBranchWallet(targetNode); setContextMenu(null); }}
+                      title="Развернуть исходящие переводы (+1 хоп)"
+                      className="flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/25 hover:text-white"
+                    >
+                      <GitBranch className="h-3.5 w-3.5" /> +1 хоп
+                    </button>
                   </div>
                 )}
 
@@ -3239,6 +3369,26 @@ export function OsintWhiteboard({
                 )}
 
                 {/* Найти по этим данным — targeted per-provider menu */}
+                {targetNode && (targetNode.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(targetNode.label)) && (
+                  <div className="mt-1.5 flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => { setCryptoTraceEntity(targetNode); setContextMenu(null); }}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25 hover:text-white"
+                    >
+                      <Radar className="h-3.5 w-3.5" /> Трек и переводы…
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { void quickBranchWallet(targetNode); setContextMenu(null); }}
+                      title="Развернуть исходящие переводы (+1 хоп)"
+                      className="flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/25 hover:text-white"
+                    >
+                      <GitBranch className="h-3.5 w-3.5" /> +1 хоп
+                    </button>
+                  </div>
+                )}
+
                 {targetNode && compatibleProviders.length > 0 && (
                   <>
                     <div className="my-1.5 h-px bg-white/[0.08]" />
@@ -3370,7 +3520,7 @@ export function OsintWhiteboard({
           >
             {correlatingHidden ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
           </button>
-          <button onClick={tidyBoard} title="Привести в порядок (выстроить все блоки последовательно)" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
+          <button onClick={tidyBoard} title="Привести в порядок (расположить связанные карточки)" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
             <LayoutGrid className="h-4 w-4" />
           </button>
           <div className="relative">
@@ -3379,13 +3529,13 @@ export function OsintWhiteboard({
             </button>
             {layoutMenuOpen && (
               <div className="liquid-glass-pill absolute right-12 top-0 z-40 w-48 rounded-xl p-1.5 text-xs text-zinc-200">
-                <button onClick={() => applyLayoutMode('tidy')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-[#98aee2] hover:bg-white/10">Привести в порядок</button>
-                <button onClick={() => applyLayoutMode('hierarchy')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-white/10">Иерархия (дерево)</button>
+                <button onClick={() => applyLayoutMode('tidy')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-[#98aee2] hover:bg-white/10">Связи слева направо</button>
                 <button onClick={() => applyLayoutMode('radial')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-white/10">Радиальная</button>
-                <button onClick={() => applyLayoutMode('cluster')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-white/10">По кластерам</button>
+                <button onClick={() => applyLayoutMode('cluster')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-white/10">По группам</button>
               </div>
             )}
           </div>
+          <button type="button" onClick={() => setShowAllEdgeLabels((value) => !value)} aria-pressed={showAllEdgeLabels} title={showAllEdgeLabels ? 'Скрыть подписи несвязанных линий' : 'Показать все подписи связей'} className={`rounded-xl p-2 transition ${showAllEdgeLabels ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}><Link2 className="h-4 w-4" /></button>
           <button onClick={() => setGlobalMapOpen(true)} title={`Общая гео-карта расследования (${allMaps.length})`} className="relative rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <MapIcon className="h-4 w-4" />
             {allMaps.length > 0 && (
@@ -3547,7 +3697,7 @@ export function OsintWhiteboard({
           <span className="mx-0.5 h-5 w-px bg-white/10" />
 
           <button
-            onClick={autoLayout}
+            onClick={tidyBoard}
             title="Авто-выравнивание доски"
             className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-400 transition hover:bg-[#27272c] hover:text-zinc-200"
           >
@@ -4200,6 +4350,16 @@ export function OsintWhiteboard({
             setPlaybookEntity(null);
           }}
           onClose={() => setPlaybookEntity(null)}
+        />
+      )}
+
+      {/* Crypto Fund-Flow Tracer & Live Watchlist Tracking Modal */}
+      {cryptoTraceEntity && (
+        <CryptoTraceModal
+          investigationId={investigation.id}
+          entity={cryptoTraceEntity}
+          onBoardMutated={onRefresh}
+          onClose={() => setCryptoTraceEntity(null)}
         />
       )}
 

@@ -145,6 +145,48 @@ export interface CorrelateHiddenResult {
     confidence: number;
   }>;
 }
+export type CryptoTraceChain =
+  | 'auto'
+  | 'ETH'
+  | 'BNB'
+  | 'POL'
+  | 'ARB'
+  | 'OP'
+  | 'BASE'
+  | 'AVAX'
+  | 'BTC'
+  | 'TRX'
+  | 'SOL'
+  | 'TON';
+
+export interface CryptoTraceCounterparty {
+  address: string;
+  entityId?: string;
+  chain: Exclude<CryptoTraceChain, 'auto'>;
+  direction: 'out' | 'in';
+  symbol: string;
+  totalAmount: number;
+  txCount: number;
+  lastTimestamp: string;
+  sampleTxHash: string;
+  explorerUrl: string;
+  attribution?: { label: string; category: 'exchange' | 'mixer' | 'sanctioned' | 'dex' | 'bridge' };
+  hop: number;
+}
+
+export interface CryptoTraceResponse {
+  sourceEntityId: string;
+  sourceAddress: string;
+  chain: Exclude<CryptoTraceChain, 'auto'>;
+  direction: 'both' | 'out' | 'in';
+  depth: number;
+  nodesAdded: number;
+  edgesAdded: number;
+  totalTransfersScanned: number;
+  stoppedAtKnown: string[];
+  counterparties: CryptoTraceCounterparty[];
+}
+
 export interface AiModelOption {
   id: string;
   displayName: string;
@@ -397,6 +439,22 @@ export const api = {
     request<SearchResponse>(`/search?q=${encodeURIComponent(q)}${type ? `&type=${encodeURIComponent(type)}` : ''}`),
   reindexSearch: () => request<{ indexed: number; engine: string }>('/search/reindex', { method: 'POST' }),
   aiStatus: () => request<AiStatus>('/ai/status'),
+  traceCryptoWallet: (
+    investigationId: string,
+    body: {
+      entityId: string;
+      chain?: CryptoTraceChain;
+      direction?: 'both' | 'out' | 'in';
+      depth?: number;
+      limit?: number;
+      minAmount?: number;
+      stopOnKnownExchanges?: boolean;
+    },
+  ) =>
+    request<CryptoTraceResponse>(`/investigations/${investigationId}/crypto/trace`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   aiModels: () => request<AiModelsResponse>('/ai/models'),
   probeAiModels: (geminiApiKey: string) =>
     request<AiModelsResponse>('/ai/models/probe', { method: 'POST', body: JSON.stringify({ geminiApiKey }) }),
