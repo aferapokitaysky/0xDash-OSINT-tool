@@ -1,4 +1,5 @@
 import { Injectable, ForbiddenException, NotFoundException } from '@nestjs/common';
+import * as fs from 'fs/promises';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
@@ -17,6 +18,9 @@ export class EvidenceService {
   async uploadFile(investigationId: string, file: Express.Multer.File, user: SessionUser) {
     const allowed = await this.accessControl.canAccessInvestigation(user, investigationId);
     if (!allowed) {
+      if (file.path) {
+        await fs.unlink(file.path).catch(() => {});
+      }
       throw new ForbiddenException('Access denied to this investigation');
     }
 
