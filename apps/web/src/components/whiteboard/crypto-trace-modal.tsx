@@ -220,7 +220,7 @@ export function CryptoTraceModal({
                       : 'border-white/[0.07] bg-white/[0.02] text-zinc-400 hover:border-white/[0.15] hover:text-zinc-200',
                   )}
                 >
-                  {opt.id !== 'auto' && <CryptoLogo network={opt.id as any} size={12} />}
+                  {opt.id !== 'auto' && <CryptoLogo network={opt.id.toLowerCase() as Lowercase<Exclude<CryptoTraceChain, 'auto'>>} size={12} />}
                   <span>{opt.label}</span>
                 </button>
               ))}

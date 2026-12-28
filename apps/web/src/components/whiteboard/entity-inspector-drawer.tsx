@@ -19,7 +19,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { GraphEdge, GraphNode } from '@/lib/api';
+import type { GraphNode } from '@/lib/api';
 import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './crypto-badge';
 import { GeminiStarIcon } from './ai-analyst-modal';
 import { flattenEntries } from './whiteboard-geometry';

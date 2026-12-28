@@ -105,7 +105,6 @@ export class AiController {
       id,
       dto ?? {},
       req.user as SessionUser,
-      req.headers.authorization,
     );
   }
 

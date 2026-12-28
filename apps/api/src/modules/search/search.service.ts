@@ -128,10 +128,6 @@ function buildSnippet(content: string, query: string, maxLen = 220): string {
   return `${prefix}${content.slice(start, end)}${suffix}`;
 }
 
-function escapeLuceneQuery(q: string): string {
-  return q.replace(/[+\-=&|><!(){}[\]^"~*?:\\/]/g, '\\$&');
-}
-
 @Injectable()
 export class SearchService implements OnModuleInit {
   private readonly logger = new Logger(SearchService.name);
