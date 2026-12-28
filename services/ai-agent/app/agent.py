@@ -220,14 +220,18 @@ def _build_system_instruction(language: str, investigation_id: str) -> str:
 
 async def _run_generate_content_tool_loop(
     *,
-    client: Any,
+    gemini_api_key: str,
     model: str,
     user_input: str,
     system_instruction: str,
     capped_iterations: int,
     toolkit: OxDashToolkit,
 ) -> str:
-    """Multi-step 20-tool autonomous loop via `client.models.generate_content` for v1beta models."""
+    """Multi-step 20-tool autonomous loop via `client.models.generate_content` on v1beta."""
+    v1beta_client = genai.Client(
+        api_key=gemini_api_key,
+        http_options=genai_types.HttpOptions(api_version="v1beta"),
+    )
     declarations = [
         genai_types.FunctionDeclaration(
             name=t["name"],
@@ -250,7 +254,7 @@ async def _run_generate_content_tool_loop(
 
     for iteration in range(1, capped_iterations + 1):
         response = await asyncio.to_thread(
-            client.models.generate_content,
+            v1beta_client.models.generate_content,
             model=model,
             contents=contents,
             config=tool_cfg,
@@ -290,7 +294,7 @@ async def _run_generate_content_tool_loop(
             temperature=0.2,
         )
         final_resp = await asyncio.to_thread(
-            client.models.generate_content,
+            v1beta_client.models.generate_content,
             model=model,
             contents=contents,
             config=synth_cfg,
@@ -399,7 +403,7 @@ async def run_gemini_agent(
                         resolved_model,
                     )
                     final_text = await _run_generate_content_tool_loop(
-                        client=client,
+                        gemini_api_key=gemini_api_key,
                         model=resolved_model,
                         user_input=str(user_input),
                         system_instruction=system_instruction,
