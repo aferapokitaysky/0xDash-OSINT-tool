@@ -1,5 +1,3 @@
-import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
 import {
   BaseProvider,
   ProviderMetadata,
@@ -7,49 +5,7 @@ import {
   ProviderRunResult,
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
-
-function isPrivateOrReservedIp(ip: string): boolean {
-  const lower = ip.toLowerCase();
-  if (lower === '::1' || lower === '::' || lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) {
-    return true;
-  }
-  const v4 = lower.startsWith('::ffff:') ? lower.slice(7) : lower;
-  const parts = v4.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
-  const [a, b] = parts;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-  return false;
-}
-
-async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('Only http:// and https:// URLs are allowed');
-  }
-  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
-    throw new Error('Private or internal hostnames are blocked');
-  }
-  if (isIP(host)) {
-    if (isPrivateOrReservedIp(host)) throw new Error('Private or reserved IP addresses are blocked');
-    return parsed;
-  }
-  if (!host.includes('.')) {
-    throw new Error('Single-label internal hostnames are blocked');
-  }
-  const records = await lookup(host, { all: true });
-  if (records.length === 0) throw new Error('Unable to resolve target hostname');
-  for (const rec of records) {
-    if (isPrivateOrReservedIp(rec.address)) {
-      throw new Error('Target resolves to a private or reserved IP address');
-    }
-  }
-  return parsed;
-}
+import { assertPublicHttpUrl } from './ssrf.util';
 
 export class HttpHeadersProvider extends BaseProvider {
   readonly meta: ProviderMetadata = {

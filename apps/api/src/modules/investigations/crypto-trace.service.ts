@@ -682,6 +682,17 @@ export class CryptoTraceService {
     const allowed = await this.accessControl.canAccessInvestigation(user, investigationId);
     if (!allowed) throw new ForbiddenException('Access denied to this investigation');
 
+    const canSeeEntity = await this.accessControl.canAccessEntity(user, opts.entityId);
+    if (!canSeeEntity) throw new ForbiddenException('Access denied to this entity');
+
+    const attached = await this.prisma.investigationEntity.findUnique({
+      where: { investigationId_entityId: { investigationId, entityId: opts.entityId } },
+      select: { id: true },
+    });
+    if (!attached) {
+      throw new ForbiddenException('Entity is not attached to this investigation');
+    }
+
     const sourceEntity = await this.prisma.entity.findUnique({ where: { id: opts.entityId } });
     if (!sourceEntity) throw new NotFoundException('Entity not found');
 

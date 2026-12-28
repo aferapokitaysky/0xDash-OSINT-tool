@@ -111,3 +111,14 @@ export async function resolvePublicTarget(
   }
   return { host, resolvedIp: records[0].address, port };
 }
+
+export async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
+  const parsed = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Only http:// and https:// URLs are allowed');
+  }
+  const defaultPort = parsed.protocol === 'http:' ? 80 : 443;
+  const hostWithPort = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+  await resolvePublicTarget(hostWithPort, defaultPort);
+  return parsed;
+}
