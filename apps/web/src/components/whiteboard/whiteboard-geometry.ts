@@ -785,48 +785,56 @@ export function resolvePositionsWithoutOverlap(params: {
     if (saved) register(note.id, saved, CARD_DIMS.note.w, CARD_DIMS.note.h);
   }
 
-  // 2. Place NEW result cards FIRST stacked cleanly vertically ("друг над другом") beside their parent entity
-  for (const r of params.resultCards) {
-    if (hidden.has(r.id) || out[r.id]) continue;
-    // Align with sibling results of the same entity if any already exist
-    const existingSibling = params.resultCards.find((other) => other.entityId === r.entityId && out[other.id]);
-    const parentPos = out[r.entityId];
-    const desired = existingSibling
-      ? { x: out[existingSibling.id].x, y: out[existingSibling.id].y }
-      : parentPos
-        ? { x: parentPos.x + CARD_DIMS.entity.w + 116, y: Math.max(40, parentPos.y - 110) }
-        : (fallback[r.id] ?? { x: 440, y: 80 });
-    const spot = findFreeSpot(desired, CARD_DIMS.result.w, CARD_DIMS.result.h, occupied, 40, 4, 'vertical');
-    register(r.id, spot, CARD_DIMS.result.w, CARD_DIMS.result.h);
-  }
-
-  // 3. Place NEW entity nodes cleanly to the right of their parent (past any result column) stacked vertically
+  // 2. Place NEW child entity nodes FIRST directly beside their parent (compact vertical stack, never pushed far away!)
   for (const n of params.nodes) {
     if (hidden.has(n.id) || out[n.id]) continue;
     const parentEdge = params.edges.find((e) => e.target === n.id && out[e.source]);
     let desired = fallback[n.id] ?? { x: 80, y: 80 };
     if (parentEdge) {
       const parentId = parentEdge.source;
-      const parentResults = params.resultCards.filter((r) => r.entityId === parentId && out[r.id]);
-      const rightEdgeX =
-        parentResults.length > 0
-          ? Math.max(...parentResults.map((r) => out[r.id].x + CARD_DIMS.result.w)) + 96
-          : out[parentId].x + CARD_DIMS.entity.w + 116;
-      desired = { x: rightEdgeX, y: out[parentId].y };
+      desired = {
+        x: out[parentId].x + CARD_DIMS.entity.w + 88,
+        y: out[parentId].y,
+      };
     }
-    const spot = findFreeSpot(desired, CARD_DIMS.entity.w, CARD_DIMS.entity.h, occupied, 36, 6, 'vertical');
+    const spot = findFreeSpot(desired, CARD_DIMS.entity.w, CARD_DIMS.entity.h, occupied, 24, 8, 'vertical');
     register(n.id, spot, CARD_DIMS.entity.w, CARD_DIMS.entity.h);
   }
 
-  // 4. Place NEW map cards cleanly to the right of their source card stacked vertically
+  // 3. Place NEW result cards stacked cleanly vertically beside/below their parent entity
+  for (const r of params.resultCards) {
+    if (hidden.has(r.id) || out[r.id]) continue;
+    const existingSibling = params.resultCards.find((other) => other.entityId === r.entityId && out[other.id]);
+    const parentPos = out[r.entityId];
+    const hasChildEntities = params.edges.some((e) => e.source === r.entityId && out[e.target]);
+    const desired = existingSibling
+      ? { x: out[existingSibling.id].x, y: out[existingSibling.id].y }
+      : parentPos
+        ? hasChildEntities
+          ? { x: parentPos.x, y: parentPos.y + CARD_DIMS.entity.h + 52 }
+          : { x: parentPos.x + CARD_DIMS.entity.w + 88, y: Math.max(40, parentPos.y - 60) }
+        : (fallback[r.id] ?? { x: 440, y: 80 });
+    const spot = findFreeSpot(
+      desired,
+      CARD_DIMS.result.w,
+      CARD_DIMS.result.h,
+      occupied,
+      hasChildEntities ? 28 : 40,
+      hasChildEntities ? 3 : 4,
+      hasChildEntities ? 'horizontal' : 'vertical',
+    );
+    register(r.id, spot, CARD_DIMS.result.w, CARD_DIMS.result.h);
+  }
+
+  // 4. Place NEW map cards cleanly right beside their source card
   for (const m of params.allMaps) {
     if (hidden.has(m.id) || out[m.id]) continue;
     const parentPos = m.sourceNodeId ? out[m.sourceNodeId] : undefined;
     const parentW = m.sourceNodeId?.startsWith('res-') ? CARD_DIMS.result.w : CARD_DIMS.entity.w;
     const desired = parentPos
-      ? { x: parentPos.x + parentW + 64, y: parentPos.y }
+      ? { x: parentPos.x + parentW + 48, y: parentPos.y }
       : (fallback[m.id] ?? { x: m.x ?? 820, y: m.y ?? 120 });
-    const spot = findFreeSpot(desired, CARD_DIMS.map.w, CARD_DIMS.map.h, occupied, 38, 4, 'vertical');
+    const spot = findFreeSpot(desired, CARD_DIMS.map.w, CARD_DIMS.map.h, occupied, 28, 4, 'vertical');
     register(m.id, spot, CARD_DIMS.map.w, CARD_DIMS.map.h);
   }
 

@@ -275,6 +275,9 @@ export function OsintWhiteboard({
   const [focusMode, setFocusMode] = useState(false);
   const [kindFilter, setKindFilter] = useState<'ALL' | 'IP' | 'DOMAIN' | 'USERNAME' | 'CRYPTO_WALLET' | 'EMAIL' | 'RISK'>('ALL');
   const [filterBarOpen, setFilterBarOpen] = useState(false);
+  // Keep dense provider JSON cards folded when an entity has >= 3 reports so the graph stays compact and readable
+  const [showAllReports, setShowAllReports] = useState(false);
+  const [expandedReportNodes, setExpandedReportNodes] = useState<Record<string, boolean>>({});
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [livePeers, setLivePeers] = useState(1);
   const bcRef = useRef<{ ch: BroadcastChannel; peerId: string } | null>(null);
@@ -546,26 +549,44 @@ export function OsintWhiteboard({
   }, [future, currentSnapshot, applySnapshot, showToast]);
 
   // Derived provider result cards + auto-extracted map cards
-  const { resultCards, autoMaps } = useMemo(() => {
+  // When showAllReports is false (default), entities with >= 3 provider reports fold them behind a 1-click badge on the card
+  const { resultCards, totalResultCount, autoMaps } = useMemo(() => {
     const rCards: Array<{ id: string; entityId: string; entityValue: string; result: ProviderResult }> = [];
     const aMaps: BoardMapCard[] = [];
+    let totalRes = 0;
     for (const node of graph.nodes) {
       if (hiddenIds.includes(node.id)) continue;
-      for (const res of node.results ?? []) {
+      const visibleResults = (node.results ?? []).filter((res) => !hiddenIds.includes(`res-${res.id}`));
+      totalRes += visibleResults.length;
+      const reportsExpanded =
+        showAllReports ||
+        Boolean(expandedReportNodes[node.id]) ||
+        (expandedReportNodes[node.id] !== false && visibleResults.length <= 2);
+
+      for (const res of visibleResults) {
         const rid = `res-${res.id}`;
-        if (hiddenIds.includes(rid)) continue;
-        rCards.push({ id: rid, entityId: node.id, entityValue: node.label, result: res });
+        if (reportsExpanded) {
+          rCards.push({ id: rid, entityId: node.id, entityValue: node.label, result: res });
+        }
         const coords = extractCoords(res.data);
         if (coords) {
           const mid = `map-${res.id}`;
           if (!hiddenIds.includes(mid)) {
-            aMaps.push({ id: mid, label: coords.label || node.label, lat: coords.lat, lon: coords.lon, x: 0, y: 0, sourceNodeId: rid });
+            aMaps.push({
+              id: mid,
+              label: coords.label || node.label,
+              lat: coords.lat,
+              lon: coords.lon,
+              x: 0,
+              y: 0,
+              sourceNodeId: reportsExpanded ? rid : node.id,
+            });
           }
         }
       }
     }
-    return { resultCards: rCards, autoMaps: aMaps };
-  }, [graph.nodes, hiddenIds]);
+    return { resultCards: rCards, totalResultCount: totalRes, autoMaps: aMaps };
+  }, [graph.nodes, hiddenIds, showAllReports, expandedReportNodes]);
 
   const allMaps = useMemo(() => [...autoMaps, ...maps.filter((m) => !hiddenIds.includes(m.id))], [autoMaps, maps, hiddenIds]);
 
@@ -2475,9 +2496,48 @@ export function OsintWhiteboard({
                       )}
                     </div>
                   </div>
-                  <p className={`mt-1 truncate font-mono text-[13px] font-semibold ${selected ? 'text-[#111216]' : 'text-white'}`} title={node.label}>
-                    {node.label}
-                  </p>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <p className={`truncate font-mono text-[13px] font-semibold ${selected ? 'text-[#111216]' : 'text-white'}`} title={node.label}>
+                      {node.label}
+                    </p>
+                    {(() => {
+                      const resCount = (node.results ?? []).filter((r) => !hiddenIds.includes(`res-${r.id}`)).length;
+                      if (resCount === 0) return null;
+                      const isExpanded =
+                        showAllReports ||
+                        Boolean(expandedReportNodes[node.id]) ||
+                        (expandedReportNodes[node.id] !== false && resCount <= 2);
+                      return (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (showAllReports) {
+                              setShowAllReports(false);
+                              setExpandedReportNodes({ [node.id]: false });
+                            } else {
+                              setExpandedReportNodes((prev) => ({ ...prev, [node.id]: !isExpanded }));
+                            }
+                          }}
+                          title={isExpanded ? 'Свернуть карточки отчётов провайдеров' : `Показать ${resCount} отчётов провайдеров`}
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-medium transition ${
+                            selected
+                              ? isExpanded
+                                ? 'bg-[#3b66c4]/15 text-[#274b99] hover:bg-[#3b66c4]/25'
+                                : 'bg-black/10 text-zinc-700 hover:bg-black/15'
+                              : isExpanded
+                                ? 'bg-[#6c8cd5]/25 text-[#c7d6f5] hover:bg-[#6c8cd5]/35'
+                                : 'bg-white/[0.08] text-zinc-300 hover:bg-white/[0.14] hover:text-white'
+                          }`}
+                        >
+                          <Database className="h-2.5 w-2.5" />
+                          <span>{resCount}</span>
+                          {isExpanded ? <ChevronDown className="h-2.5 w-2.5" /> : <ChevronRight className="h-2.5 w-2.5" />}
+                        </button>
+                      );
+                    })()}
+                  </div>
                 </div>
               );
             })}
@@ -3504,11 +3564,12 @@ export function OsintWhiteboard({
         );
       })()}
 
-      {/* Bottom-Left Compact Collapsible Filter Pill (aligned with bottom dock & minimap) */}
+      {/* Bottom-Left Compact Collapsible Filter + Reports Fold Toggle (aligned with bottom dock & minimap) */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute bottom-5 left-4 z-30 hidden md:flex items-center gap-1 liquid-glass-pill rounded-full p-1 text-[11px]"
+        className="absolute bottom-5 left-4 z-30 hidden md:flex items-center gap-1.5 text-[11px]"
       >
+        <div className="liquid-glass-pill flex items-center gap-1 rounded-full p-1">
         <button
           type="button"
           onClick={() => setFilterBarOpen((v) => !v)}
@@ -3597,6 +3658,27 @@ export function OsintWhiteboard({
               );
             })}
           </div>
+        )}
+        </div>
+
+        {totalResultCount > 0 && !filterBarOpen && (
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showAllReports;
+              setShowAllReports(next);
+              setExpandedReportNodes({});
+              showToast(next ? `Показаны все отчёты провайдеров (${totalResultCount})` : 'Отчёты провайдеров свёрнуты в карточки');
+            }}
+            title={showAllReports ? 'Свернуть громоздкие отчёты провайдеров' : 'Развернуть все отчёты провайдеров на доске'}
+            className={`liquid-glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 transition ${
+              showAllReports ? 'bg-[#6c8cd5]/25 text-white font-medium' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+            }`}
+          >
+            <Database className="h-3 w-3 text-[#98aee2]" />
+            <span>{showAllReports ? 'Отчёты: Все' : 'Отчёты: Компактно'}</span>
+            <span className="font-mono text-[9.5px] text-zinc-400">{totalResultCount}</span>
+          </button>
         )}
       </div>
 
