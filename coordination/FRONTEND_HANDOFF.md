@@ -1,3 +1,5 @@
+**[Русский](FRONTEND_HANDOFF.ru.md) · [🇺🇦 Українська](FRONTEND_HANDOFF.uk.md) · [🇬🇧 English](FRONTEND_HANDOFF.md)**
+
 # Frontend handoff — PR #4
 
 ## What is delivered

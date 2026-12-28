@@ -1,3 +1,5 @@
+**[Русский](FILE_INTELLIGENCE.md) · [🇺🇦 Українська](FILE_INTELLIGENCE.uk.md) · [🇬🇧 English](FILE_INTELLIGENCE.en.md)**
+
 # File Intelligence: метаданные, медиа и документы
 
 ## Цель

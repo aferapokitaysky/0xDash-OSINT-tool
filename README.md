@@ -6,7 +6,7 @@
 
 **0xDash** — модульная платформа и бесконечная интерактивная доска для OSINT-расследований с **21 бесплатным OSINT-провайдером (без API-ключей)**, графом связей (2D и 3D), 2D/3D гео-картами, анализом EXIF/PDF/Office метаданных, кросс-кейс корреляциями и экспортом в Markdown / PDF / STIX 2.1.
 
-**[🇷🇺 Русский](#русский) · [🇬🇧 English](#english)**
+**[Русский](#русский) · [🇺🇦 Українська](README.uk.md) · [🇬🇧 English](README.en.md)**
 
 ---
 
@@ -14,6 +14,9 @@
 
 | Раздел | Описание |
 |---|---|
+| [Координация разработки](coordination/README.md) | Планы, контракты и решения команды |
+| [Правила AI-агента](services/ai-agent/AGENT.ru.md) | Методология и правила безопасности агента |
+| [README веб-интерфейса](apps/web/README.ru.md) | Запуск веб-приложения |
 | [Архитектура системы](docs/architecture.md) | Монорепозиторий, стек технологий, контейнеры Docker, схемы потоков данных |
 | [Каталог OSINT-провайдеров](docs/providers.md) | Все 24 провайдера (21 бесплатный + 3 с API-ключами) и написание своих плагинов |
 | [Руководство по доске 0xDash](docs/whiteboard.md) | Управление холстом, связи, кластеры, 2D/3D карты, Pivot, граф-аналитика, экспорт |
@@ -23,7 +26,7 @@
 ---
 
 <a id="русский"></a>
-## 🇷🇺 Русский
+## Русский
 
 > [!IMPORTANT]
 > **Принцип работы: только публичные и бесплатные источники.** В 0xDash нет интеграций со слитыми базами паролей, платными пробив-ботами или закрытыми дампами. Все проверки запускаются **строго вручную по кнопке** — никаких скрытых автозапусков.
@@ -35,6 +38,15 @@
 - **Файловый OSINT и медиа**: drag-and-drop JPEG/PNG/PDF/DOCX/XLSX/PPTX прямо на доску → SHA-256/MD5, EXIF (камера, софт, даты, GPS → авто-карта), PDF/Office метаданные и **Reverse Image Search Launchpad** (Google Lens, Yandex Images, TinEye, Bing Visual).
 - **Аналитика и экспорт**: кросс-кейс корреляции (`+N кейс`), Pivot Playbooks, поиск кратчайшего пути (BFS), подсветка хабов центральности, 3D-граф связей, снимки версий доски, массовый IOC Extractor, экспорт в **Markdown (`.md`)**, **PDF (`.html`)**, **STIX 2.1 (`.json`)**, **SVG** и **JSON**.
 - **Организация и профиль**: папки и избранное в сайдбаре, переименование/удаление досок, настройки профиля, активные сессии, 2FA/TOTP и seed-фраза восстановления.
+
+## Стек
+
+| Слой | Технологии |
+|---|---|
+| Frontend (`apps/web`) | Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, TanStack Query, Lucide |
+| Backend (`apps/api`) | NestJS, TypeScript, Prisma ORM, BullMQ, Zod, Passport JWT, Swagger |
+| Общие пакеты (`packages/*`) | `@osint/types` (DTO и схемы), `@osint/plugin-sdk` (`BaseProvider`, лимиты, повторы) |
+| Инфраструктура | PostgreSQL 16, Redis 7, OpenSearch 2, Nginx, Docker Compose |
 
 ### Быстрый запуск через Docker
 
@@ -74,33 +86,6 @@ node --experimental-strip-types --test \
 node scripts/e2e-test.mjs
 ```
 
----
+### Sherlock и Holehe
 
-<a id="english"></a>
-## 🇬🇧 English
-
-**0xDash** is a modular OSINT investigation platform and infinite interactive whiteboard featuring **21 free zero-API-key OSINT providers**, 2D/3D graph visualization, 2D/3D dark geo maps, EXIF/PDF/Office file intelligence, cross-case correlation, and Markdown / PDF / STIX 2.1 reporting.
-
-### Stack
-
-| Layer | Technologies |
-|---|---|
-| **Frontend (`apps/web`)** | Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, TanStack Query, Lucide |
-| **Backend (`apps/api`)** | NestJS, TypeScript, Prisma ORM, BullMQ, Zod, Passport JWT, Swagger |
-| **Shared (`packages/*`)** | `@osint/types` (shared DTOs & schemas), `@osint/plugin-sdk` (`BaseProvider`, rate-limit, retry) |
-| **Infrastructure** | PostgreSQL 16, Redis 7, OpenSearch 2, Nginx, Docker Compose |
-
-### Quickstart (Docker)
-
-```bash
-cp .env.example .env
-docker compose up -d --build
-```
-
-Open `http://localhost:8080` (or your configured `NGINX_PORT`). See [`docs/architecture.md`](docs/architecture.md), [`docs/providers.md`](docs/providers.md), [`docs/whiteboard.md`](docs/whiteboard.md), [`docs/api-reference.md`](docs/api-reference.md), and [`docs/security-and-testing.md`](docs/security-and-testing.md) for complete documentation.
-
-### Sherlock
-
-Для необязательного поиска через Sherlock установите `sherlock-project` и задайте `SHERLOCK_EXECUTABLE` абсолютным путём к команде `sherlock` на сервере API. Без настройки провайдер отключён. Совпадение имени само по себе не подтверждает принадлежность профилей одному человеку.
-
-Для Holehe аналогично задайте `HOLEHE_EXECUTABLE` абсолютным путём к команде `holehe`. Используйте эти проверки только при наличии разрешения на обработку адреса.
+Для необязательного поиска через Sherlock установите `sherlock-project` и задайте `SHERLOCK_EXECUTABLE` абсолютным путём к команде `sherlock` на сервере API. Для Holehe задайте `HOLEHE_EXECUTABLE` абсолютным путём к команде `holehe`. Без настройки провайдеры отключены. Совпадение имени не подтверждает принадлежность профилей одному человеку. Проверяйте адреса только при наличии разрешения.

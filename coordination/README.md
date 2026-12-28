@@ -1,3 +1,5 @@
+**[Русский](README.md) · [🇺🇦 Українська](README.uk.md) · [🇬🇧 English](README.en.md)**
+
 # Совместная разработка OSINT Platform
 
 ## Роли
@@ -40,3 +42,17 @@
 - PR всегда `feature/... → develop`. `develop → main` — отдельный релизный PR, когда набирается стабильный кусок.
 - Коммитить часто, мелкими логическими шагами, пушить сразу — не копить один гигантский диф.
 - `main` = 357f20f на момент создания `develop` (2026-08-25). Существующий PR [#3](https://github.com/aferapokitaysky/OSINT-dashboard/pull/3) (backend P0 + Dockerfiles + D-001) уже перецелен на `develop`.
+
+## Документы координации
+
+- [BACKEND_PLAN](BACKEND_PLAN.md)
+- [FILE_INTELLIGENCE](FILE_INTELLIGENCE.md)
+- [FRONTEND_FEATURES](FRONTEND_FEATURES.md)
+- [FRONTEND_HANDOFF](FRONTEND_HANDOFF.ru.md)
+- [FRONTEND_PLAN](FRONTEND_PLAN.md)
+- [P2_INTELLIGENCE_WORKBENCH](P2_INTELLIGENCE_WORKBENCH.ru.md)
+- [api-contract](api-contract.md)
+- [backend-brief-for-claude](backend-brief-for-claude.md)
+- [decisions](decisions.md)
+- [frontend-notes-from-claude](frontend-notes-from-claude.md)
+- [status](status.md)
