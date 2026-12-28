@@ -10,9 +10,12 @@ async function fetchJsonWithStatus(
   url: string,
   timeoutMs = 8_000,
   extraHeaders: Record<string, string> = {},
+  init?: { method?: string; body?: string },
 ): Promise<{ ok: boolean; status: number; data: any | null }> {
   try {
     const res = await fetch(url, {
+      method: init?.method || 'GET',
+      body: init?.body,
       signal: AbortSignal.timeout(timeoutMs),
       headers: {
         'User-Agent': '0xDash-OSINT/1.0',
@@ -49,11 +52,11 @@ interface MergedBreach {
 export class BreachDatabasesAllProvider extends BaseProvider {
   readonly meta: ProviderMetadata = {
     name: 'breach-databases-all',
-    displayName: 'База утечек (XposedOrNot + LeakCheck + HudsonRock + COMB + EmailRep + Psbdmp)',
-    description: 'One-click parallel breach, paste & infostealer aggregator across 6 free databases (+ HIBP if configured) with cross-source deduplication and corroboration',
+    displayName: 'База утечек (до 14 баз: XposedOrNot, LeakCheck, HudsonRock, COMB, EmailRep, Psbdmp, HIBP, DeHashed, IntelX, Snusbase)',
+    description: 'One-click parallel breach, paste & infostealer aggregator across 8 free databases + 6 optional keyed databases with canonical cross-source deduplication',
     supports: [EntityKind.EMAIL, EntityKind.USERNAME, EntityKind.DOMAIN, EntityKind.PHONE],
     requiresApiKey: false,
-    freeTier: '100% Free 6-database breach aggregator (no API key)',
+    freeTier: '8 free databases out-of-the-box + 6 optional keyed breach DBs',
     homepage: 'https://xposedornot.com',
   };
 
@@ -61,9 +64,16 @@ export class BreachDatabasesAllProvider extends BaseProvider {
     const raw = ctx.value.trim();
     const kind = ctx.entityKind;
     const normalized = kind === EntityKind.EMAIL || kind === EntityKind.DOMAIN ? raw.toLowerCase() : raw;
-    const hibpKey = process.env.HIBP_API_KEY?.trim() || '';
 
-    // 1. XposedOrNot (EMAIL)
+    // Optional commercial/freemium keys (read from env; zero-key free DBs always run)
+    const hibpKey = process.env.HIBP_API_KEY?.trim() || '';
+    const leakCheckProKey = process.env.LEAKCHECK_API_KEY?.trim() || '';
+    const dehashedKey = process.env.DEHASHED_API_KEY?.trim() || ''; // format: "email:apikey"
+    const intelxKey = process.env.INTELX_API_KEY?.trim() || '';
+    const leakLookupKey = process.env.LEAKLOOKUP_API_KEY?.trim() || '';
+    const snusbaseKey = process.env.SNUSBASE_API_KEY?.trim() || '';
+
+    // 1. XposedOrNot (FREE — EMAIL)
     const xonPromise =
       kind === EntityKind.EMAIL
         ? fetchJsonWithStatus(
@@ -72,7 +82,7 @@ export class BreachDatabasesAllProvider extends BaseProvider {
           )
         : Promise.resolve(null);
 
-    // 2. LeakCheck Public API (EMAIL, USERNAME, PHONE)
+    // 2. LeakCheck Public API (FREE — EMAIL, USERNAME, PHONE)
     const leakCheckPromise =
       kind === EntityKind.EMAIL || kind === EntityKind.USERNAME || kind === EntityKind.PHONE
         ? fetchJsonWithStatus(
@@ -81,7 +91,7 @@ export class BreachDatabasesAllProvider extends BaseProvider {
           )
         : Promise.resolve(null);
 
-    // 3. Hudson Rock Cavalier Infostealers (EMAIL, USERNAME, DOMAIN)
+    // 3. Hudson Rock Cavalier Infostealers (FREE — EMAIL, USERNAME, DOMAIN)
     let hudsonUrl: string | null = null;
     if (kind === EntityKind.EMAIL) {
       hudsonUrl = `https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-email?email=${encodeURIComponent(normalized)}`;
@@ -92,7 +102,7 @@ export class BreachDatabasesAllProvider extends BaseProvider {
     }
     const hudsonPromise = hudsonUrl ? fetchJsonWithStatus(hudsonUrl, 9_000) : Promise.resolve(null);
 
-    // 4. ProxyNova COMB 3.2B+ credential pairs (EMAIL, USERNAME — passwords strictly masked)
+    // 4. ProxyNova COMB 3.2B+ credential pairs (FREE — EMAIL, USERNAME; passwords strictly masked)
     const combPromise =
       kind === EntityKind.EMAIL || kind === EntityKind.USERNAME
         ? fetchJsonWithStatus(
@@ -101,19 +111,38 @@ export class BreachDatabasesAllProvider extends BaseProvider {
           )
         : Promise.resolve(null);
 
-    // 5. EmailRep.io public reputation & breach/leak flags (EMAIL)
+    // 5. EmailRep.io public reputation & breach flags (FREE — EMAIL)
     const emailRepPromise =
       kind === EntityKind.EMAIL
         ? fetchJsonWithStatus(`https://emailrep.io/${encodeURIComponent(normalized)}`, 7_000)
         : Promise.resolve(null);
 
-    // 6. Psbdmp.ws public Pastebin dump index (EMAIL, USERNAME, DOMAIN, PHONE)
+    // 6. Psbdmp.ws public Pastebin dump index (FREE — EMAIL, USERNAME, DOMAIN, PHONE)
     const psbdmpPromise = fetchJsonWithStatus(
       `https://psbdmp.ws/api/v3/search/${encodeURIComponent(normalized)}`,
       7_000,
     );
 
-    // 7. Optional Have I Been Pwned (EMAIL, if HIBP_API_KEY is configured)
+    // 7. HIBP Public Domain Breach Catalog (FREE, no key — DOMAIN)
+    const hibpDomainCatalogPromise =
+      kind === EntityKind.DOMAIN
+        ? fetchJsonWithStatus(
+            `https://haveibeenpwned.com/api/v3/breaches?domain=${encodeURIComponent(normalized)}`,
+            8_000,
+          )
+        : Promise.resolve(null);
+
+    // 8. GitHub Public Commit Email Exposure (FREE, no key — EMAIL)
+    const ghCommitPromise =
+      kind === EntityKind.EMAIL
+        ? fetchJsonWithStatus(
+            `https://api.github.com/search/commits?q=${encodeURIComponent(`author-email:${normalized}`)}&per_page=5`,
+            7_000,
+            { Accept: 'application/vnd.github.cloak-preview+json' },
+          )
+        : Promise.resolve(null);
+
+    // 9. Optional HIBP Account v3 (keyed — EMAIL)
     const hibpPromise =
       kind === EntityKind.EMAIL && hibpKey
         ? fetchJsonWithStatus(
@@ -123,14 +152,108 @@ export class BreachDatabasesAllProvider extends BaseProvider {
           )
         : Promise.resolve(null);
 
-    const [xonRes, lcRes, hrRes, combRes, erRes, psbRes, hibpRes] = await Promise.all([
+    // 10. Optional LeakCheck Pro v2 (keyed — EMAIL, USERNAME, PHONE, DOMAIN)
+    const lcProPromise = leakCheckProKey
+      ? fetchJsonWithStatus(
+          `https://leakcheck.io/api/v2/query/${encodeURIComponent(normalized)}`,
+          8_000,
+          { 'X-API-Key': leakCheckProKey },
+        )
+      : Promise.resolve(null);
+
+    // 11. Optional DeHashed (keyed "email:key" — EMAIL, USERNAME, DOMAIN, PHONE)
+    const dehashedPromise =
+      dehashedKey && dehashedKey.includes(':')
+        ? (() => {
+            const field =
+              kind === EntityKind.EMAIL
+                ? 'email'
+                : kind === EntityKind.USERNAME
+                  ? 'username'
+                  : kind === EntityKind.PHONE
+                    ? 'phone'
+                    : 'domain';
+            const basic = Buffer.from(dehashedKey).toString('base64');
+            return fetchJsonWithStatus(
+              `https://api.dehashed.com/search?query=${encodeURIComponent(`${field}:${normalized}`)}&size=25`,
+              9_000,
+              { Authorization: `Basic ${basic}` },
+            );
+          })()
+        : Promise.resolve(null);
+
+    // 12. Optional Intelligence X (keyed — EMAIL, USERNAME, DOMAIN, PHONE)
+    const intelxPromise = intelxKey
+      ? fetchJsonWithStatus(
+          'https://2.intelx.io/intelligent/search',
+          8_000,
+          { 'x-key': intelxKey, 'Content-Type': 'application/json' },
+          {
+            method: 'POST',
+            body: JSON.stringify({ term: normalized, maxresults: 10, media: 0, terminate: [] }),
+          },
+        )
+      : Promise.resolve(null);
+
+    // 13. Optional Leak-Lookup (keyed — EMAIL, USERNAME, DOMAIN)
+    const leakLookupPromise =
+      leakLookupKey && kind !== EntityKind.PHONE
+        ? (() => {
+            const type = kind === EntityKind.EMAIL ? 'email_address' : kind === EntityKind.USERNAME ? 'username' : 'domain';
+            const body = new URLSearchParams({ key: leakLookupKey, type, query: normalized }).toString();
+            return fetchJsonWithStatus(
+              'https://leak-lookup.com/api/search',
+              8_000,
+              { 'Content-Type': 'application/x-www-form-urlencoded' },
+              { method: 'POST', body },
+            );
+          })()
+        : Promise.resolve(null);
+
+    // 14. Optional Snusbase (keyed — EMAIL, USERNAME, DOMAIN)
+    const snusbasePromise =
+      snusbaseKey && kind !== EntityKind.PHONE
+        ? (() => {
+            const type = kind === EntityKind.EMAIL ? 'email' : kind === EntityKind.USERNAME ? 'username' : '_domain';
+            return fetchJsonWithStatus(
+              'https://api.snusbase.com/data/search',
+              8_000,
+              { Auth: snusbaseKey, 'Content-Type': 'application/json' },
+              { method: 'POST', body: JSON.stringify({ terms: [normalized], types: [type], wildcard: false }) },
+            );
+          })()
+        : Promise.resolve(null);
+
+    const [
+      xonRes,
+      lcRes,
+      hrRes,
+      combRes,
+      erRes,
+      psbRes,
+      hibpDomainRes,
+      ghCommitRes,
+      hibpRes,
+      lcProRes,
+      dhRes,
+      ixRes,
+      llRes,
+      sbRes,
+    ] = await Promise.all([
       xonPromise,
       leakCheckPromise,
       hudsonPromise,
       combPromise,
       emailRepPromise,
       psbdmpPromise,
+      hibpDomainCatalogPromise,
+      ghCommitPromise,
       hibpPromise,
+      lcProPromise,
+      dehashedPromise,
+      intelxPromise,
+      leakLookupPromise,
+      snusbasePromise,
     ]);
 
     const sourcesSummary: Record<string, string> = {};
@@ -167,7 +290,7 @@ export class BreachDatabasesAllProvider extends BaseProvider {
       }
     };
 
-    // --- 1. Parse XposedOrNot ---
+    // --- 1. XposedOrNot ---
     let xonPasteCount = 0;
     if (xonRes !== null) {
       if (xonRes.status === 404) {
@@ -196,7 +319,7 @@ export class BreachDatabasesAllProvider extends BaseProvider {
       }
     }
 
-    // --- 2. Parse LeakCheck Public ---
+    // --- 2. LeakCheck Public ---
     if (lcRes !== null) {
       if (lcRes.ok && lcRes.data?.success === true) {
         const found = Number(lcRes.data.found || 0);
@@ -218,7 +341,7 @@ export class BreachDatabasesAllProvider extends BaseProvider {
       }
     }
 
-    // --- 3. Parse Hudson Rock Cavalier ---
+    // --- 3. Hudson Rock Cavalier ---
     let stealerCount = 0;
     let domainCompromisedUsers = 0;
     let domainCompromisedEmployees = 0;
@@ -259,7 +382,7 @@ export class BreachDatabasesAllProvider extends BaseProvider {
       }
     }
 
-    // --- 4. Parse ProxyNova COMB (strictly masked) ---
+    // --- 4. ProxyNova COMB (strictly masked) ---
     let combCount = 0;
     const combMaskedAccounts: string[] = [];
     if (combRes !== null) {
@@ -285,7 +408,7 @@ export class BreachDatabasesAllProvider extends BaseProvider {
       }
     }
 
-    // --- 5. Parse EmailRep.io ---
+    // --- 5. EmailRep.io ---
     let emailRepSummary: Record<string, any> | undefined;
     if (erRes !== null) {
       if (erRes.ok && erRes.data && typeof erRes.data === 'object') {
@@ -315,7 +438,7 @@ export class BreachDatabasesAllProvider extends BaseProvider {
       }
     }
 
-    // --- 6. Parse Psbdmp.ws Pastebin Dumps ---
+    // --- 6. Psbdmp.ws Pastebin Dumps ---
     const pasteDumps: Array<{ id: string; time?: string; url: string }> = [];
     if (psbRes.ok && psbRes.data) {
       const items: Array<Record<string, any>> = Array.isArray(psbRes.data)
@@ -343,7 +466,49 @@ export class BreachDatabasesAllProvider extends BaseProvider {
       sourcesSummary['Psbdmp Pastes'] = `unavailable (HTTP ${psbRes.status || 'timeout'})`;
     }
 
-    // --- 7. Parse optional HIBP ---
+    // --- 7. HIBP Public Domain Breach Catalog (FREE) ---
+    if (hibpDomainRes !== null) {
+      if (hibpDomainRes.ok && Array.isArray(hibpDomainRes.data)) {
+        for (const b of hibpDomainRes.data) {
+          const classes: string[] = Array.isArray(b.DataClasses) ? b.DataClasses.map(String) : [];
+          if (b.Name) upsertBreach(String(b.Name), 'HIBP Catalog', b.BreachDate ? String(b.BreachDate) : undefined, classes);
+        }
+        if (hibpDomainRes.data.length > 0) {
+          sourcesSummary['HIBP Domain Catalog'] = `hit (${hibpDomainRes.data.length})`;
+          sourcesWithHits.push('HIBP Domain Catalog');
+        } else {
+          sourcesSummary['HIBP Domain Catalog'] = 'clean';
+        }
+      } else {
+        sourcesSummary['HIBP Domain Catalog'] = `unavailable (HTTP ${hibpDomainRes.status || 'timeout'})`;
+      }
+    }
+
+    // --- 8. GitHub Public Commit Email Exposure (FREE) ---
+    let githubCommitsExposed = 0;
+    const githubCommitRepos: string[] = [];
+    if (ghCommitRes !== null) {
+      if (ghCommitRes.ok && ghCommitRes.data) {
+        githubCommitsExposed = Number(ghCommitRes.data.total_count || 0);
+        if (Array.isArray(ghCommitRes.data.items)) {
+          for (const it of ghCommitRes.data.items.slice(0, 5)) {
+            const repo = it?.repository?.full_name;
+            if (repo && !githubCommitRepos.includes(repo)) githubCommitRepos.push(repo);
+          }
+        }
+        if (githubCommitsExposed > 0) {
+          sourcesSummary['GitHub Commits'] = `hit (${githubCommitsExposed} commits)`;
+          sourcesWithHits.push('GitHub Commits');
+          allExposedFields.add('github_public_commits');
+        } else {
+          sourcesSummary['GitHub Commits'] = 'clean';
+        }
+      } else {
+        sourcesSummary['GitHub Commits'] = ghCommitRes.status === 403 ? 'rate_limited' : `unavailable (HTTP ${ghCommitRes.status || 'timeout'})`;
+      }
+    }
+
+    // --- 9. Optional HIBP v3 ---
     if (hibpRes !== null) {
       if (hibpRes.status === 404) {
         sourcesSummary['HIBP'] = 'clean';
@@ -360,6 +525,96 @@ export class BreachDatabasesAllProvider extends BaseProvider {
         }
       } else {
         sourcesSummary['HIBP'] = `unavailable (HTTP ${hibpRes.status || 'timeout'})`;
+      }
+    }
+
+    // --- 10. Optional LeakCheck Pro v2 ---
+    if (lcProRes !== null) {
+      if (lcProRes.ok && lcProRes.data?.success === true && Array.isArray(lcProRes.data.result)) {
+        const resArr = lcProRes.data.result as Array<Record<string, any>>;
+        for (const r of resArr.slice(0, 30)) {
+          const srcName = r?.source?.name || r?.source || 'LeakCheck Pro';
+          const fields = Array.isArray(r?.fields) ? r.fields.map(String) : [];
+          upsertBreach(String(srcName), 'LeakCheck Pro', r?.source?.breach_date ? String(r.source.breach_date) : undefined, fields);
+        }
+        if (resArr.length > 0) {
+          sourcesSummary['LeakCheck Pro'] = `hit (${resArr.length})`;
+          sourcesWithHits.push('LeakCheck Pro');
+        } else {
+          sourcesSummary['LeakCheck Pro'] = 'clean';
+        }
+      } else {
+        sourcesSummary['LeakCheck Pro'] = `unavailable (HTTP ${lcProRes.status || 'timeout'})`;
+      }
+    }
+
+    // --- 11. Optional DeHashed ---
+    if (dhRes !== null) {
+      if (dhRes.ok && dhRes.data && Array.isArray(dhRes.data.entries)) {
+        const entries = dhRes.data.entries as Array<Record<string, any>>;
+        for (const e of entries.slice(0, 30)) {
+          const dbName = String(e.database_name || 'DeHashed');
+          const fields = [
+            e.email ? 'email' : '',
+            e.username ? 'username' : '',
+            e.password || e.hashed_password ? 'password' : '',
+            e.phone ? 'phone' : '',
+            e.ip_address ? 'ip' : '',
+          ].filter(Boolean);
+          if (typeof e.ip_address === 'string' && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(e.ip_address)) {
+            compromisedIps.add(e.ip_address);
+          }
+          upsertBreach(dbName, 'DeHashed', undefined, fields);
+        }
+        if (entries.length > 0) {
+          sourcesSummary['DeHashed'] = `hit (${dhRes.data.total || entries.length})`;
+          sourcesWithHits.push('DeHashed');
+        } else {
+          sourcesSummary['DeHashed'] = 'clean';
+        }
+      } else {
+        sourcesSummary['DeHashed'] = `unavailable (HTTP ${dhRes.status || 'timeout'})`;
+      }
+    }
+
+    // --- 12. Optional IntelX ---
+    if (ixRes !== null) {
+      if (ixRes.ok && ixRes.data?.id) {
+        sourcesSummary['IntelX'] = `queued (search_id=${String(ixRes.data.id).slice(0, 12)})`;
+      } else {
+        sourcesSummary['IntelX'] = `unavailable (HTTP ${ixRes.status || 'timeout'})`;
+      }
+    }
+
+    // --- 13. Optional Leak-Lookup ---
+    if (llRes !== null) {
+      if (llRes.ok && llRes.data && llRes.data.error === 'false' && llRes.data.message && typeof llRes.data.message === 'object') {
+        const dbNames = Object.keys(llRes.data.message);
+        for (const db of dbNames.slice(0, 30)) upsertBreach(db, 'Leak-Lookup');
+        if (dbNames.length > 0) {
+          sourcesSummary['Leak-Lookup'] = `hit (${dbNames.length})`;
+          sourcesWithHits.push('Leak-Lookup');
+        } else {
+          sourcesSummary['Leak-Lookup'] = 'clean';
+        }
+      } else {
+        sourcesSummary['Leak-Lookup'] = `unavailable (HTTP ${llRes.status || 'timeout'})`;
+      }
+    }
+
+    // --- 14. Optional Snusbase ---
+    if (sbRes !== null) {
+      if (sbRes.ok && sbRes.data && sbRes.data.results && typeof sbRes.data.results === 'object') {
+        const dbNames = Object.keys(sbRes.data.results);
+        for (const db of dbNames.slice(0, 30)) upsertBreach(db, 'Snusbase');
+        if (dbNames.length > 0) {
+          sourcesSummary['Snusbase'] = `hit (${dbNames.length})`;
+          sourcesWithHits.push('Snusbase');
+        } else {
+          sourcesSummary['Snusbase'] = 'clean';
+        }
+      } else {
+        sourcesSummary['Snusbase'] = `unavailable (HTTP ${sbRes.status || 'timeout'})`;
       }
     }
 
@@ -383,6 +638,7 @@ export class BreachDatabasesAllProvider extends BaseProvider {
       combCount > 0 ||
       pasteDumps.length > 0 ||
       xonPasteCount > 0 ||
+      githubCommitsExposed > 0 ||
       domainCompromisedEmployees > 0 ||
       domainCompromisedUsers > 0 ||
       Boolean(emailRepSummary?.credentials_leaked || emailRepSummary?.data_breach);
@@ -401,7 +657,7 @@ export class BreachDatabasesAllProvider extends BaseProvider {
         type: 'multi_db_breach_exposure',
         severity: breachCatalog.length >= 5 || combCount > 0 || corroboratedBreaches.length > 0 ? 'HIGH' : 'MEDIUM',
         score: Math.min(10, 4 + breachCatalog.length + (combCount > 0 ? 2 : 0) + (pasteDumps.length > 0 ? 1 : 0)),
-        description: `Базы утечек (${sourcesWithHits.join(', ')}): ${breachCatalog.length} уник. баз${corroboratedBreaches.length > 0 ? ` (${corroboratedBreaches.length} подтверждены несколькими источниками)` : ''}${combCount > 0 ? `, COMB: ${combCount}` : ''}${pasteDumps.length > 0 ? `, Pastes: ${pasteDumps.length}` : ''}`,
+        description: `База утечек (${sourcesWithHits.join(', ')}): ${breachCatalog.length} уник. баз${corroboratedBreaches.length > 0 ? ` (${corroboratedBreaches.length} подтверждены 2+ источниками)` : ''}${combCount > 0 ? `, COMB: ${combCount}` : ''}${pasteDumps.length > 0 ? `, Pastes: ${pasteDumps.length}` : ''}`,
       });
     }
     if (domainCompromisedEmployees > 0 || domainCompromisedUsers > 0) {
@@ -438,12 +694,15 @@ export class BreachDatabasesAllProvider extends BaseProvider {
         ...(combMaskedAccounts.length > 0 ? { comb_masked_sightings: combMaskedAccounts } : {}),
         paste_dumps_count: pasteDumps.length + xonPasteCount,
         ...(pasteDumps.length > 0 ? { paste_dumps: pasteDumps } : {}),
+        ...(githubCommitsExposed > 0 ? { github_commits_exposed: githubCommitsExposed, github_commit_repos: githubCommitRepos } : {}),
         ...(emailRepSummary ? { emailrep: emailRepSummary } : {}),
         manual_pivot_links: {
           intelx: `https://intelx.io/?s=${encodeURIComponent(normalized)}`,
           epieos: kind === EntityKind.EMAIL ? `https://epieos.com/?q=${encodeURIComponent(normalized)}&t=email` : undefined,
           hibp: kind === EntityKind.EMAIL ? `https://haveibeenpwned.com/account/${encodeURIComponent(normalized)}` : undefined,
           dehashed: `https://dehashed.com/search?query=${encodeURIComponent(normalized)}`,
+          snusbase: `https://snusbase.com/`,
+          leakcheck: `https://leakcheck.io/`,
         },
       },
       relatedEntities: Array.from(compromisedIps).slice(0, 5).map((ip) => ({
