@@ -297,7 +297,7 @@ export class AiService implements OnModuleInit {
       this.logger.warn(`Python ai-agent unreachable (${(err as Error).message}), falling back to built-in analyzer`);
     }
 
-    const fallback = await this.analyzeInvestigation(investigationId, dto, user, authHeader);
+    const fallback = await this.analyzeInvestigation(investigationId, dto, user);
     return { ...fallback, actions: [], boardMutated: false, viaPythonAgent: false };
   }
 
@@ -305,7 +305,6 @@ export class AiService implements OnModuleInit {
     investigationId: string,
     dto: AnalyzeInvestigationDto,
     user: SessionUser,
-    _authHeader?: string,
   ): Promise<AiAnalysisResponse> {
     const investigation = await this.prisma.investigation.findUnique({
       where: { id: investigationId },
@@ -538,7 +537,7 @@ export class AiService implements OnModuleInit {
       summary: unknown;
     }> = [];
 
-    let currentSize = JSON.stringify(baseContext).length;
+    const currentSize = JSON.stringify(baseContext).length;
     const remainingBudget = Math.max(0, CONTEXT_CHAR_BUDGET - currentSize - 256);
     let providerCharsUsed = 0;
 

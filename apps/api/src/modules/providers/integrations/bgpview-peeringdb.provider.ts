@@ -139,7 +139,7 @@ export class BgpViewPeeringDbProvider extends BaseProvider {
     const rawValue = ctx.value.trim();
     let targetAsn: string | null = null;
     let ipInfo: Record<string, unknown> | null = null;
-    let originatingAsns: Array<{ asn: number; name?: string; prefix?: string }> = [];
+    const originatingAsns: Array<{ asn: number; name?: string; prefix?: string }> = [];
 
     if (ctx.entityKind === EntityKind.ASN) {
       targetAsn = normalizeAsn(rawValue);
