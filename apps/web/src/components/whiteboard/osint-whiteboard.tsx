@@ -1111,19 +1111,18 @@ export function OsintWhiteboard({
     showToast('Подпись связи обновлена');
   }
 
-  // Native non-passive wheel listener to prevent browser warning on zoom
+  // Figma-grade Mac trackpad + mouse wheel + Safari pinch gesture navigation
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    function handleWheel(e: WheelEvent) {
-      if ((e.target as HTMLElement | null)?.closest('.wb-scroll')) return;
-      e.preventDefault();
+
+    function zoomAtPoint(clientX: number, clientY: number, scaleFactor: number) {
       const rect = el!.getBoundingClientRect();
-      const factor = e.deltaY < 0 ? 1.09 : 0.92;
+      const clampedFactor = Math.max(0.5, Math.min(2.0, scaleFactor));
       setZoom((prevZoom) => {
-        const nextZoom = Math.max(0.25, Math.min(2.2, prevZoom * factor));
-        const mx = e.clientX - rect.left;
-        const my = e.clientY - rect.top;
+        const nextZoom = Math.max(0.2, Math.min(2.5, prevZoom * clampedFactor));
+        const mx = clientX - rect.left;
+        const my = clientY - rect.top;
         setPan((prevPan) => ({
           x: mx - ((mx - prevPan.x) / prevZoom) * nextZoom,
           y: my - ((my - prevPan.y) / prevZoom) * nextZoom,
@@ -1131,8 +1130,65 @@ export function OsintWhiteboard({
         return nextZoom;
       });
     }
+
+    function handleWheel(e: WheelEvent) {
+      if ((e.target as HTMLElement | null)?.closest('.wb-scroll')) return;
+      e.preventDefault();
+
+      // Pinch-to-zoom on Mac/precision trackpad sets ctrlKey=true; Cmd+scroll also zooms
+      if (e.ctrlKey || e.metaKey) {
+        const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        const factor = Math.exp(-delta * 0.01);
+        zoomAtPoint(e.clientX, e.clientY, factor);
+        return;
+      }
+
+      // Classic discrete line-mode mouse wheel zooms; pixel-mode (Mac trackpad / Magic Mouse) pans smoothly
+      if (e.deltaMode !== 0) {
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        zoomAtPoint(e.clientX, e.clientY, factor);
+        return;
+      }
+
+      // Smooth 2-finger trackpad pan (inverted natural scroll matches Figma / Miro / macOS)
+      setPan((prevPan) => ({
+        x: prevPan.x - e.deltaX,
+        y: prevPan.y - e.deltaY,
+      }));
+    }
+
+    // Native Safari trackpad pinch gesture events (prevents full-page browser zoom)
+    let lastGestureScale = 1;
+    function handleGestureStart(e: Event) {
+      e.preventDefault();
+      lastGestureScale = (e as unknown as { scale?: number }).scale || 1;
+    }
+    function handleGestureChange(e: Event) {
+      e.preventDefault();
+      const ge = e as unknown as { scale?: number; clientX?: number; clientY?: number };
+      const scale = ge.scale || 1;
+      const ratio = scale / (lastGestureScale || 1);
+      lastGestureScale = scale;
+      const rect = el!.getBoundingClientRect();
+      const cx = typeof ge.clientX === 'number' && ge.clientX > 0 ? ge.clientX : rect.left + rect.width / 2;
+      const cy = typeof ge.clientY === 'number' && ge.clientY > 0 ? ge.clientY : rect.top + rect.height / 2;
+      zoomAtPoint(cx, cy, ratio);
+    }
+    function handleGestureEnd(e: Event) {
+      e.preventDefault();
+      lastGestureScale = 1;
+    }
+
     el.addEventListener('wheel', handleWheel, { passive: false });
-    return () => el.removeEventListener('wheel', handleWheel);
+    el.addEventListener('gesturestart', handleGestureStart, { passive: false } as AddEventListenerOptions);
+    el.addEventListener('gesturechange', handleGestureChange, { passive: false } as AddEventListenerOptions);
+    el.addEventListener('gestureend', handleGestureEnd, { passive: false } as AddEventListenerOptions);
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+      el.removeEventListener('gesturestart', handleGestureStart);
+      el.removeEventListener('gesturechange', handleGestureChange);
+      el.removeEventListener('gestureend', handleGestureEnd);
+    };
   }, []);
   // Global keyboard shortcuts
   useEffect(() => {
@@ -1938,7 +1994,7 @@ export function OsintWhiteboard({
             void handleFileIntelUpload(file, world);
           }
         }}
-        className={`relative h-full w-full ${fileDragOver ? 'ring-2 ring-inset ring-[#6c8cd5]' : ''} ${isMoving ? 'wb-moving' : ''} ${effectiveTool === 'pan'
+        className={`relative h-full w-full overscroll-none touch-none ${fileDragOver ? 'ring-2 ring-inset ring-[#6c8cd5]' : ''} ${isMoving ? 'wb-moving' : ''} ${effectiveTool === 'pan'
             ? 'cursor-grab active:cursor-grabbing'
             : effectiveTool === 'connect' || connectingFrom || dragConnect || effectiveTool === 'draw'
               ? 'cursor-crosshair'
@@ -3131,7 +3187,7 @@ export function OsintWhiteboard({
               if (cr) setPan({ x: cr.width / 2 - wx * zoom, y: cr.height / 2 - wy * zoom });
             }}
             title="Миникарта (клик — перейти, M — скрыть)"
-            className="liquid-glass-pill fixed bottom-5 right-4 z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 sm:block"
+            className="liquid-glass-pill fixed bottom-5 right-[76px] z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 sm:block"
             style={{ width: mw + 8, height: mh + 8 }}
           >
             <svg width={mw} height={mh} className="block rounded-lg bg-[#111113]/80">
