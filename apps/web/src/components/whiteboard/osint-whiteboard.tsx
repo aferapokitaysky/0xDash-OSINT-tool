@@ -265,6 +265,26 @@ export function OsintWhiteboard({
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [view3DOpen, setView3DOpen] = useState(false);
   const [globalMapOpen, setGlobalMapOpen] = useState(false);
+  const [seenMapKeys, setSeenMapKeys] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(`osint:seen-maps:${investigation.id}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [seenSuggestionKeys, setSeenSuggestionKeys] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(`osint:seen-suggestions:${investigation.id}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiPinnedItems, setAiPinnedItems] = useState<PinnedChatItem[]>([]);
@@ -660,6 +680,41 @@ export function OsintWhiteboard({
   }, [graph.nodes, hiddenIds, showAllReports, expandedReportNodes]);
 
   const allMaps = useMemo(() => [...autoMaps, ...maps.filter((m) => !hiddenIds.includes(m.id))], [autoMaps, maps, hiddenIds]);
+
+  const currentMapKeys = useMemo(
+    () => allMaps.map((m) => `${m.id}:${m.lat.toFixed(4)}:${m.lon.toFixed(4)}`),
+    [allMaps],
+  );
+  const unseenMapCount = useMemo(() => {
+    if (currentMapKeys.length === 0) return 0;
+    const seen = new Set(seenMapKeys);
+    return currentMapKeys.filter((k) => !seen.has(k)).length;
+  }, [currentMapKeys, seenMapKeys]);
+
+  const markMapsSeen = useCallback(() => {
+    if (currentMapKeys.length === 0) return;
+    setSeenMapKeys((prev) => {
+      const next = Array.from(new Set([...prev, ...currentMapKeys]));
+      if (next.length === prev.length) return prev;
+      try {
+        window.localStorage.setItem(`osint:seen-maps:${investigation.id}`, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, [currentMapKeys, investigation.id]);
+
+  const openGlobalMap = useCallback(() => {
+    markMapsSeen();
+    setGlobalMapOpen(true);
+  }, [markMapsSeen]);
+
+  useEffect(() => {
+    if (globalMapOpen && unseenMapCount > 0) {
+      markMapsSeen();
+    }
+  }, [globalMapOpen, unseenMapCount, markMapsSeen]);
 
   const repeatedFieldsByEntity = useMemo(() => {
     const repeated = new Map<string, ReturnType<typeof findRepeatedResultFields>>();
@@ -2224,7 +2279,43 @@ export function OsintWhiteboard({
           })()}
         </div>
 
-        {(linkSuggestions.length > 0 || potentialDuplicates.length > 0) && <button type="button" onClick={() => setSuggestionsOpen(true)} className="pointer-events-auto rounded-full border border-[#6c8cd5]/30 bg-[#222a3c] px-3 py-1.5 text-xs text-[#c7d6f5]">Совпадения · {linkSuggestions.length + potentialDuplicates.length}</button>}
+        {(linkSuggestions.length > 0 || potentialDuplicates.length > 0) && (() => {
+          const allSugKeys = [
+            ...linkSuggestions.map((s) => s.key),
+            ...potentialDuplicates.map((d) => d.key),
+          ];
+          const seenSet = new Set(seenSuggestionKeys);
+          const unseenSug = allSugKeys.filter((k) => !seenSet.has(k)).length;
+          const openSuggestions = () => {
+            const next = Array.from(new Set([...seenSuggestionKeys, ...allSugKeys]));
+            setSeenSuggestionKeys(next);
+            try {
+              window.localStorage.setItem(`osint:seen-suggestions:${investigation.id}`, JSON.stringify(next));
+            } catch {
+              // ignore storage errors
+            }
+            setSuggestionsOpen(true);
+          };
+          return (
+            <button
+              type="button"
+              onClick={openSuggestions}
+              title={`Найденные совпадения и дубликаты (${allSugKeys.length})`}
+              className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition ${
+                unseenSug > 0
+                  ? 'border-[#6c8cd5]/40 bg-[#222a3c] text-[#c7d6f5] hover:bg-[#2a344b]'
+                  : 'border-white/[0.08] bg-[#141418]/80 text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200'
+              }`}
+            >
+              <span>Совпадения</span>
+              {unseenSug > 0 && (
+                <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#6c8cd5] px-1 font-mono text-[10px] font-bold text-white">
+                  {unseenSug}
+                </span>
+              )}
+            </button>
+          );
+        })()}
 
         <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/[0.07] bg-[#141418]/80 px-4 py-1.5 backdrop-blur-xl">
           <span className="text-[11px] text-zinc-500">Доска:</span>
@@ -3735,11 +3826,11 @@ export function OsintWhiteboard({
             )}
           </div>
           <button type="button" onClick={() => setShowAllEdgeLabels((value) => !value)} aria-pressed={showAllEdgeLabels} title={showAllEdgeLabels ? 'Скрыть подписи несвязанных линий' : 'Показать все подписи связей'} className={`rounded-xl p-2 transition ${showAllEdgeLabels ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}><Link2 className="h-4 w-4" /></button>
-          <button onClick={() => setGlobalMapOpen(true)} title={`Общая гео-карта расследования (${allMaps.length})`} className="relative rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+          <button onClick={openGlobalMap} title={`Общая гео-карта расследования (${allMaps.length})`} className="relative rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <MapIcon className="h-4 w-4" />
-            {allMaps.length > 0 && (
+            {unseenMapCount > 0 && (
               <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#6c8cd5] px-1 font-mono text-[9px] font-bold text-white">
-                {allMaps.length}
+                {unseenMapCount}
               </span>
             )}
           </button>
@@ -4190,7 +4281,7 @@ export function OsintWhiteboard({
               <button onClick={() => { setSearchOpen(false); tidyBoard(); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><LayoutGrid className="h-3.5 w-3.5 text-[#6c8cd5]" /> Привести в порядок</button>
               <button onClick={() => { setSearchOpen(false); setBriefingOpen(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><ClipboardList className="h-3.5 w-3.5 text-[#6c8cd5]" /> Сводка расследования</button>
               <button onClick={() => { setSearchOpen(false); setFocusMode((v) => !v); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Focus className="h-3.5 w-3.5 text-[#6c8cd5]" /> Режим фокуса ({focusMode ? 'ВКЛ' : 'ВЫКЛ'})</button>
-              <button onClick={() => { setSearchOpen(false); setGlobalMapOpen(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><MapIcon className="h-3.5 w-3.5 text-[#6c8cd5]" /> Общая гео-карта ({allMaps.length})</button>
+              <button onClick={() => { setSearchOpen(false); openGlobalMap(); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><MapIcon className="h-3.5 w-3.5 text-[#6c8cd5]" /> Общая гео-карта ({allMaps.length})</button>
               <button onClick={() => { setSearchOpen(false); setView3DOpen(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Box className="h-3.5 w-3.5 text-[#6c8cd5]" /> 3D Граф связей</button>
               <button onClick={() => { setSearchOpen(false); setExportModalOpen(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><FileDown className="h-3.5 w-3.5 text-[#6c8cd5]" /> Экспорт отчёта (MD / PDF / STIX)</button>
             </div>

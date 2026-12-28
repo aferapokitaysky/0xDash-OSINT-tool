@@ -93,13 +93,69 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
     window.dispatchEvent(new Event('osint:prefs-changed'));
   }
 
+  const [seenAlertIds, setSeenAlertIds] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem('osint:seen-alerts');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+
   const newAlertsQuery = useQuery({
     queryKey: ['alerts', 'new'],
-    queryFn: () => api.alerts('?status=NEW&limit=20'),
+    queryFn: () => api.alerts('?status=NEW&limit=50'),
     enabled: Boolean(session),
     refetchInterval: 60_000,
   });
-  const unreadAlertsCount = newAlertsQuery.data?.total ?? 0;
+
+  const newAlertIds = useMemo(
+    () => (newAlertsQuery.data?.items ?? []).map((a) => a.id),
+    [newAlertsQuery.data],
+  );
+
+  const markAlertsSeen = (ids: string[]) => {
+    if (ids.length === 0) return;
+    setSeenAlertIds((prev) => {
+      const next = Array.from(new Set([...prev, ...ids])).slice(-300);
+      if (next.length === prev.length) return prev;
+      try {
+        window.localStorage.setItem('osint:seen-alerts', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const syncSeen = () => {
+      try {
+        const raw = window.localStorage.getItem('osint:seen-alerts');
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) {
+          setSeenAlertIds(parsed.filter((x): x is string => typeof x === 'string'));
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('osint:alerts-seen', syncSeen);
+    return () => window.removeEventListener('osint:alerts-seen', syncSeen);
+  }, []);
+
+  useEffect(() => {
+    if (pathname === '/watchlists' && newAlertIds.length > 0) {
+      markAlertsSeen(newAlertIds);
+    }
+  }, [pathname, newAlertIds]);
+
+  const unreadAlertsCount = useMemo(() => {
+    const seen = new Set(seenAlertIds);
+    return newAlertIds.filter((id) => !seen.has(id)).length;
+  }, [newAlertIds, seenAlertIds]);
 
   useGlobalAlerts(() => {
     queryClient.invalidateQueries({ queryKey: ['alerts'] });
@@ -263,10 +319,13 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
               <Link
                 key={item.href}
                 href={item.href}
-                onClick={() => setMobileOpen(false)}
+                onClick={() => {
+                  setMobileOpen(false);
+                  if (item.href === '/watchlists') markAlertsSeen(newAlertIds);
+                }}
                 title={collapsed ? label : undefined}
                 className={cn(
-                  'flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors',
+                  'relative flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors',
                   active
                     ? 'bg-[#202024] text-white font-medium'
                     : 'text-zinc-400 hover:bg-[#202024]/60 hover:text-zinc-100',
@@ -274,7 +333,15 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 <item.icon className={cn('h-4 w-4 shrink-0', active ? 'text-[#98aee2]' : 'text-zinc-500')} />
-                {!collapsed && <span className="truncate">{label}</span>}
+                {!collapsed && <span className="truncate flex-1">{label}</span>}
+                {item.href === '/watchlists' && unreadAlertsCount > 0 && (
+                  <span className={cn(
+                    'flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold text-white',
+                    collapsed && 'absolute right-1.5 top-1',
+                  )}>
+                    {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
+                  </span>
+                )}
               </Link>
             );
           })}
@@ -780,6 +847,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
               </button>
               <Link
                 href="/watchlists"
+                onClick={() => markAlertsSeen(newAlertIds)}
                 title={unreadAlertsCount > 0 ? `Новые алерты: ${unreadAlertsCount}` : 'Алерты и Watchlist'}
                 className="relative rounded-lg p-1.5 text-zinc-400 transition hover:bg-[#202024] hover:text-white"
               >

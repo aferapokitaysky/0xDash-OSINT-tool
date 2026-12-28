@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -195,11 +195,40 @@ export default function WatchlistsPage() {
   });
 
   const alertItems = useMemo(() => alertsQuery.data?.items ?? [], [alertsQuery.data]);
-  const newAlertCount = useMemo(
-    () => alertItems.filter((a) => a.status === 'NEW').length,
+  const newAlerts = useMemo(
+    () => alertItems.filter((a) => a.status === 'NEW'),
     [alertItems],
   );
+  const newAlertCount = newAlerts.length;
   const watchlists = useMemo(() => watchlistsQuery.data ?? [], [watchlistsQuery.data]);
+
+  // Mark currently visible NEW alerts as seen so unread badges in topbar/sidebar clear immediately
+  useEffect(() => {
+    if (tab !== 'alerts' || newAlerts.length === 0) return;
+    try {
+      const raw = window.localStorage.getItem('osint:seen-alerts');
+      const parsed = raw ? JSON.parse(raw) : [];
+      const prev: string[] = Array.isArray(parsed)
+        ? parsed.filter((x): x is string => typeof x === 'string')
+        : [];
+      const next = Array.from(new Set([...prev, ...newAlerts.map((a) => a.id)])).slice(-300);
+      if (next.length !== prev.length) {
+        window.localStorage.setItem('osint:seen-alerts', JSON.stringify(next));
+        window.dispatchEvent(new Event('osint:alerts-seen'));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [tab, newAlerts]);
+
+  const markAllReadMut = useMutation({
+    mutationFn: async () => {
+      await Promise.all(newAlerts.map((a) => api.updateAlertStatus(a.id, 'ACKED')));
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['alerts'] });
+    },
+  });
 
   function handleCreateWatchlist(e: React.FormEvent) {
     e.preventDefault();
@@ -325,9 +354,22 @@ export default function WatchlistsPage() {
                 </button>
               ))}
             </div>
-            <span className="font-mono text-[11px] text-zinc-500">
-              Показано: {alertItems.length}
-            </span>
+            <div className="flex items-center gap-3">
+              {newAlertCount > 0 && (
+                <button
+                  type="button"
+                  disabled={markAllReadMut.isPending}
+                  onClick={() => markAllReadMut.mutate()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-white/[0.08] hover:text-white disabled:opacity-50"
+                >
+                  <CheckCheck className="h-3.5 w-3.5 text-emerald-400" />
+                  {markAllReadMut.isPending ? 'Отмечаю…' : 'Прочитать все'}
+                </button>
+              )}
+              <span className="font-mono text-[11px] text-zinc-500">
+                Показано: {alertItems.length}
+              </span>
+            </div>
           </div>
 
           {alertsQuery.isLoading && (
