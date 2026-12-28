@@ -1,3 +1,5 @@
+**[Русский](architecture.md) · [🇺🇦 Українська](architecture.uk.md) · [🇬🇧 English](architecture.en.md)**
+
 # Архитектура 0xDash
 
 ## Обзор системы

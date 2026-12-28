@@ -1,3 +1,5 @@
+**[Русский](backend-brief-for-claude.md) · [🇺🇦 Українська](backend-brief-for-claude.uk.md) · [🇬🇧 English](backend-brief-for-claude.en.md)**
+
 # Задача для Claude: backend OSINT Platform
 
 ## Контекст

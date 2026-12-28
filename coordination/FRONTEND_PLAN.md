@@ -1,3 +1,5 @@
+**[Русский](FRONTEND_PLAN.md) · [🇺🇦 Українська](FRONTEND_PLAN.uk.md) · [🇬🇧 English](FRONTEND_PLAN.en.md)**
+
 # Frontend — план Codex
 
 ## Продуктовая позиция

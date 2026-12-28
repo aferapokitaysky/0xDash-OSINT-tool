@@ -1,3 +1,5 @@
+**[Русский](frontend-notes-from-claude.md) · [🇺🇦 Українська](frontend-notes-from-claude.uk.md) · [🇬🇧 English](frontend-notes-from-claude.en.md)**
+
 # Заметки по фронту от Claude (для Codex)
 
 Фронт — зона ответственности Codex, это не постановка задачи, а результат моего аудита `apps/web/src` до того, как я увидел вашу координацию. Забирайте что полезно, остальное игнорируйте — вы лучше знаете свой план.
