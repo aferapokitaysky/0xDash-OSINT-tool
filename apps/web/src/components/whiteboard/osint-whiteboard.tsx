@@ -1773,38 +1773,36 @@ export function OsintWhiteboard({
   }
 
   async function runPivot(entityId: string) {
+    if (pivotBusyId) return;
     setPivotBusyId(entityId);
-    const beforeResCount = graph.nodes.reduce((s, n) => s + (n.results?.length ?? 0), 0);
-    const beforeNodeCount = graph.nodes.length;
-    const loadingId = pushNotification('Pivot Playbook: глубокий скан узла и связей…', 'loading', 0);
+    const loadingId = pushNotification('Pivot: запуск проверок связанных карточек…', 'loading', 0);
     try {
-      const res = await api.runPivotPlaybook(investigation.id, entityId);
-      await new Promise((r) => setTimeout(r, 3200));
-      let fresh: InvestigationGraph | null = null;
-      try {
-        fresh = await api.graph(investigation.id);
-        queryClient.setQueryData(['graph', investigation.id], fresh);
-      } catch {
-        // fallback
+      const result = await api.runPivotPlaybook(investigation.id, entityId);
+      if (!result.jobs.length) {
+        dismissNotification(loadingId);
+        pushNotification(result.failedEntityIds.length ? 'Не удалось запустить проверки Pivot.' : 'Pivot: доступные проверки недавно выполнялись или отсутствуют.', result.failedEntityIds.length ? 'error' : 'info', 4500);
+        return;
       }
+      let pending = result.jobs.map((job) => job.jobId);
+      let failed = result.failedEntityIds.length;
+      const deadline = Date.now() + 60_000;
+      while (pending.length && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        const statuses = await Promise.allSettled(pending.map((jobId) => api.enrichmentStatus(jobId)));
+        pending = pending.filter((_, index) => {
+          const status = statuses[index];
+          if (status.status === 'rejected') return true;
+          if (status.value.state === 'failed') { failed += 1; return false; }
+          if (status.value.state === 'completed') { failed += status.value.result?.errorCount ?? 0; return false; }
+          return true;
+        });
+      }
+      await queryClient.invalidateQueries({ queryKey: ['graph', investigation.id] });
       onRefresh();
       dismissNotification(loadingId);
-      if (fresh) {
-        const addedRes = Math.max(0, fresh.nodes.reduce((s, n) => s + (n.results?.length ?? 0), 0) - beforeResCount);
-        const addedNodes = Math.max(0, fresh.nodes.length - beforeNodeCount);
-        if (addedRes === 0 && addedNodes === 0) {
-          pushNotification(`Pivot Playbook (${res.queuedCount} узлов): новых записей пока не найдено (0)`, 'info', 4200);
-        } else {
-          pushNotification(
-            `Pivot Playbook: найдено +${addedRes} ${pluralRu(addedRes, 'запись', 'записи', 'записей')}, +${addedNodes} ${pluralRu(addedNodes, 'карточка', 'карточки', 'карточек')}`,
-            'success',
-            4500,
-          );
-        }
-      } else {
-        pushNotification(`Pivot Playbook: запущено обогащение для ${res.queuedCount} узлов`, 'success', 3800);
-      }
-      setTimeout(() => onRefresh(), 3500);
+      if (pending.length) pushNotification(`Pivot: ${pending.length} проверок ещё выполняются. Обновите доску позже.`, 'info', 6000);
+      else if (failed) pushNotification(`Pivot завершён: ${failed} проверок завершились ошибкой.`, 'error', 6000);
+      else pushNotification(`Pivot: проверки завершены для ${result.queuedCount} карточек.`, 'success', 4500);
     } catch (err) {
       dismissNotification(loadingId);
       pushNotification(`Ошибка Pivot: ${(err as Error).message}`, 'error', 4000);
@@ -2549,8 +2547,12 @@ export function OsintWhiteboard({
                   {showSingleToolbar && (
                     <div
                       onPointerDown={(e) => e.stopPropagation()}
-                      className="liquid-glass-pill absolute left-1/2 -translate-x-1/2 flex items-center gap-0.5 rounded-full px-2 py-1 text-zinc-200 whitespace-nowrap z-30"
-                      style={{ top: -52 }}
+                      className="liquid-glass-pill absolute flex items-center gap-0.5 rounded-full px-2 py-1 text-zinc-200 whitespace-nowrap z-30"
+                      style={{
+                        top: pos.y * zoom + pan.y < 90 ? 'calc(100% + 12px)' : -52,
+                        left: pos.x * zoom + pan.x < 180 ? 0 : '50%',
+                        transform: pos.x * zoom + pan.x < 180 ? undefined : 'translateX(-50%)',
+                      }}
                     >
                       <button
                         onClick={() => triggerEnrich([node.id])}
@@ -3092,8 +3094,8 @@ export function OsintWhiteboard({
       {contextMenu && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          style={{ left: contextMenu.screenX, top: contextMenu.screenY }}
-          className="liquid-glass-pill wb-select-pop fixed z-50 min-w-[230px] rounded-xl p-1.5 text-xs text-zinc-200"
+          style={{ left: Math.max(8, Math.min(contextMenu.screenX, window.innerWidth - Math.min(280, window.innerWidth - 16))), top: Math.max(8, Math.min(contextMenu.screenY, window.innerHeight - Math.min(560, window.innerHeight - 16) - 8)), maxHeight: `min(560px, calc(100vh - 16px))` }}
+          className="liquid-glass-pill wb-select-pop wb-scroll fixed z-50 min-w-[230px] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-xl p-1.5 text-xs text-zinc-200"
         >
           {contextMenu.targetType === 'canvas' && (
             <>

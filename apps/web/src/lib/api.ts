@@ -414,14 +414,14 @@ export const api = {
         ...(forceRefresh ? { forceRefresh: true } : {}),
       }),
     }),
-  enrichmentStatus: (jobId: string) => request<{ id: string; state: string; progress?: number; failedReason?: string }>(`/enrichments/${jobId}`),
+  enrichmentStatus: (jobId: string) => request<{ id: string; state: string; progress?: number; failedReason?: string; result?: { totalProviders?: number; successCount?: number; errorCount?: number } | null }>(`/enrichments/${jobId}`),
   graph: (id: string) => request<InvestigationGraph>(`/investigations/${id}/graph`),
   saveGraph: (id: string, data: Record<string, unknown>) => request<unknown>(`/investigations/${id}/graph`, { method: 'POST', body: JSON.stringify(data) }),
   timeline: (id: string) => request<Paginated<TimelineEvent>>(`/investigations/${id}/timeline`),
   correlations: (id: string) => request<{ correlations: Record<string, Array<{ id: string; title: string }>> }>(`/investigations/${id}/correlations`),
   correlateHidden: (id: string) => request<CorrelateHiddenResult>(`/investigations/${id}/correlate-hidden`, { method: 'POST' }),
   runPivotPlaybook: (investigationId: string, entityId: string) =>
-    request<{ rootEntityId: string; queuedCount: number; entityIds: string[] }>(`/investigations/${investigationId}/pivot/${entityId}`, { method: 'POST' }),
+    request<{ rootEntityId: string; queuedCount: number; entityIds: string[]; jobs: Array<{ entityId: string; jobId: string }>; failedEntityIds: string[]; skippedCount: number }>(`/investigations/${investigationId}/pivot/${entityId}`, { method: 'POST' }),
   playbooks: () => request<PlaybookTemplate[]>('/playbooks'),
   runPlaybook: (
     investigationId: string,

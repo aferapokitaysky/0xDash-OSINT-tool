@@ -583,7 +583,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
         {/* User profile footer + Popover Menu (matches Screenshot 1) */}
         <div className="relative mt-auto border-t border-white/[0.06] p-2.5">
           {profileMenuOpen && (
-            <div className="wb-select-pop absolute bottom-[calc(100%+8px)] left-2 right-2 z-50 rounded-2xl border border-white/[0.09] bg-[#1c1c20] p-2 text-xs text-zinc-200 shadow-[0_20px_50px_-12px_rgba(0,0,0,0.85)]">
+            <div className={cn('wb-select-pop absolute bottom-[calc(100%+8px)] z-50 max-h-[calc(100vh-24px)] overflow-y-auto rounded-2xl border border-white/[0.09] bg-[#1c1c20] p-2 text-xs text-zinc-200 shadow-[0_20px_50px_-12px_rgba(0,0,0,0.85)]', collapsed ? 'left-full ml-2 w-56' : 'left-2 right-2')}>
               <button
                 type="button"
                 onClick={() => { setProfileMenuOpen(false); setSettingsTab('profile'); setSettingsOpen(true); }}
@@ -667,6 +667,8 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={() => setProfileMenuOpen((v) => !v)}
+            aria-label="Профиль и настройки"
+            aria-expanded={profileMenuOpen}
             className={cn(
               'flex w-full items-center gap-2.5 rounded-lg p-1.5 text-left transition hover:bg-[#202024]',
               collapsed && 'justify-center',
