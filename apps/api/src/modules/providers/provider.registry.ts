@@ -47,6 +47,10 @@ import { CrtshHistoryProvider } from './integrations/crtsh-history.provider';
 import { WaybackUrlsProvider } from './integrations/wayback-urls.provider';
 import { SecEdgarProvider } from './integrations/sec-edgar.provider';
 import { PassiveSubdomainsProvider } from './integrations/passive-subdomains.provider';
+import { XposedOrNotProvider } from './integrations/xposedornot-breach.provider';
+import { HudsonRockStealerProvider } from './integrations/hudsonrock-stealer.provider';
+import { SocialProfilesDeepProvider } from './integrations/social-profiles-deep.provider';
+import { PersonPublicIntelProvider } from './integrations/person-public-intel.provider';
 import { EntityKind } from '@osint/types';
 import { SystemSettingsService } from '../../common/system-settings.service';
 
@@ -118,6 +122,10 @@ export class ProviderRegistry implements OnModuleInit {
     this.register(new WaybackUrlsProvider());
     this.register(new SecEdgarProvider());
     this.register(new PassiveSubdomainsProvider());
+    this.register(new XposedOrNotProvider());
+    this.register(new HudsonRockStealerProvider());
+    this.register(new SocialProfilesDeepProvider());
+    this.register(new PersonPublicIntelProvider());
   }
 
   private async loadKeys() {

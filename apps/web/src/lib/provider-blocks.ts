@@ -122,9 +122,12 @@ const PROVIDER_TO_BLOCK: Record<string, ProviderBlockId> = {
 
   // 5. SOCMINT, Usernames, Emails, Phones & Leaks
   'username-osint': 'socmint',
+  'social-profiles-deep': 'socmint',
   sherlock: 'socmint',
   'telegram-public': 'socmint',
   'email-intel': 'socmint',
+  'xposedornot-breach': 'socmint',
+  'hudsonrock-stealer': 'socmint',
   holehe: 'socmint',
   hibp: 'socmint',
   'github-email-leak': 'socmint',
@@ -132,6 +135,7 @@ const PROVIDER_TO_BLOCK: Record<string, ProviderBlockId> = {
   'phone-intel': 'socmint',
 
   // 6. Corporate, Persons & Sanctions
+  'person-public-intel': 'corp-sanctions',
   'opensanctions-corp': 'corp-sanctions',
   'gleif-company': 'corp-sanctions',
   'sec-edgar': 'corp-sanctions',
