@@ -67,7 +67,7 @@ import { GeoMapCard } from './geo-map-card';
 import { GlobalGeoMapModal } from './global-geo-map';
 import { CaseBriefingModal } from './case-briefing';
 import { PlaybookModal } from './playbook-modal';
-import { AiAnalystModal } from './ai-analyst-modal';
+import { AiAnalystModal, type PinnedChatItem } from './ai-analyst-modal';
 import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './crypto-badge';
 import { useBoardLiveUpdates } from '@/lib/realtime';
 import { buildMarkdownReport, buildPrintableHtmlReport, buildStix21Bundle } from './whiteboard-export';
@@ -255,8 +255,22 @@ export function OsintWhiteboard({
   const [globalMapOpen, setGlobalMapOpen] = useState(false);
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiPinnedItems, setAiPinnedItems] = useState<PinnedChatItem[]>([]);
   const [playbookEntity, setPlaybookEntity] = useState<GraphNode | null>(null);
   const [correlatingHidden, setCorrelatingHidden] = useState(false);
+
+  const pinToAiChat = useCallback((items: PinnedChatItem[]) => {
+    setAiPinnedItems((prev) => {
+      const next = [...prev];
+      for (const item of items) {
+        if (!next.some((x) => x.kind === item.kind && x.id === item.id)) {
+          next.push(item);
+        }
+      }
+      return next;
+    });
+    setAiOpen(true);
+  }, []);
   const [focusMode, setFocusMode] = useState(false);
   const [kindFilter, setKindFilter] = useState<'ALL' | 'IP' | 'DOMAIN' | 'USERNAME' | 'CRYPTO_WALLET' | 'EMAIL' | 'RISK'>('ALL');
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -2287,6 +2301,14 @@ export function OsintWhiteboard({
                         <GitBranch className="h-3.5 w-3.5" />
                         <span>Плейбук</span>
                       </button>
+                      <button
+                        onClick={() => pinToAiChat([{ kind: 'entity', id: node.id, label: node.label, entityKind: node.kind }])}
+                        title="Закрепить карточку в AI-чате"
+                        className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[#bacaee] transition hover:bg-[#6c8cd5]/25 hover:text-white"
+                      >
+                        <Bot className="h-3.5 w-3.5" />
+                        <span>В AI</span>
+                      </button>
                       <span className="mx-0.5 h-3.5 w-px bg-white/10" />
                       <button
                         onClick={() => { setConnectNewFromId(node.id); setAddTargetPos(null); setAddModalOpen(true); }}
@@ -2822,6 +2844,26 @@ export function OsintWhiteboard({
                 )}
 
                 <div className="mt-1 space-y-0.5">
+                  {targetNode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nodesToPin = selectedEntityNodes.length > 0 ? selectedEntityNodes : [targetNode];
+                        pinToAiChat(
+                          nodesToPin.map((n) => ({
+                            kind: 'entity',
+                            id: n.id,
+                            label: n.label,
+                            entityKind: n.kind,
+                          })),
+                        );
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[#bacaee] transition hover:bg-[#6c8cd5]/20 hover:text-white"
+                    >
+                      <Bot className="h-3.5 w-3.5 text-[#98aee2]" /> Закрепить в AI-чате {selectedEntityNodes.length > 1 ? `(${selectedEntityNodes.length})` : ''}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => { addNoteCard(contextMenu.targetId); setContextMenu(null); }}
@@ -3788,11 +3830,20 @@ export function OsintWhiteboard({
         />
       )}
 
-      {/* AI Case Analyst & Autonomous Gemini Agent Modal */}
+      {/* AI Case Assistant Slide-Over Chat Drawer */}
       {aiOpen && (
         <AiAnalystModal
           investigationId={investigation.id}
           investigationTitle={investigation.title}
+          nodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
+          clusters={clusters}
+          selectedIds={selectedIds}
+          pinnedItems={aiPinnedItems}
+          onPinItems={pinToAiChat}
+          onUnpinItem={(kind, id) =>
+            setAiPinnedItems((prev) => prev.filter((p) => !(p.kind === kind && p.id === id)))
+          }
+          onClearPins={() => setAiPinnedItems([])}
           onAddNote={(title, body) => {
             const id = `note-${Date.now()}`;
             const spot = { x: Math.round((-pan.x + 260) / zoom), y: Math.round((-pan.y + 180) / zoom) };
@@ -3800,11 +3851,11 @@ export function OsintWhiteboard({
             const nextNotes = [...notes, newNote];
             setNotes(nextNotes);
             saveImmediately({ notes: nextNotes });
-            showToast('AI-отчёт добавлен на доску как заметка', 'success');
+            showToast('AI-сводка добавлена на доску как заметка', 'success');
           }}
           onBoardMutated={() => {
             onRefresh();
-            showToast('AI-агент обновил граф и доску', 'success');
+            showToast('AI-ассистент обновил доску', 'success');
           }}
           onClose={() => setAiOpen(false)}
         />

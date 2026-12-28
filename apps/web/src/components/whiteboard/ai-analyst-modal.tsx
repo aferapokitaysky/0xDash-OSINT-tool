@@ -1,28 +1,49 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Bot,
+  Boxes,
   Check,
   ChevronDown,
   ChevronRight,
-  Compass,
   Copy,
-  FileText,
-  GitFork,
-  Info,
   KeyRound,
   Loader2,
+  Paperclip,
+  Send,
+  Settings2,
   Sparkles,
   StickyNote,
+  Trash2,
   X,
 } from 'lucide-react';
-import { api, type AiAnalysisResult } from '@/lib/api';
+import {
+  api,
+  type AiAnalysisResult,
+  type BoardCluster,
+  type GraphNode,
+} from '@/lib/api';
 import { useAuth } from '@/components/providers';
-import { Badge, Button, QueryError, Skeleton } from '@/components/ui/primitives';
+import { Badge, Button, QueryError } from '@/components/ui/primitives';
+import { CryptoLogo, resolveNodeCryptoNetworks } from './crypto-badge';
 import { cn } from '@/lib/utils';
+
+export type PinnedChatItem =
+  | { kind: 'entity'; id: string; label: string; entityKind: GraphNode['kind'] }
+  | { kind: 'cluster'; id: string; name: string; color: string; cardIds: string[] };
+
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  pinned?: PinnedChatItem[];
+  result?: AiAnalysisResult;
+  createdAt: string;
+  error?: string;
+}
 
 function confidenceBadgeClass(confidence: string | number): string {
   const norm = String(confidence).toLowerCase();
@@ -39,12 +60,26 @@ function confidenceBadgeClass(confidence: string | number): string {
 export function AiAnalystModal({
   investigationId,
   investigationTitle,
+  nodes,
+  clusters,
+  selectedIds,
+  pinnedItems,
+  onPinItems,
+  onUnpinItem,
+  onClearPins,
   onAddNote,
   onBoardMutated,
   onClose,
 }: {
   investigationId: string;
   investigationTitle: string;
+  nodes: GraphNode[];
+  clusters: BoardCluster[];
+  selectedIds: string[];
+  pinnedItems: PinnedChatItem[];
+  onPinItems: (items: PinnedChatItem[]) => void;
+  onUnpinItem: (kind: PinnedChatItem['kind'], id: string) => void;
+  onClearPins: () => void;
   onAddNote: (title: string, body: string) => void;
   onBoardMutated?: () => void;
   onClose: () => void;
@@ -52,40 +87,28 @@ export function AiAnalystModal({
   const queryClient = useQueryClient();
   const { session } = useAuth();
   const isAdmin = session?.role === 'ADMIN';
-  const [quickGeminiKey, setQuickGeminiKey] = useState('');
-  const [provider, setProvider] = useState<'gemini' | 'ollama'>('gemini');
 
-  const saveQuickKeyMut = useMutation({
-    mutationFn: () => api.setAiConfig({ geminiApiKey: quickGeminiKey.trim() }),
-    onSuccess: () => {
-      setQuickGeminiKey('');
-      queryClient.invalidateQueries({ queryKey: ['ai-status'] });
-    },
-  });
+  const [provider, setProvider] = useState<'gemini' | 'ollama'>('gemini');
   const [language, setLanguage] = useState<'ru' | 'en'>('ru');
   const [customModel, setCustomModel] = useState('');
-  const [agentPrompt, setAgentPrompt] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [quickGeminiKey, setQuickGeminiKey] = useState('');
+  const [draft, setDraft] = useState('');
   const [interactionId, setInteractionId] = useState<string | null>(null);
-  const [result, setResult] = useState<AiAnalysisResult | null>(null);
-  const [markdownOpen, setMarkdownOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [addedToBoard, setAddedToBoard] = useState(false);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [notedMsgId, setNotedMsgId] = useState<string | null>(null);
 
-  // Esc to close
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const feedRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const statusQuery = useQuery({
     queryKey: ['ai-status'],
     queryFn: () => api.aiStatus(),
   });
 
-  // Sync default provider once status loads
   useEffect(() => {
     if (!statusQuery.data) return;
     if (statusQuery.data.defaultProvider) {
@@ -97,555 +120,725 @@ export function AiAnalystModal({
     }
   }, [statusQuery.data]);
 
-  const analyzeMut = useMutation({
-    mutationFn: () =>
-      api.analyzeInvestigation(investigationId, {
-        provider,
-        language,
-        model: customModel.trim() || undefined,
-      }),
-    onSuccess: (data) => {
-      setResult(data);
-      setAddedToBoard(false);
+  useEffect(() => {
+    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' });
+  }, [messages]);
+
+  const status = statusQuery.data;
+  const neitherConfigured =
+    status !== undefined && !status.geminiConfigured && !status.ollamaConfigured;
+  const selectedProviderConfigured = status
+    ? provider === 'gemini'
+      ? status.geminiConfigured
+      : status.ollamaConfigured
+    : false;
+
+  const saveQuickKeyMut = useMutation({
+    mutationFn: () => api.setAiConfig({ geminiApiKey: quickGeminiKey.trim() }),
+    onSuccess: () => {
+      setQuickGeminiKey('');
+      queryClient.invalidateQueries({ queryKey: ['ai-status'] });
     },
   });
 
-  const agentMut = useMutation({
-    mutationFn: (prompt: string) =>
-      api.runAiAgent(investigationId, {
-        prompt,
+  const selectedBoardNodes = useMemo(() => {
+    const sel = new Set(selectedIds);
+    return nodes.filter((n) => sel.has(n.id));
+  }, [nodes, selectedIds]);
+
+  const unpinnedSelectedNodes = useMemo(() => {
+    const pinnedSet = new Set(pinnedItems.filter((p) => p.kind === 'entity').map((p) => p.id));
+    return selectedBoardNodes.filter((n) => !pinnedSet.has(n.id));
+  }, [selectedBoardNodes, pinnedItems]);
+
+  function buildPromptWithContext(userText: string, pins: PinnedChatItem[]): string {
+    if (pins.length === 0) return userText;
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    const ctxLines: string[] = [];
+    for (const pin of pins) {
+      if (pin.kind === 'entity') {
+        const node = nodeById.get(pin.id);
+        const risk = node?.riskScore ? `, risk=${node.riskScore}` : '';
+        ctxLines.push(`- Entity [${pin.entityKind}] "${pin.label}" (id=${pin.id}${risk})`);
+      } else {
+        const memberLabels = pin.cardIds
+          .map((cid) => {
+            const n = nodeById.get(cid);
+            return n ? `${n.kind}:${n.label} (id=${n.id})` : cid;
+          })
+          .slice(0, 20);
+        ctxLines.push(
+          `- Cluster "${pin.name}" (id=${pin.id}, ${pin.cardIds.length} cards): ${memberLabels.join(', ')}`,
+        );
+      }
+    }
+    return `Фокус на закреплённых объектах доски:\n${ctxLines.join('\n')}\n\nЗапрос пользователя:\n${userText}`;
+  }
+
+  const sendMut = useMutation({
+    mutationFn: async ({
+      userText,
+      pins,
+      mode,
+    }: {
+      userText: string;
+      pins: PinnedChatItem[];
+      mode: 'agent' | 'analyze';
+    }) => {
+      if (mode === 'analyze') {
+        return api.analyzeInvestigation(investigationId, {
+          provider,
+          language,
+          model: customModel.trim() || undefined,
+        });
+      }
+      const composed = buildPromptWithContext(userText, pins);
+      return api.runAiAgent(investigationId, {
+        prompt: composed,
         provider,
         language,
         model: customModel.trim() || undefined,
         maxIterations: 6,
         previousInteractionId: interactionId ?? undefined,
-      }),
+      });
+    },
     onSuccess: (data) => {
-      setResult(data);
       if (data.interactionId) setInteractionId(data.interactionId);
-      setAddedToBoard(false);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `ai-${Date.now()}`,
+          role: 'assistant',
+          text: data.summary,
+          result: data,
+          createdAt: data.generatedAt || new Date().toISOString(),
+        },
+      ]);
       if (data.boardMutated) onBoardMutated?.();
+    },
+    onError: (err) => {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: 'assistant',
+          text: '',
+          error: err instanceof Error ? err.message : 'Не удалось выполнить запрос к AI-ассистенту',
+          createdAt: new Date().toISOString(),
+        },
+      ]);
     },
   });
 
-  const status = statusQuery.data;
-  const neitherConfigured =
-    status !== undefined && !status.geminiConfigured && !status.ollamaConfigured;
+  function submitMessage(textOverride?: string, mode: 'agent' | 'analyze' = 'agent') {
+    const clean = (textOverride ?? draft).trim();
+    if (!clean || sendMut.isPending || neitherConfigured || !selectedProviderConfigured) return;
+    const currentPins = [...pinnedItems];
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `usr-${Date.now()}`,
+        role: 'user',
+        text: clean,
+        pinned: currentPins,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    if (!textOverride) setDraft('');
+    setPickerOpen(false);
+    sendMut.mutate({ userText: clean, pins: currentPins, mode });
+  }
 
-  const selectedProviderConfigured = status
-    ? provider === 'gemini'
-      ? status.geminiConfigured
-      : status.ollamaConfigured
-    : true;
+  function pinSelectedFromBoard() {
+    if (unpinnedSelectedNodes.length === 0) return;
+    onPinItems(
+      unpinnedSelectedNodes.map((n) => ({
+        kind: 'entity',
+        id: n.id,
+        label: n.label,
+        entityKind: n.kind,
+      })),
+    );
+  }
 
-  const defaultModelPlaceholder = status
-    ? provider === 'gemini'
-      ? status.geminiModel
-      : status.ollamaModel
-    : 'Модель по умолчанию';
-
-  async function handleCopyMarkdown() {
-    if (!result?.reportMarkdown) return;
+  async function copyMarkdown(msgId: string, md: string) {
     try {
-      await navigator.clipboard.writeText(result.reportMarkdown);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      await navigator.clipboard.writeText(md);
+      setCopiedMsgId(msgId);
+      window.setTimeout(() => setCopiedMsgId(null), 1600);
     } catch {
-      // Ignore clipboard permission errors
+      // ignore
     }
   }
 
-  function handleAddBoardNote() {
-    if (!result) return;
-    const noteTitle = `AI-разбор: ${investigationTitle}`;
-    const noteBody =
-      result.reportMarkdown?.trim() ||
-      [
-        result.summary,
-        result.hypotheses.length
-          ? `\nГипотезы:\n${result.hypotheses.map((h) => `- ${h.title} (${h.confidence}): ${h.reasoning}`).join('\n')}`
-          : '',
-        result.nextSteps.length
-          ? `\nСледующие шаги:\n${result.nextSteps.map((s) => `- ${s}`).join('\n')}`
-          : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-    onAddNote(noteTitle, noteBody);
-    setAddedToBoard(true);
+  function addReplyAsNote(msgId: string, result: AiAnalysisResult) {
+    const title = `AI-сводка: ${investigationTitle}`;
+    const body = result.reportMarkdown?.trim() || result.summary;
+    onAddNote(title, body);
+    setNotedMsgId(msgId);
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm animate-fade-in"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <aside
+      aria-label="AI-ассистент 0xDash"
+      onPointerDown={(e) => e.stopPropagation()}
+      className="wb-card animate-fade-up fixed bottom-20 right-[76px] top-16 z-40 flex w-[410px] max-w-[calc(100vw-6rem)] flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#121216]/95 shadow-[0_24px_80px_-16px_rgba(0,0,0,0.85)] backdrop-blur-xl"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="AI-аналитик расследования"
-        className="wb-card animate-scale-up flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#121216] shadow-[0_24px_80px_-16px_rgba(0,0,0,0.85)]"
-      >
-        {/* Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] px-5 py-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 text-[#98aee2]">
-              <Bot className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold text-white">AI-ассистент 0xDash</h2>
-                {status && (
-                  <>
-                    <Badge
-                      value={status.geminiConfigured ? `Gemini: ${status.geminiModel}` : 'Gemini: off'}
-                      className={
-                        status.geminiConfigured
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          : 'border-white/[0.06] bg-white/[0.03] text-zinc-500'
-                      }
-                    />
-                    <Badge
-                      value={status.ollamaConfigured ? `Ollama: ${status.ollamaModel}` : 'Ollama: off'}
-                      className={
-                        status.ollamaConfigured
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          : 'border-white/[0.06] bg-white/[0.03] text-zinc-500'
-                      }
-                    />
-                  </>
-                )}
-              </div>
-              <p className="mt-0.5 truncate text-xs text-zinc-400">
-                Доска: <span className="text-zinc-200">{investigationTitle}</span>
-              </p>
-            </div>
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 text-[#98aee2]">
+            <Bot className="h-4 w-4" />
           </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h2 className="truncate text-sm font-semibold text-white">AI-ассистент</h2>
+              {status && !neitherConfigured && (
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="Активен" />
+              )}
+            </div>
+            <p className="truncate text-[10.5px] text-zinc-500">
+              {status && !neitherConfigured
+                ? `${provider === 'gemini' ? 'Gemini' : 'Ollama'} · ${customModel.trim() || (provider === 'gemini' ? status.geminiModel : status.ollamaModel)}`
+                : 'Ожидает настройки ключа'}
+            </p>
+          </div>
+        </div>
 
+        <div className="flex items-center gap-1">
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setMessages([]);
+                setInteractionId(null);
+              }}
+              title="Очистить историю чата"
+              className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((v) => !v)}
+            title="Настройки модели и языка"
+            className={cn(
+              'rounded-lg p-1.5 transition',
+              settingsOpen ? 'bg-[#6c8cd5]/20 text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white',
+            )}
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={onClose}
+            title="Свернуть чат"
             className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.06] hover:text-white"
-            aria-label="Закрыть"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
+      </div>
 
-        {/* Controls Bar */}
-        <div className="flex flex-wrap items-end gap-3 border-b border-white/[0.08] bg-[#18181b]/60 px-5 py-3.5">
-          <div>
-            <span className="field-label mb-1.5 block">Провайдер LLM</span>
+      {/* Collapsible compact settings bar */}
+      {settingsOpen && (
+        <div className="border-b border-white/[0.08] bg-[#16161b] px-4 py-3 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-zinc-400">Провайдер</span>
             <div className="liquid-glass-pill inline-flex rounded-lg p-0.5">
-              <button
-                type="button"
-                onClick={() => setProvider('gemini')}
-                className={cn(
-                  'rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
-                  provider === 'gemini'
-                    ? 'bg-[#6c8cd5]/25 text-white'
-                    : 'text-zinc-400 hover:text-zinc-200',
-                )}
-              >
-                Gemini
-              </button>
-              <button
-                type="button"
-                onClick={() => setProvider('ollama')}
-                className={cn(
-                  'rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
-                  provider === 'ollama'
-                    ? 'bg-[#6c8cd5]/25 text-white'
-                    : 'text-zinc-400 hover:text-zinc-200',
-                )}
-              >
-                Ollama
-              </button>
+              {(['gemini', 'ollama'] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setProvider(p)}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 text-[11px] font-medium capitalize transition',
+                    provider === p ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-400 hover:text-zinc-200',
+                  )}
+                >
+                  {p}
+                </button>
+              ))}
             </div>
           </div>
-
-          <div>
-            <span className="field-label mb-1.5 block">Язык отчёта</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-zinc-400">Язык ответов</span>
             <div className="liquid-glass-pill inline-flex rounded-lg p-0.5">
-              <button
-                type="button"
-                onClick={() => setLanguage('ru')}
-                className={cn(
-                  'rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
-                  language === 'ru'
-                    ? 'bg-[#6c8cd5]/25 text-white'
-                    : 'text-zinc-400 hover:text-zinc-200',
-                )}
-              >
-                Русский
-              </button>
-              <button
-                type="button"
-                onClick={() => setLanguage('en')}
-                className={cn(
-                  'rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
-                  language === 'en'
-                    ? 'bg-[#6c8cd5]/25 text-white'
-                    : 'text-zinc-400 hover:text-zinc-200',
-                )}
-              >
-                English
-              </button>
+              {([['ru', 'Русский'], ['en', 'English']] as const).map(([code, lbl]) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setLanguage(code)}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 text-[11px] font-medium transition',
+                    language === code ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-400 hover:text-zinc-200',
+                  )}
+                >
+                  {lbl}
+                </button>
+              ))}
             </div>
           </div>
-
-          <div className="min-w-[180px] flex-1">
-            <label className="field-label mb-1.5 block">Модель (опционально)</label>
+          <div>
             <input
               type="text"
               value={customModel}
               onChange={(e) => setCustomModel(e.target.value)}
-              placeholder={defaultModelPlaceholder}
-              className="field py-1.5 font-mono text-xs"
+              placeholder={`Модель (${provider === 'gemini' ? status?.geminiModel || 'gemini-helium' : status?.ollamaModel || 'llama3.1'})`}
+              className="field py-1.5 font-mono text-[11px]"
             />
           </div>
-
-          <Button
-            variant="primary"
-            loading={analyzeMut.isPending}
-            disabled={statusQuery.isLoading || neitherConfigured || !selectedProviderConfigured || agentMut.isPending}
-            onClick={() => analyzeMut.mutate()}
-            className="shrink-0"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Быстрый разбор
-          </Button>
         </div>
+      )}
 
-        {/* AI Assistant Task Prompt Bar */}
-        <div className="border-b border-white/[0.08] bg-[#141418] px-5 py-3 space-y-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-medium text-[#98aee2]">Задача для ассистента:</span>
-            {[
-              'Найди скрытые связи, проверь ключевые индикаторы и нанеси на доску',
-              'Найди совпадения по всем расследованиям и добавь сводку на доску',
-              'Проверь неизученные узлы и оцени риски',
-            ].map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => setAgentPrompt(preset)}
-                className="rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-0.5 text-[10px] text-zinc-400 transition hover:border-[#6c8cd5]/40 hover:text-zinc-200"
-              >
-                {preset}
-              </button>
-            ))}
+      {/* Main Content Area: Activation Gate OR Chat Feed */}
+      {neitherConfigured ? (
+        <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#6c8cd5]/30 bg-[#6c8cd5]/10 text-[#98aee2]">
+            <KeyRound className="h-5 w-5" />
           </div>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!agentPrompt.trim() || agentMut.isPending) return;
-              agentMut.mutate(agentPrompt.trim());
-            }}
-            className="flex gap-2"
-          >
-            <input
-              type="text"
-              value={agentPrompt}
-              onChange={(e) => setAgentPrompt(e.target.value)}
-              placeholder="Опишите задачу: например, «Проверь домен, найди связанные IP и добавь связи на доску»…"
-              className="field flex-1 py-1.5 text-xs"
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              loading={agentMut.isPending}
-              disabled={!agentPrompt.trim() || neitherConfigured || !selectedProviderConfigured || analyzeMut.isPending}
-              className="shrink-0"
+          <h3 className="mt-4 text-sm font-semibold text-white">AI-ассистент не активирован</h3>
+          <p className="mt-1.5 max-w-xs text-xs leading-5 text-zinc-400">
+            {isAdmin
+              ? 'Вставьте API-ключ Gemini ниже — чат сразу станет доступен на всех досках без перезапуска.'
+              : 'Попросите администратора добавить API-ключ Gemini или Ollama в разделе «Провайдеры».'}
+          </p>
+
+          {isAdmin && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (quickGeminiKey.trim().length < 10 || saveQuickKeyMut.isPending) return;
+                saveQuickKeyMut.mutate();
+              }}
+              className="mt-5 w-full space-y-2.5"
             >
-              <Bot className="h-3.5 w-3.5" />
-              Выполнить
-            </Button>
-          </form>
+              <input
+                type="password"
+                value={quickGeminiKey}
+                onChange={(e) => setQuickGeminiKey(e.target.value)}
+                placeholder="Вставьте Gemini API Key (AIzaSy…)"
+                className="field w-full py-2 font-mono text-xs"
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                loading={saveQuickKeyMut.isPending}
+                disabled={quickGeminiKey.trim().length < 10}
+                className="w-full justify-center"
+              >
+                <Sparkles className="h-3.5 w-3.5" /> Подключить и открыть чат
+              </Button>
+              {saveQuickKeyMut.isError && <QueryError error={saveQuickKeyMut.error} />}
+            </form>
+          )}
         </div>
-
-        {/* Body */}
-        <div className="wb-scroll flex-1 overflow-y-auto p-5 space-y-5">
-          {statusQuery.isLoading && <Skeleton className="h-24" />}
-          {statusQuery.isError && <QueryError error={statusQuery.error} />}
-          {agentMut.isError && <QueryError error={agentMut.error} />}
-
-          {result?.actions && result.actions.length > 0 && (
-            <section className="rounded-xl border border-[#6c8cd5]/25 bg-[#6c8cd5]/5 p-4 space-y-2">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#98aee2]">
-                  Выполненные действия ({result.actions.length})
-                </h3>
-                {result.boardMutated && (
-                  <Badge value="Граф обновлён" className="border-emerald-500/35 bg-emerald-500/15 text-emerald-300" />
-                )}
-              </div>
-              <div className="space-y-1.5">
-                {result.actions.map((act, idx) => (
-                  <div key={`${act.iteration}-${act.tool}-${idx}`} className="flex items-start gap-2 rounded-lg border border-white/[0.06] bg-[#121216]/80 px-3 py-1.5 text-xs">
-                    <span className="font-mono text-[10px] text-zinc-500">#{act.iteration}</span>
-                    <Badge value={act.tool} className={act.ok ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300' : 'border-rose-500/25 bg-rose-500/10 text-rose-300'} />
-                    <span className="flex-1 text-zinc-300">{act.summary}</span>
+      ) : (
+        <>
+          {/* Chat Messages Feed */}
+          <div ref={feedRef} className="wb-scroll flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
+            {messages.length === 0 ? (
+              <div className="flex h-full flex-col justify-center space-y-4 py-6">
+                <div className="text-center">
+                  <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl border border-[#6c8cd5]/30 bg-[#6c8cd5]/10 text-[#98aee2]">
+                    <Bot className="h-5 w-5" />
                   </div>
-                ))}
-              </div>
-            </section>
-          )}
+                  <p className="mt-3 text-xs font-medium text-zinc-200">
+                    Закрепите карточку или кластер и задайте вопрос
+                  </p>
+                  <p className="mt-1 text-[11px] leading-4 text-zinc-500">
+                    Ассистент умеет проверять индикаторы, искать скрытые связи и наносить результаты прямо на доску.
+                  </p>
+                </div>
 
-          {neitherConfigured && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-100">
-              <div className="flex items-start gap-2.5">
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                <div className="flex-1 space-y-2.5">
-                  <p className="font-semibold text-amber-200">
-                    AI-ассистент 0xDash сейчас недоступен — API-ключ проекта не задан
-                  </p>
-                  <p className="leading-5 text-amber-100/80">
-                    Все OSINT-провайдеры, граф, карты и поиск работают без ограничений. Чтобы включить AI-помощника,{' '}
-                    {isAdmin
-                      ? 'вставьте Gemini API Key прямо здесь (или настройте Gemini / Ollama в разделе «Провайдеры»):'
-                      : 'обратитесь к администратору для указания GEMINI_API_KEY или OLLAMA_URL в разделе «Провайдеры».'}
-                  </p>
-                  {isAdmin && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (quickGeminiKey.trim().length < 10 || saveQuickKeyMut.isPending) return;
-                        saveQuickKeyMut.mutate();
-                      }}
-                      className="flex flex-wrap items-center gap-2 pt-1"
+                <div className="space-y-1.5">
+                  {[
+                    {
+                      label: 'Сделать полный разбор текущей доски',
+                      mode: 'analyze' as const,
+                    },
+                    {
+                      label: 'Найди скрытые связи и нанеси их на граф',
+                      mode: 'agent' as const,
+                    },
+                    {
+                      label: 'Проверь неизученные узлы и добавь сводку на доску',
+                      mode: 'agent' as const,
+                    },
+                  ].map((q) => (
+                    <button
+                      key={q.label}
+                      type="button"
+                      disabled={sendMut.isPending}
+                      onClick={() => submitMessage(q.label, q.mode)}
+                      className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 text-left text-xs text-zinc-300 transition hover:border-[#6c8cd5]/40 hover:bg-[#6c8cd5]/10 hover:text-white"
                     >
-                      <input
-                        type="password"
-                        value={quickGeminiKey}
-                        onChange={(e) => setQuickGeminiKey(e.target.value)}
-                        placeholder="Вставьте GEMINI_API_KEY (AIzaSy…)"
-                        className="field max-w-sm flex-1 py-1.5 font-mono text-xs"
-                      />
-                      <Button
-                        type="submit"
-                        variant="primary"
-                        loading={saveQuickKeyMut.isPending}
-                        disabled={quickGeminiKey.trim().length < 10}
-                      >
-                        <KeyRound className="h-3.5 w-3.5" /> Активировать AI
-                      </Button>
-                    </form>
+                      <span>{q.label}</span>
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              messages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={cn(
+                    'flex flex-col gap-1.5',
+                    msg.role === 'user' ? 'items-end' : 'items-start',
                   )}
-                  {saveQuickKeyMut.isError && <QueryError error={saveQuickKeyMut.error} />}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {!neitherConfigured && !selectedProviderConfigured && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
-              Выбранный провайдер ({provider === 'gemini' ? 'Gemini' : 'Ollama'}) не настроен.
-              Переключитесь на доступный провайдер или укажите{' '}
-              <code className="rounded bg-black/30 px-1 py-0.5 font-mono">
-                {provider === 'gemini' ? 'GEMINI_API_KEY' : 'OLLAMA_URL'}
-              </code>{' '}
-              в <code className="rounded bg-black/30 px-1 py-0.5 font-mono">.env</code>.
-            </div>
-          )}
-
-          {analyzeMut.isError && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
-              <p className="font-semibold">Ошибка AI-анализа</p>
-              <p className="mt-1 text-rose-200/80">{analyzeMut.error.message}</p>
-            </div>
-          )}
-
-          {analyzeMut.isPending && (
-            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-white/[0.08] bg-[#18181b]/70 py-14 text-center">
-              <Loader2 className="h-7 w-7 animate-spin text-[#6c8cd5]" />
-              <div>
-                <p className="text-sm font-medium text-white">
-                  Анализируем сущности, связи и находки…
-                </p>
-                <p className="mt-1 text-xs text-zinc-500">
-                  Это может занять от 5 до 30 секунд в зависимости от модели.
-                </p>
-              </div>
-            </div>
-          )}
-
-          {!analyzeMut.isPending && !result && !neitherConfigured && (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-white/[0.09] bg-[#18181b]/40 py-14 text-center">
-              <Sparkles className="mb-3 h-7 w-7 text-[#6c8cd5]" />
-              <p className="text-sm font-medium text-zinc-200">Готово к анализу расследования</p>
-              <p className="mt-1 max-w-md text-xs leading-5 text-zinc-500">
-                AI изучит граф сущностей, ответы OSINT-провайдеров и находки, сформулирует гипотезы
-                связей, выявит противоречия и предложит следующие шаги.
-              </p>
-            </div>
-          )}
-
-          {result && !analyzeMut.isPending && (
-            <div className="space-y-4">
-              {/* Meta bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#18181b]/70 px-4 py-2.5 text-[11px] text-zinc-400">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge
-                    value={`${result.provider} · ${result.model}`}
-                    className="border-[#6c8cd5]/35 bg-[#6c8cd5]/15 text-[#98aee2]"
-                  />
-                  <span className="font-mono">
-                    {new Date(result.generatedAt).toLocaleString('ru')}
-                  </span>
-                </div>
-                <Button
-                  variant="secondary"
-                  onClick={handleAddBoardNote}
-                  className="px-3 py-1 text-xs"
                 >
-                  {addedToBoard ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
-                      Добавлено на доску
-                    </>
-                  ) : (
-                    <>
-                      <StickyNote className="h-3.5 w-3.5 text-[#98aee2]" />
-                      Добавить на доску как заметку
-                    </>
-                  )}
-                </Button>
-              </div>
-
-              {/* Резюме */}
-              <section className="rounded-xl border border-white/[0.08] bg-[#18181b] p-4">
-                <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#98aee2]">
-                  <FileText className="h-3.5 w-3.5" />
-                  Резюме
-                </h3>
-                <p className="mt-2.5 whitespace-pre-wrap text-sm leading-6 text-zinc-200">
-                  {result.summary}
-                </p>
-              </section>
-
-              {/* Гипотезы связей */}
-              <section className="rounded-xl border border-white/[0.08] bg-[#18181b] p-4">
-                <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#98aee2]">
-                  <GitFork className="h-3.5 w-3.5" />
-                  Гипотезы связей ({result.hypotheses.length})
-                </h3>
-                {result.hypotheses.length === 0 ? (
-                  <p className="mt-2 text-xs text-zinc-500">Гипотезы не сформированы.</p>
-                ) : (
-                  <div className="mt-3 space-y-2.5">
-                    {result.hypotheses.map((hyp, idx) => (
-                      <div
-                        key={idx}
-                        className="rounded-lg border border-white/[0.07] bg-[#121216] p-3"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-white">{hyp.title}</span>
-                          <Badge
-                            value={String(hyp.confidence)}
-                            className={confidenceBadgeClass(hyp.confidence)}
-                          />
+                  {msg.role === 'user' ? (
+                    <div className="max-w-[88%] space-y-1.5 rounded-2xl rounded-tr-sm border border-[#6c8cd5]/30 bg-[#6c8cd5]/15 px-3.5 py-2.5 text-xs text-zinc-100">
+                      {msg.pinned && msg.pinned.length > 0 && (
+                        <div className="flex flex-wrap gap-1 border-b border-white/10 pb-1.5">
+                          {msg.pinned.map((p) => (
+                            <span
+                              key={`${p.kind}-${p.id}`}
+                              className="inline-flex items-center gap-1 rounded-md bg-black/25 px-1.5 py-0.5 font-mono text-[10px] text-[#bacaee]"
+                            >
+                              {p.kind === 'cluster' ? (
+                                <>
+                                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: p.color }} />
+                                  {p.name} ({p.cardIds.length})
+                                </>
+                              ) : (
+                                <>
+                                  <span className="text-zinc-400">{p.entityKind}:</span>
+                                  <span className="max-w-[140px] truncate">{p.label}</span>
+                                </>
+                              )}
+                            </span>
+                          ))}
                         </div>
-                        <p className="mt-1.5 text-xs leading-5 text-zinc-400">{hyp.reasoning}</p>
-                      </div>
+                      )}
+                      <p className="whitespace-pre-wrap break-words leading-5">{msg.text}</p>
+                    </div>
+                  ) : (
+                    <div className="w-full space-y-2.5 rounded-2xl rounded-tl-sm border border-white/[0.08] bg-[#18181d] p-3.5 text-xs text-zinc-200">
+                      {msg.error ? (
+                        <div className="flex items-start gap-2 text-rose-300">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span>{msg.error}</span>
+                        </div>
+                      ) : (
+                        <>
+                          {msg.result?.actions && msg.result.actions.length > 0 && (
+                            <div className="space-y-1 rounded-xl border border-white/[0.06] bg-[#121216] p-2">
+                              <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                                <span>Выполнено действий: {msg.result.actions.length}</span>
+                                {msg.result.boardMutated && (
+                                  <span className="text-emerald-400">Доска обновлена</span>
+                                )}
+                              </div>
+                              {msg.result.actions.map((act, idx) => (
+                                <div key={idx} className="flex items-center gap-1.5 text-[10.5px] text-zinc-300">
+                                  <span className={act.ok ? 'text-emerald-400' : 'text-rose-400'}>●</span>
+                                  <span className="truncate">{act.summary}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          <p className="whitespace-pre-wrap break-words leading-5 text-zinc-100">
+                            {msg.text}
+                          </p>
+
+                          {msg.result && msg.result.hypotheses.length > 0 && (
+                            <div className="space-y-1.5 pt-1">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                                Гипотезы
+                              </span>
+                              {msg.result.hypotheses.map((h, idx) => (
+                                <div
+                                  key={idx}
+                                  className="rounded-lg border border-white/[0.06] bg-[#121216]/80 p-2 space-y-1"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-medium text-white">{h.title}</span>
+                                    <Badge
+                                      value={String(h.confidence)}
+                                      className={confidenceBadgeClass(h.confidence)}
+                                    />
+                                  </div>
+                                  <p className="text-[11px] leading-4 text-zinc-400">{h.reasoning}</p>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {msg.result && msg.result.nextSteps.length > 0 && (
+                            <div className="space-y-1 pt-1">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                                Следующие шаги
+                              </span>
+                              <ul className="space-y-1 text-[11px] text-zinc-300">
+                                {msg.result.nextSteps.map((s, idx) => (
+                                  <li key={idx} className="flex items-start gap-1.5">
+                                    <span className="text-[#98aee2]">→</span>
+                                    <span>{s}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          {msg.result && (
+                            <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-2">
+                              <button
+                                type="button"
+                                onClick={() => addReplyAsNote(msg.id, msg.result!)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
+                              >
+                                {notedMsgId === msg.id ? (
+                                  <Check className="h-3 w-3 text-emerald-400" />
+                                ) : (
+                                  <StickyNote className="h-3 w-3 text-[#98aee2]" />
+                                )}
+                                {notedMsgId === msg.id ? 'Добавлено' : 'На доску'}
+                              </button>
+                              {msg.result.reportMarkdown && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyMarkdown(msg.id, msg.result!.reportMarkdown)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
+                                  >
+                                    {copiedMsgId === msg.id ? (
+                                      <Check className="h-3 w-3 text-emerald-400" />
+                                    ) : (
+                                      <Copy className="h-3 w-3 text-zinc-400" />
+                                    )}
+                                    {copiedMsgId === msg.id ? 'Скопировано' : 'Копировать'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedReportId((cur) => (cur === msg.id ? null : msg.id))
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
+                                  >
+                                    {expandedReportId === msg.id ? (
+                                      <ChevronDown className="h-3 w-3" />
+                                    ) : (
+                                      <ChevronRight className="h-3 w-3" />
+                                    )}
+                                    Отчёт
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+
+                          {expandedReportId === msg.id && msg.result?.reportMarkdown && (
+                            <pre className="wb-scroll max-h-56 overflow-auto whitespace-pre-wrap rounded-xl border border-white/[0.06] bg-[#101014] p-2.5 font-mono text-[10.5px] leading-5 text-zinc-300">
+                              {msg.result.reportMarkdown}
+                            </pre>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+
+            {sendMut.isPending && (
+              <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-white/[0.07] bg-[#18181d] px-3.5 py-2.5 text-xs text-zinc-300">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />
+                <span>Ассистент анализирует доску и выполняет проверки…</span>
+              </div>
+            )}
+          </div>
+
+          {/* Context Picker Popover (Clusters & Entities) */}
+          {pickerOpen && (
+            <div className="mx-3 mb-2 rounded-xl border border-white/[0.1] bg-[#16161b] p-2.5 shadow-2xl">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-zinc-200">
+                  Закрепить в чате
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen(false)}
+                  className="text-zinc-500 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="wb-scroll max-h-48 space-y-2 overflow-y-auto">
+                {clusters.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Кластеры ({clusters.length})
+                    </div>
+                    {clusters.map((cl) => (
+                      <button
+                        key={cl.id}
+                        type="button"
+                        onClick={() => {
+                          onPinItems([
+                            {
+                              kind: 'cluster',
+                              id: cl.id,
+                              name: cl.name,
+                              color: cl.color,
+                              cardIds: cl.cardIds,
+                            },
+                          ]);
+                          setPickerOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-white/[0.06]"
+                      >
+                        <span className="flex items-center gap-2 truncate">
+                          <Boxes className="h-3.5 w-3.5 shrink-0" style={{ color: cl.color }} />
+                          <span className="truncate">{cl.name}</span>
+                        </span>
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          {cl.cardIds.length} шт.
+                        </span>
+                      </button>
                     ))}
                   </div>
                 )}
-              </section>
 
-              {/* Противоречия и аномалии + Рекомендуемые следующие шаги */}
-              <div className="grid gap-4 md:grid-cols-2">
-                <section className="rounded-xl border border-white/[0.08] bg-[#18181b] p-4">
-                  <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-300">
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    Противоречия и аномалии ({result.contradictions.length})
-                  </h3>
-                  {result.contradictions.length === 0 ? (
-                    <p className="mt-2 text-xs text-zinc-500">
-                      Явных противоречий не обнаружено.
-                    </p>
+                <div className="space-y-1">
+                  <div className="text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Карточки доски ({nodes.length})
+                  </div>
+                  {nodes.length === 0 ? (
+                    <p className="px-2 py-1 text-[11px] text-zinc-500">На доске пока нет карточек</p>
                   ) : (
-                    <ul className="mt-2.5 space-y-2 text-xs leading-5 text-zinc-300">
-                      {result.contradictions.map((item, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
-                          <span>{item}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </section>
-
-                <section className="rounded-xl border border-white/[0.08] bg-[#18181b] p-4">
-                  <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-300">
-                    <Compass className="h-3.5 w-3.5" />
-                    Рекомендуемые следующие шаги ({result.nextSteps.length})
-                  </h3>
-                  {result.nextSteps.length === 0 ? (
-                    <p className="mt-2 text-xs text-zinc-500">Нет дополнительных рекомендаций.</p>
-                  ) : (
-                    <ol className="mt-2.5 space-y-2 text-xs leading-5 text-zinc-300">
-                      {result.nextSteps.map((step, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded bg-emerald-500/15 font-mono text-[10px] text-emerald-300">
-                            {idx + 1}
+                    nodes.map((n) => {
+                      const cryptoNet =
+                        n.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(n.label)
+                          ? resolveNodeCryptoNetworks(n.label, n.results).primary
+                          : null;
+                      return (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => {
+                            onPinItems([
+                              { kind: 'entity', id: n.id, label: n.label, entityKind: n.kind },
+                            ]);
+                            setPickerOpen(false);
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-white/[0.06]"
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            {cryptoNet && <CryptoLogo network={cryptoNet.id} size={13} />}
+                            <span className="truncate font-mono text-[11px]">{n.label}</span>
                           </span>
-                          <span>{step}</span>
-                        </li>
-                      ))}
-                    </ol>
+                          <span className="shrink-0 font-mono text-[9.5px] text-zinc-500">
+                            {cryptoNet ? cryptoNet.symbol : n.kind}
+                          </span>
+                        </button>
+                      );
+                    })
                   )}
-                </section>
-              </div>
-
-              {/* Полный отчёт (Markdown) */}
-              <section className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#18181b]">
-                <div className="flex items-center justify-between px-4 py-3">
-                  <button
-                    type="button"
-                    onClick={() => setMarkdownOpen((v) => !v)}
-                    className="flex items-center gap-2 text-xs font-semibold text-zinc-200 hover:text-white"
-                  >
-                    {markdownOpen ? (
-                      <ChevronDown className="h-4 w-4 text-zinc-400" />
-                    ) : (
-                      <ChevronRight className="h-4 w-4 text-zinc-400" />
-                    )}
-                    <span>Полный отчёт (Markdown)</span>
-                  </button>
-
-                  <Button
-                    variant="ghost"
-                    onClick={handleCopyMarkdown}
-                    className="px-2.5 py-1 text-[11px]"
-                  >
-                    {copied ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        Скопировано
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" />
-                        Копировать Markdown
-                      </>
-                    )}
-                  </Button>
                 </div>
-
-                {markdownOpen && (
-                  <pre className="wb-scroll max-h-80 overflow-auto border-t border-white/[0.08] bg-[#0e0e11] p-4 font-mono text-[11px] leading-5 text-zinc-300 whitespace-pre-wrap">
-                    {result.reportMarkdown}
-                  </pre>
-                )}
-              </section>
+              </div>
             </div>
           )}
-        </div>
-      </div>
-    </div>
+
+          {/* Bottom Composer with Pinned Chips */}
+          <div className="border-t border-white/[0.08] bg-[#141418] p-3 space-y-2">
+            {(pinnedItems.length > 0 || unpinnedSelectedNodes.length > 0) && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {pinnedItems.map((p) => (
+                  <span
+                    key={`${p.kind}-${p.id}`}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 px-2 py-0.5 text-[10.5px] text-[#c7d6f5]"
+                  >
+                    {p.kind === 'cluster' ? (
+                      <>
+                        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: p.color }} />
+                        <span className="max-w-[120px] truncate font-medium">{p.name}</span>
+                        <span className="font-mono text-[9.5px] text-zinc-400">({p.cardIds.length})</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-mono text-[9.5px] text-zinc-400">{p.entityKind}</span>
+                        <span className="max-w-[130px] truncate font-mono">{p.label}</span>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onUnpinItem(p.kind, p.id)}
+                      className="ml-0.5 text-zinc-400 hover:text-white"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </span>
+                ))}
+
+                {unpinnedSelectedNodes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={pinSelectedFromBoard}
+                    className="inline-flex items-center gap-1 rounded-full border border-dashed border-white/20 px-2 py-0.5 text-[10.5px] text-zinc-300 transition hover:border-[#6c8cd5]/60 hover:text-white"
+                  >
+                    + Выделенные ({unpinnedSelectedNodes.length})
+                  </button>
+                )}
+
+                {pinnedItems.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={onClearPins}
+                    className="text-[10px] text-zinc-500 hover:text-zinc-300"
+                  >
+                    Очистить
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-end gap-1.5 rounded-xl border border-white/[0.08] bg-[#101013] p-1.5 focus-within:border-[#6c8cd5]/60">
+              <button
+                type="button"
+                onClick={() => setPickerOpen((v) => !v)}
+                title="Прикрепить карточку или кластер"
+                className={cn(
+                  'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition',
+                  pickerOpen ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white',
+                )}
+              >
+                <Paperclip className="h-4 w-4" />
+              </button>
+              <textarea
+                ref={inputRef}
+                rows={1}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    submitMessage();
+                  }
+                }}
+                placeholder="Спросите или поставьте задачу… (Enter)"
+                className="max-h-28 min-h-[32px] flex-1 resize-none bg-transparent py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
+              />
+              <button
+                type="button"
+                disabled={!draft.trim() || sendMut.isPending}
+                onClick={() => submitMessage()}
+                title="Отправить (Enter)"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#6c8cd5] text-white transition hover:bg-[#7d9ce0] disabled:opacity-40"
+              >
+                {sendMut.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </aside>
   );
 }
