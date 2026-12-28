@@ -2528,6 +2528,7 @@ export function OsintWhiteboard({
                   onPointerDown={(e) => startCardDrag(e, node.id)}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
+                    setDrawerTab('none');
                     setInspectEntityId(node.id);
                   }}
                   onContextMenu={(e) => onCardContextMenu(e, node.id)}
@@ -2603,7 +2604,10 @@ export function OsintWhiteboard({
                         </>
                       )}
                       <button
-                        onClick={() => setInspectEntityId(node.id)}
+                        onClick={() => {
+                          setDrawerTab('none');
+                          setInspectEntityId(node.id);
+                        }}
                         title="Просмотр полной информации о карточке (2×клик)"
                         className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-white/10 hover:text-white"
                       >
@@ -2612,10 +2616,10 @@ export function OsintWhiteboard({
                       </button>
                       <button
                         onClick={() => pinToAiChat([{ kind: 'entity', id: node.id, label: node.label, entityKind: node.kind }])}
-                        title="Закрепить карточку в AI-чате"
+                        title="Закрепить карточку в Gemini AI"
                         className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[#bacaee] transition hover:bg-[#6c8cd5]/25 hover:text-white"
                       >
-                        <Bot className="h-3.5 w-3.5" />
+                        <GeminiStarIcon className="h-3.5 w-3.5" />
                         <span>В AI</span>
                       </button>
                       <span className="mx-0.5 h-3.5 w-px bg-white/10" />
@@ -3190,6 +3194,20 @@ export function OsintWhiteboard({
             }
             return (
               <div className="w-[264px]">
+                {targetNode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerTab('none');
+                      setInspectEntityId(targetNode.id);
+                      setContextMenu(null);
+                    }}
+                    className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/10"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-[#98aee2]" />
+                    Просмотр полной информации
+                  </button>
+                )}
                 <button type="button" onClick={() => {
                   const id = contextMenu.targetId!;
                   const next = pinnedIds.includes(id) ? pinnedIds.filter((entry) => entry !== id) : [...pinnedIds, id];
@@ -4240,7 +4258,7 @@ export function OsintWhiteboard({
 
       {/* Slide-over Drawer for Evidence & Timeline */}
       {drawerTab !== 'none' && (
-        <aside className="liquid-glass-pill absolute right-4 top-16 bottom-20 z-40 flex w-[380px] max-w-[92%] flex-col overflow-hidden rounded-2xl">
+        <aside className="liquid-glass-pill absolute right-[72px] top-14 bottom-20 z-40 flex w-[380px] max-w-[calc(100%-5.5rem)] flex-col overflow-hidden rounded-2xl">
           <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
             <div className="flex items-center gap-1">
               <button

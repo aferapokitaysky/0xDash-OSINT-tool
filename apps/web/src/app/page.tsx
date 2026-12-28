@@ -4,9 +4,10 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Clock3, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatAuditEvent } from '@/lib/audit-format';
+import { UI_COPY, useUiLang } from '@/lib/i18n';
 import { useAuth } from '@/components/providers';
 import { getAllFolders } from '@/lib/folders';
 import { BoardCard } from '@/components/dashboard/board-card';
@@ -62,12 +63,14 @@ export default function Home() {
     return { netCount, otherCount, total: list.length, circ, netDash };
   }, [entities.data]);
 
+  const uiLang = useUiLang();
+  const t = UI_COPY[uiLang];
   const counterValue = totals[counterTab];
   const counterLabelMap: Record<CounterTab, string> = {
-    entities: 'карточек',
-    findings: 'находок',
-    evidence: 'файлов',
-    alerts: 'алертов',
+    entities: t.tabEntities.toLowerCase(),
+    findings: t.tabFindings.toLowerCase(),
+    evidence: t.tabEvidence.toLowerCase(),
+    alerts: t.tabAlerts.toLowerCase(),
   };
 
   return (
@@ -75,7 +78,7 @@ export default function Home() {
       {/* Greeting Header (matches Screenshot 1) */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-2xl font-semibold tracking-tight text-white">
-          Привет, {session?.name || session?.email?.split('@')[0] || 'Admin'}
+          {t.hello}, {session?.name || session?.email?.split('@')[0] || 'Admin'}
         </h1>
         <button
           type="button"
@@ -83,7 +86,7 @@ export default function Home() {
           onClick={() => createQuickBoard.mutate()}
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#6c8cd5] px-4 py-2 text-xs font-semibold text-white shadow-md shadow-[#6c8cd5]/20 transition hover:bg-[#7d9ce0] disabled:opacity-50"
         >
-          <Plus className="h-3.5 w-3.5" /> Создать доску
+          <Plus className="h-3.5 w-3.5" /> {t.createBoard}
         </button>
       </div>
 
@@ -101,9 +104,9 @@ export default function Home() {
         {/* Widget 1: Активность по кейсам */}
         <div className="glass-panel flex min-h-[168px] flex-col p-4">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-zinc-500">Активность по кейсам</span>
+            <span className="text-[11px] font-medium text-zinc-500">{t.caseActivity}</span>
             <Link href="/logs" className="text-[11px] text-[#98aee2] hover:text-white">
-              Открыть журнал
+              {t.openLogs}
             </Link>
           </div>
           <div className="mt-3 flex-1">

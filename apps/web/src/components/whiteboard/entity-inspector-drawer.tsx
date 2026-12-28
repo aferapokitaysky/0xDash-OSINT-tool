@@ -108,7 +108,7 @@ export function EntityInspectorDrawer({
       aria-label="Просмотр карточки"
       onPointerDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
-      className="wb-card animate-fade-up absolute bottom-4 right-4 top-14 z-40 flex w-[420px] max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#131318]/98 shadow-[0_24px_80px_rgba(0,0,0,0.88)] backdrop-blur-xl select-text"
+      className="wb-card animate-fade-up absolute bottom-20 right-[72px] top-14 z-40 flex w-[410px] max-w-[calc(100%-5.5rem)] flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#131318]/98 shadow-[0_24px_80px_rgba(0,0,0,0.88)] backdrop-blur-xl select-text"
     >
       {/* Header */}
       <div className="border-b border-white/[0.08] px-4 py-3.5">

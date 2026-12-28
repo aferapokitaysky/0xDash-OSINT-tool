@@ -27,6 +27,7 @@ import {
   Pencil,
 } from 'lucide-react';
 import { SettingsModal, applyUiPrefs, loadUiPrefs, type SettingsTab } from '@/components/dashboard/settings-modal';
+import { UI_COPY } from '@/lib/i18n';
 import { GlobalSearchModal } from '@/components/dashboard/global-search-modal';
 import { useGlobalAlerts } from '@/lib/realtime';
 import { cn } from '@/lib/utils';
@@ -47,14 +48,14 @@ import {
 } from '@/lib/folders';
 
 const navItems = [
-  { icon: LayoutGrid, label: 'Главная', href: '/' },
-  { icon: Layers, label: 'Мои доски', href: '/investigations' },
-  { icon: Search, label: 'Поиск / OSINT', href: '/intelligence' },
-  { icon: Database, label: 'Реестр сущностей', href: '/entities' },
-  { icon: Bell, label: 'Алерты и Watchlist', href: '/watchlists' },
-  { icon: Upload, label: 'Импорт', href: '/import' },
-  { icon: History, label: 'Журнал аудита', href: '/logs' },
-  { icon: Settings, label: 'Провайдеры', href: '/settings' },
+  { icon: LayoutGrid, key: 'navHome' as const, href: '/' },
+  { icon: Layers, key: 'navBoards' as const, href: '/investigations' },
+  { icon: Search, key: 'navSearch' as const, href: '/intelligence' },
+  { icon: Database, key: 'navEntities' as const, href: '/entities' },
+  { icon: Bell, key: 'navAlerts' as const, href: '/watchlists' },
+  { icon: Upload, key: 'navImport' as const, href: '/import' },
+  { icon: History, key: 'navLogs' as const, href: '/logs' },
+  { icon: Settings, key: 'navProviders' as const, href: '/settings' },
 ];
 
 function DashboardShell({ children }: { children: React.ReactNode }) {
@@ -257,12 +258,13 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
         <nav className="px-2 py-2.5 space-y-0.5">
           {navItems.map((item) => {
             const active = pathname === item.href && !activeFolder;
+            const label = UI_COPY[uiLang][item.key];
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 onClick={() => setMobileOpen(false)}
-                title={collapsed ? item.label : undefined}
+                title={collapsed ? label : undefined}
                 className={cn(
                   'flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors',
                   active
@@ -272,7 +274,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 <item.icon className={cn('h-4 w-4 shrink-0', active ? 'text-[#98aee2]' : 'text-zinc-500')} />
-                {!collapsed && <span className="truncate">{item.label}</span>}
+                {!collapsed && <span className="truncate">{label}</span>}
               </Link>
             );
           })}
