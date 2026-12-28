@@ -144,9 +144,9 @@ export default function SettingsPage() {
               <Bot className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white">AI-помощник 0xDash (Gemini RAG + Ollama)</h2>
+              <h2 className="text-sm font-semibold text-white">AI-ассистент 0xDash</h2>
               <p className="text-[11px] text-zinc-400">
-                Проект полностью работает и без AI. Задайте API-ключ Gemini или URL Ollama, чтобы активировать автономного OSINT-ассистента на доске.
+                Платформа полностью работает и без AI. Задайте API-ключ Gemini или URL Ollama, чтобы включить помощника на доске.
               </p>
             </div>
           </div>

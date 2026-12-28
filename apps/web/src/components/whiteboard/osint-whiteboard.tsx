@@ -3051,13 +3051,6 @@ export function OsintWhiteboard({
           >
             {correlatingHidden ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
           </button>
-          <button
-            onClick={() => setAiOpen(true)}
-            title="AI-агент Gemini (RAG + авто-анализ + граф)"
-            className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/25 hover:text-white"
-          >
-            <Bot className="h-4 w-4" />
-          </button>
           <button onClick={tidyBoard} title="Привести в порядок (выстроить все блоки последовательно)" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
             <LayoutGrid className="h-4 w-4" />
           </button>
@@ -3159,8 +3152,8 @@ export function OsintWhiteboard({
         </div>
       )}
 
-      {/* Bottom Centered Dock (exact icon set & order from reference screenshot) */}
-      <div className="fixed bottom-5 left-1/2 z-30 -translate-x-1/2 lg:ml-[110px]">
+      {/* Bottom Centered Dock + separate AI Assistant pill button */}
+      <div className="fixed bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 lg:ml-[110px]">
         <div className="liquid-glass-pill flex items-center gap-1 rounded-full p-1.5">
           <button
             onClick={() => { setConnectNewFromId(primarySelectedId); setAddTargetPos(null); setAddModalOpen(true); }}
@@ -3242,6 +3235,19 @@ export function OsintWhiteboard({
             <Sparkles className="h-[17px] w-[17px]" strokeWidth={1.75} />
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setAiOpen(true)}
+          title="AI-ассистент 0xDash"
+          className={`liquid-glass-pill flex h-12 w-12 items-center justify-center rounded-full transition ${
+            aiOpen
+              ? 'bg-[#6c8cd5]/30 text-white ring-1 ring-[#6c8cd5]/60'
+              : 'text-[#98aee2] hover:bg-[#2b3140] hover:text-white'
+          }`}
+        >
+          <Bot className="h-[18px] w-[18px]" strokeWidth={1.75} />
+        </button>
       </div>
 
       {/* Selected Manual Edge inline editor */}

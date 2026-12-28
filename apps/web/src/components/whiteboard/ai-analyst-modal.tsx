@@ -197,7 +197,7 @@ export function AiAnalystModal({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold text-white">AI-аналитик 0xDash</h2>
+                <h2 className="text-base font-semibold text-white">AI-ассистент 0xDash</h2>
                 {status && (
                   <>
                     <Badge
@@ -320,14 +320,14 @@ export function AiAnalystModal({
           </Button>
         </div>
 
-        {/* Autonomous Gemini Agent Prompt Bar (RAG + Function Calling + Live Graph Mutations) */}
+        {/* AI Assistant Task Prompt Bar */}
         <div className="border-b border-white/[0.08] bg-[#141418] px-5 py-3 space-y-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-medium text-[#98aee2]">Автономный агент (RAG + граф):</span>
+            <span className="text-[11px] font-medium text-[#98aee2]">Задача для ассистента:</span>
             {[
-              'Найди скрытые связи, пробей ключевые индикаторы и нанеси на граф',
-              'Проверь совпадения по всей БД (RAG) и добавь сводную заметку на доску',
-              'Запусти обогащение для непроверенных узлов и оцени риски',
+              'Найди скрытые связи, проверь ключевые индикаторы и нанеси на доску',
+              'Найди совпадения по всем расследованиям и добавь сводку на доску',
+              'Проверь неизученные узлы и оцени риски',
             ].map((preset) => (
               <button
                 key={preset}
@@ -351,7 +351,7 @@ export function AiAnalystModal({
               type="text"
               value={agentPrompt}
               onChange={(e) => setAgentPrompt(e.target.value)}
-              placeholder="Дайте задачу агенту: например, «Пробей домен, найди связанные IP по БД и добавь связи на граф»…"
+              placeholder="Опишите задачу: например, «Проверь домен, найди связанные IP и добавь связи на доску»…"
               className="field flex-1 py-1.5 text-xs"
             />
             <Button
@@ -362,7 +362,7 @@ export function AiAnalystModal({
               className="shrink-0"
             >
               <Bot className="h-3.5 w-3.5" />
-              Запустить агента
+              Выполнить
             </Button>
           </form>
         </div>
@@ -377,7 +377,7 @@ export function AiAnalystModal({
             <section className="rounded-xl border border-[#6c8cd5]/25 bg-[#6c8cd5]/5 p-4 space-y-2">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[#98aee2]">
-                  Выполненные шаги агента ({result.actions.length})
+                  Выполненные действия ({result.actions.length})
                 </h3>
                 {result.boardMutated && (
                   <Badge value="Граф обновлён" className="border-emerald-500/35 bg-emerald-500/15 text-emerald-300" />
