@@ -43,9 +43,12 @@ import { BgpViewPeeringDbProvider } from './integrations/bgpview-peeringdb.provi
 import { NvdCisaKevProvider } from './integrations/nvd-cisa-kev.provider';
 import { OpenSanctionsCorpProvider } from './integrations/opensanctions-corp.provider';
 import { WaybackDiffProvider } from './integrations/wayback-diff.provider';
+import { CrtshHistoryProvider } from './integrations/crtsh-history.provider';
+import { WaybackUrlsProvider } from './integrations/wayback-urls.provider';
 import { SecEdgarProvider } from './integrations/sec-edgar.provider';
 import { PassiveSubdomainsProvider } from './integrations/passive-subdomains.provider';
 import { EntityKind } from '@osint/types';
+import { SystemSettingsService } from '../../common/system-settings.service';
 
 @Injectable()
 export class ProviderRegistry implements OnModuleInit {
@@ -65,10 +68,13 @@ export class ProviderRegistry implements OnModuleInit {
     abuseipdb: { envKey: 'ABUSEIPDB_API_KEY', create: (apiKey) => new AbuseIpDbProvider({ apiKey }) },
   };
 
-  constructor(private readonly configService: ConfigService) {}
+  constructor(
+    private readonly configService: ConfigService,
+    private readonly systemSettings: SystemSettingsService,
+  ) {}
 
-  onModuleInit() {
-    this.loadKeysFromDisk();
+  async onModuleInit() {
+    await this.loadKeys();
     for (const [name, cfg] of Object.entries(this.keyedFactories)) {
       const resolvedKey = this.uiKeys[name] || this.configService.get<string>(cfg.envKey);
       this.register(cfg.create(resolvedKey));
@@ -108,11 +114,21 @@ export class ProviderRegistry implements OnModuleInit {
     this.register(new NvdCisaKevProvider());
     this.register(new OpenSanctionsCorpProvider());
     this.register(new WaybackDiffProvider());
+    this.register(new CrtshHistoryProvider());
+    this.register(new WaybackUrlsProvider());
     this.register(new SecEdgarProvider());
     this.register(new PassiveSubdomainsProvider());
   }
 
-  private loadKeysFromDisk() {
+  private async loadKeys() {
+    const fromDb = await this.systemSettings.getJson<Record<string, unknown>>('providers.keys');
+    if (fromDb && typeof fromDb === 'object' && Object.keys(fromDb).length > 0) {
+      for (const [k, v] of Object.entries(fromDb)) {
+        if (typeof v === 'string' && v.trim()) this.uiKeys[k] = v.trim();
+      }
+      return;
+    }
+
     try {
       if (fs.existsSync(this.keysFile)) {
         const raw = fs.readFileSync(this.keysFile, 'utf8');
@@ -120,17 +136,25 @@ export class ProviderRegistry implements OnModuleInit {
         for (const [k, v] of Object.entries(parsed)) {
           if (typeof v === 'string' && v.trim()) this.uiKeys[k] = v.trim();
         }
+        if (Object.keys(this.uiKeys).length > 0) {
+          await this.systemSettings.setJson('providers.keys', this.uiKeys).catch(() => undefined);
+        }
       }
     } catch (err) {
       this.logger.warn(`Failed to load saved provider keys: ${(err as Error).message}`);
     }
   }
 
-  private saveKeysToDisk() {
+  private async persistKeys() {
+    try {
+      await this.systemSettings.setJson('providers.keys', this.uiKeys);
+    } catch (err) {
+      this.logger.warn(`Failed to persist provider keys to DB: ${(err as Error).message}`);
+    }
     try {
       fs.writeFileSync(this.keysFile, JSON.stringify(this.uiKeys, null, 2), { mode: 0o600 });
-    } catch (err) {
-      this.logger.warn(`Failed to persist provider keys: ${(err as Error).message}`);
+    } catch {
+      // ignore read-only container fs errors; Postgres is the source of truth
     }
   }
 
@@ -157,24 +181,24 @@ export class ProviderRegistry implements OnModuleInit {
     return { maskedKey: null, source: null };
   }
 
-  setApiKey(name: string, rawKey: string) {
+  async setApiKey(name: string, rawKey: string) {
     const cfg = this.keyedFactories[name];
     if (!cfg) throw new BadRequestException(`Provider "${name}" does not support API keys`);
     const clean = rawKey.trim();
     if (clean.length < 6) throw new BadRequestException('API key is too short');
     this.uiKeys[name] = clean;
-    this.saveKeysToDisk();
+    await this.persistKeys();
     const freshProvider = cfg.create(clean);
     this.register(freshProvider);
     const info = this.getKeyInfo(name);
     return { name, enabled: freshProvider.isEnabled(), ...info };
   }
 
-  removeApiKey(name: string) {
+  async removeApiKey(name: string) {
     const cfg = this.keyedFactories[name];
     if (!cfg) throw new BadRequestException(`Provider "${name}" does not support API keys`);
     delete this.uiKeys[name];
-    this.saveKeysToDisk();
+    await this.persistKeys();
     const envVal = this.configService.get<string>(cfg.envKey);
     const freshProvider = cfg.create(envVal);
     this.register(freshProvider);

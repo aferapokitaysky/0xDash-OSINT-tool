@@ -11,6 +11,7 @@ import {
   Map as MapIcon,
   StickyNote,
   MapPin,
+  Pin,
   Sparkles,
   Link2,
   ExternalLink,
@@ -61,13 +62,20 @@ import {
   ClipboardList,
   Bot,
   Radar,
+  Filter,
 } from 'lucide-react';
+import { findPotentialEntityDuplicates, findRepeatedResultFields, suggestBoardLinks } from './board-link-suggestions';
+import { routeBoardEdges } from './board-edge-routing';
 import { Whiteboard3DModal } from './whiteboard-3d';
 import { GeoMapCard } from './geo-map-card';
 import { GlobalGeoMapModal } from './global-geo-map';
 import { CaseBriefingModal } from './case-briefing';
 import { PlaybookModal } from './playbook-modal';
-import { AiAnalystModal } from './ai-analyst-modal';
+import { CryptoTraceModal } from './crypto-trace-modal';
+import { EntityInspectorDrawer } from './entity-inspector-drawer';
+import { SmartCleanupModal } from './smart-cleanup-modal';
+import { AiAnalystModal, GeminiStarIcon, type PinnedChatItem } from './ai-analyst-modal';
+import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './crypto-badge';
 import { useBoardLiveUpdates } from '@/lib/realtime';
 import { buildMarkdownReport, buildPrintableHtmlReport, buildStix21Bundle } from './whiteboard-export';
 import {
@@ -96,7 +104,6 @@ import {
   bestAnchors,
   bezierPath,
   buildOsintQueries,
-  computeAutoLayout,
   computeClusterLayout,
   computeDegreeCentrality,
   computeRadialLayout,
@@ -139,6 +146,8 @@ interface BoardSnapshot {
   cardConfidence: Record<string, number>;
   clusters: BoardCluster[];
   strokes: BoardStroke[];
+  pinnedIds?: string[];
+  dismissedLinkKeys?: string[];
 }
 
 interface ContextMenuState {
@@ -230,6 +239,10 @@ export function OsintWhiteboard({
   const [cardConfidence, setCardConfidence] = useState<Record<string, number>>(() => graph.cardConfidence ?? {});
   const [clusters, setClusters] = useState<BoardCluster[]>(() => graph.clusters ?? []);
   const [strokes, setStrokes] = useState<BoardStroke[]>(() => graph.strokes ?? []);
+  const boardSettings = graph as InvestigationGraph & { pinnedIds?: string[]; dismissedLinkKeys?: string[] };
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() => boardSettings.pinnedIds ?? []);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>(() => boardSettings.dismissedLinkKeys ?? []);
   const [ctxConfidenceOpen, setCtxConfidenceOpen] = useState(false);
   const [ctxClusterOpen, setCtxClusterOpen] = useState(false);
   const [ctxQueriesOpen, setCtxQueriesOpen] = useState(false);
@@ -252,12 +265,56 @@ export function OsintWhiteboard({
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [view3DOpen, setView3DOpen] = useState(false);
   const [globalMapOpen, setGlobalMapOpen] = useState(false);
+  const [seenMapKeys, setSeenMapKeys] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(`osint:seen-maps:${investigation.id}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [seenSuggestionKeys, setSeenSuggestionKeys] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(`osint:seen-suggestions:${investigation.id}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiPinnedItems, setAiPinnedItems] = useState<PinnedChatItem[]>([]);
   const [playbookEntity, setPlaybookEntity] = useState<GraphNode | null>(null);
+  const [cryptoTraceEntity, setCryptoTraceEntity] = useState<GraphNode | null>(null);
+  const [inspectEntityId, setInspectEntityId] = useState<string | null>(null);
+  const [quickTracingId, setQuickTracingId] = useState<string | null>(null);
+  const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
   const [correlatingHidden, setCorrelatingHidden] = useState(false);
+
+  const pinToAiChat = useCallback((items: PinnedChatItem[]) => {
+    setAiPinnedItems((prev) => {
+      const next = [...prev];
+      for (const item of items) {
+        if (!next.some((x) => x.kind === item.kind && x.id === item.id)) {
+          next.push(item);
+        }
+      }
+      return next;
+    });
+    setAiOpen(true);
+  }, []);
   const [focusMode, setFocusMode] = useState(false);
   const [kindFilter, setKindFilter] = useState<'ALL' | 'IP' | 'DOMAIN' | 'USERNAME' | 'CRYPTO_WALLET' | 'EMAIL' | 'RISK'>('ALL');
+  const [filterBarOpen, setFilterBarOpen] = useState(false);
+  const [hiddenMenuOpen, setHiddenMenuOpen] = useState(false);
+  // Keep dense provider JSON cards folded when an entity has >= 3 reports so the graph stays compact and readable
+  const [showAllReports, setShowAllReports] = useState(false);
+  const [showAllEdgeLabels, setShowAllEdgeLabels] = useState(false);
+  const [expandedReportNodes, setExpandedReportNodes] = useState<Record<string, boolean>>({});
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [livePeers, setLivePeers] = useState(1);
   const bcRef = useRef<{ ch: BroadcastChannel; peerId: string } | null>(null);
@@ -300,6 +357,60 @@ export function OsintWhiteboard({
     staleTime: 60_000,
   });
   const correlationsMap = correlationsQuery.data?.correlations ?? {};
+
+  const watchlistsQuery = useQuery({
+    queryKey: ['watchlists'],
+    queryFn: () => api.watchlists(),
+    staleTime: 60_000,
+  });
+  const trackedWalletSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const w of watchlistsQuery.data ?? []) {
+      if (!w.isActive) continue;
+      const pat = (w.pattern ?? {}) as Record<string, unknown>;
+      const val = String(pat.value ?? pat.contains ?? pat.pattern ?? '').trim().toLowerCase();
+      if (val) s.add(val);
+    }
+    return s;
+  }, [watchlistsQuery.data]);
+
+  const aiCreatedSet = useMemo(() => new Set(graph.aiCreatedIds ?? []), [graph.aiCreatedIds]);
+
+  async function quickBranchWallet(node: GraphNode) {
+    if (quickTracingId) return;
+    setQuickTracingId(node.id);
+    const loadingId = pushNotification(`Трассировка переводов: ${node.label.slice(0, 12)}…`, 'loading', 0);
+    try {
+      const res = await api.traceCryptoWallet(investigation.id, {
+        entityId: node.id,
+        chain: 'auto',
+        direction: 'out',
+        depth: 1,
+        limit: 10,
+        stopOnKnownExchanges: true,
+      });
+      dismissNotification(loadingId);
+      if (res.counterparties.length > 0) {
+        pushNotification(
+          `${res.chain}: найдено ${res.counterparties.length} контрагентов (+${res.nodesAdded} кошельков, +${res.edgesAdded} переводов)`,
+          'success',
+          4200,
+        );
+      } else {
+        pushNotification(
+          `${res.chain}: исходящих переводов не найдено — откройте «Трек / Потоки» для выбора другой сети или входящих`,
+          'info',
+          4200,
+        );
+      }
+      onRefresh();
+    } catch (err) {
+      dismissNotification(loadingId);
+      pushNotification(err instanceof Error ? err.message : 'Ошибка трассировки кошелька', 'error', 4200);
+    } finally {
+      setQuickTracingId(null);
+    }
+  }
 
   // Undo / Redo stacks
   const [past, setPast] = useState<BoardSnapshot[]>([]);
@@ -350,10 +461,17 @@ export function OsintWhiteboard({
   } | null>(null);
   const marqueeRef = useRef<{ startX: number; startY: number; additive: boolean; baseSelection: string[] } | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const flushSaveRef = useRef<() => void>(() => {});
+  const saveVersionRef = useRef(0);
+  const pendingSaveRef = useRef<(BoardSnapshot & { snapshots: BoardSavedSnapshot[]; zoom: number; pan: { x: number; y: number } }) | null>(null);
 
   useEffect(() => {
     return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        flushSaveRef.current();
+      }
     };
   }, []);
 
@@ -432,70 +550,61 @@ export function OsintWhiteboard({
     cardConfidence,
     clusters,
     strokes,
-  }), [positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes]);
+    pinnedIds,
+    dismissedLinkKeys: dismissedSuggestions,
+  }), [positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, pinnedIds, dismissedSuggestions]);
 
   const pushHistory = useCallback(() => {
     setPast((prev) => [...prev.slice(-39), currentSnapshot()]);
     setFuture([]);
   }, [currentSnapshot]);
 
-  const scheduleSave = useCallback(
-    (next: Partial<BoardSnapshot> & { snapshots?: BoardSavedSnapshot[]; zoom?: number; pan?: { x: number; y: number } }) => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      setSaveStatus('saving');
-      saveTimerRef.current = setTimeout(async () => {
-        try {
-          await api.saveGraph(investigation.id, {
-            positions: next.positions ?? positions,
-            notes: next.notes ?? notes,
-            maps: next.maps ?? maps,
-            manualEdges: next.manualEdges ?? manualEdges,
-            hiddenIds: next.hiddenIds ?? hiddenIds,
-            cardColors: next.cardColors ?? cardColors,
-            cardConfidence: next.cardConfidence ?? cardConfidence,
-            clusters: next.clusters ?? clusters,
-            strokes: next.strokes ?? strokes,
-            snapshots: next.snapshots ?? savedSnapshots,
-            zoom: next.zoom ?? zoom,
-            pan: next.pan ?? pan,
-          });
-          bcRef.current?.ch.postMessage({ type: 'updated', peerId: bcRef.current.peerId });
-          setSaveStatus('saved');
-        } catch {
-          setSaveStatus('idle');
-        }
-      }, 650);
-    },
-    [investigation.id, positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, savedSnapshots, zoom, pan],
-  );
-
-  const saveImmediately = useCallback(
-    async (next: Partial<BoardSnapshot> & { snapshots?: BoardSavedSnapshot[]; zoom?: number; pan?: { x: number; y: number } }) => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      setSaveStatus('saving');
-      try {
-        await api.saveGraph(investigation.id, {
-          positions: next.positions ?? positions,
-          notes: next.notes ?? notes,
-          maps: next.maps ?? maps,
-          manualEdges: next.manualEdges ?? manualEdges,
-          hiddenIds: next.hiddenIds ?? hiddenIds,
-          cardColors: next.cardColors ?? cardColors,
-          cardConfidence: next.cardConfidence ?? cardConfidence,
-          clusters: next.clusters ?? clusters,
-          strokes: next.strokes ?? strokes,
-          snapshots: next.snapshots ?? savedSnapshots,
-          zoom: next.zoom ?? zoom,
-          pan: next.pan ?? pan,
-        });
-        bcRef.current?.ch.postMessage({ type: 'updated', peerId: bcRef.current.peerId });
-        setSaveStatus('saved');
-      } catch {
+  const queueSave = useCallback((payload: BoardSnapshot & { snapshots: BoardSavedSnapshot[]; zoom: number; pan: { x: number; y: number } }, version: number) => {
+    const save = saveChainRef.current.catch(() => {}).then(async () => {
+      await api.saveGraph(investigation.id, payload as unknown as Record<string, unknown>);
+      bcRef.current?.ch.postMessage({ type: 'updated', peerId: bcRef.current.peerId });
+      if (saveVersionRef.current === version) setSaveStatus('saved');
+    });
+    saveChainRef.current = save.catch(() => {
+      if (saveVersionRef.current === version) {
         setSaveStatus('idle');
+        showToast('Не удалось сохранить доску. Проверьте соединение.', 'error');
       }
-    },
-    [investigation.id, positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, savedSnapshots, zoom, pan],
-  );
+    });
+    return saveChainRef.current;
+  }, [investigation.id, showToast]);
+
+  flushSaveRef.current = () => {
+    if (pendingSaveRef.current) void queueSave(pendingSaveRef.current, saveVersionRef.current);
+  };
+
+  const prepareSave = useCallback((next: Partial<BoardSnapshot> & { snapshots?: BoardSavedSnapshot[]; zoom?: number; pan?: { x: number; y: number } }) => {
+    const current = pendingSaveRef.current ?? {
+      positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes,
+      pinnedIds, dismissedLinkKeys: dismissedSuggestions, snapshots: savedSnapshots, zoom, pan,
+    };
+    const payload = { ...current, ...next };
+    pendingSaveRef.current = payload;
+    saveVersionRef.current += 1;
+    setSaveStatus('saving');
+    return { payload, version: saveVersionRef.current };
+  }, [positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, pinnedIds, dismissedSuggestions, savedSnapshots, zoom, pan]);
+
+  const scheduleSave = useCallback((next: Partial<BoardSnapshot> & { snapshots?: BoardSavedSnapshot[]; zoom?: number; pan?: { x: number; y: number } }) => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    const pending = prepareSave(next);
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      void queueSave(pending.payload, pending.version);
+    }, 650);
+  }, [prepareSave, queueSave]);
+
+  const saveImmediately = useCallback((next: Partial<BoardSnapshot> & { snapshots?: BoardSavedSnapshot[]; zoom?: number; pan?: { x: number; y: number } }) => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+    const pending = prepareSave(next);
+    return queueSave(pending.payload, pending.version);
+  }, [prepareSave, queueSave]);
 
   const applySnapshot = useCallback((snap: BoardSnapshot) => {
     setPositions(snap.positions);
@@ -507,6 +616,8 @@ export function OsintWhiteboard({
     setCardConfidence(snap.cardConfidence ?? {});
     setClusters(snap.clusters ?? []);
     setStrokes(snap.strokes);
+    setPinnedIds(snap.pinnedIds ?? []);
+    setDismissedSuggestions(snap.dismissedLinkKeys ?? []);
     scheduleSave(snap);
   }, [scheduleSave]);
 
@@ -529,41 +640,102 @@ export function OsintWhiteboard({
   }, [future, currentSnapshot, applySnapshot, showToast]);
 
   // Derived provider result cards + auto-extracted map cards
-  const { resultCards, autoMaps } = useMemo(() => {
+  // When showAllReports is false (default), entities with >= 3 provider reports fold them behind a 1-click badge on the card
+  const { resultCards, totalResultCount, autoMaps } = useMemo(() => {
     const rCards: Array<{ id: string; entityId: string; entityValue: string; result: ProviderResult }> = [];
     const aMaps: BoardMapCard[] = [];
+    let totalRes = 0;
     for (const node of graph.nodes) {
       if (hiddenIds.includes(node.id)) continue;
-      for (const res of node.results ?? []) {
+      const visibleResults = (node.results ?? []).filter((res) => !hiddenIds.includes(`res-${res.id}`));
+      totalRes += visibleResults.length;
+      const reportsExpanded =
+        showAllReports ||
+        Boolean(expandedReportNodes[node.id]) ||
+        (expandedReportNodes[node.id] !== false && visibleResults.length <= 2);
+
+      for (const res of visibleResults) {
         const rid = `res-${res.id}`;
-        if (hiddenIds.includes(rid)) continue;
-        rCards.push({ id: rid, entityId: node.id, entityValue: node.label, result: res });
+        if (reportsExpanded) {
+          rCards.push({ id: rid, entityId: node.id, entityValue: node.label, result: res });
+        }
         const coords = extractCoords(res.data);
         if (coords) {
           const mid = `map-${res.id}`;
           if (!hiddenIds.includes(mid)) {
-            aMaps.push({ id: mid, label: coords.label || node.label, lat: coords.lat, lon: coords.lon, x: 0, y: 0, sourceNodeId: rid });
+            aMaps.push({
+              id: mid,
+              label: coords.label || node.label,
+              lat: coords.lat,
+              lon: coords.lon,
+              x: 0,
+              y: 0,
+              sourceNodeId: reportsExpanded ? rid : node.id,
+            });
           }
         }
       }
     }
-    return { resultCards: rCards, autoMaps: aMaps };
-  }, [graph.nodes, hiddenIds]);
+    return { resultCards: rCards, totalResultCount: totalRes, autoMaps: aMaps };
+  }, [graph.nodes, hiddenIds, showAllReports, expandedReportNodes]);
 
   const allMaps = useMemo(() => [...autoMaps, ...maps.filter((m) => !hiddenIds.includes(m.id))], [autoMaps, maps, hiddenIds]);
+
+  const currentMapKeys = useMemo(
+    () => allMaps.map((m) => `${m.id}:${m.lat.toFixed(4)}:${m.lon.toFixed(4)}`),
+    [allMaps],
+  );
+  const unseenMapCount = useMemo(() => {
+    if (currentMapKeys.length === 0) return 0;
+    const seen = new Set(seenMapKeys);
+    return currentMapKeys.filter((k) => !seen.has(k)).length;
+  }, [currentMapKeys, seenMapKeys]);
+
+  const markMapsSeen = useCallback(() => {
+    if (currentMapKeys.length === 0) return;
+    setSeenMapKeys((prev) => {
+      const next = Array.from(new Set([...prev, ...currentMapKeys]));
+      if (next.length === prev.length) return prev;
+      try {
+        window.localStorage.setItem(`osint:seen-maps:${investigation.id}`, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, [currentMapKeys, investigation.id]);
+
+  const openGlobalMap = useCallback(() => {
+    markMapsSeen();
+    setGlobalMapOpen(true);
+  }, [markMapsSeen]);
+
+  useEffect(() => {
+    if (globalMapOpen && unseenMapCount > 0) {
+      markMapsSeen();
+    }
+  }, [globalMapOpen, unseenMapCount, markMapsSeen]);
+
+  const repeatedFieldsByEntity = useMemo(() => {
+    const repeated = new Map<string, ReturnType<typeof findRepeatedResultFields>>();
+    for (const node of graph.nodes) {
+      repeated.set(node.id, findRepeatedResultFields((node.results ?? []).filter((result) => result.status === 'OK').map((result) => ({ provider: result.provider, fields: flattenEntries(result.data) }))));
+    }
+    return repeated;
+  }, [graph.nodes]);
 
   // Collision-free layout resolver: preserves user-placed/tidied cards & places new blocks cleanly
   const resolvedPositions = useMemo(() => {
     return resolvePositionsWithoutOverlap({
       savedPositions: positions,
       nodes: graph.nodes,
-      edges: graph.edges,
+      edges: [...graph.edges, ...manualEdges],
       resultCards,
       allMaps,
       notes,
       hiddenIds,
     });
-  }, [positions, graph.nodes, graph.edges, hiddenIds, resultCards, allMaps, notes]);
+  }, [positions, graph.nodes, graph.edges, manualEdges, hiddenIds, resultCards, allMaps, notes]);
 
   // Geometry map for Bezier anchors, hit-testing & marquee (exact CARD_DIMS matching DOM heights)
   const geometries = useMemo(() => {
@@ -590,10 +762,10 @@ export function OsintWhiteboard({
 
   // All edges
   const allEdges = useMemo(() => {
-    const list: Array<{ id: string; source: string; target: string; label?: string; manual?: boolean }> = [];
+    const list: Array<{ id: string; source: string; target: string; label?: string; manual?: boolean; sourceName?: string }> = [];
     for (const e of graph.edges) {
       if (geometries[e.source] && geometries[e.target]) {
-        list.push({ id: e.id || `${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation.replaceAll('_', ' ') });
+        list.push({ id: e.id || `${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation.replaceAll('_', ' '), sourceName: e.sourceName });
       }
     }
     for (const r of resultCards) {
@@ -608,11 +780,13 @@ export function OsintWhiteboard({
     }
     for (const e of manualEdges) {
       if (geometries[e.source] && geometries[e.target]) {
-        list.push({ id: e.id || `m-${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation, manual: true });
+        list.push({ id: e.id || `m-${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation, manual: true, sourceName: e.sourceName });
       }
     }
     return list;
   }, [graph.edges, resultCards, allMaps, manualEdges, geometries]);
+
+  const edgeRoutes = useMemo(() => routeBoardEdges(allEdges, geometries), [allEdges, geometries]);
 
   // Mutations
   const addEntityMut = useMutation({
@@ -651,10 +825,36 @@ export function OsintWhiteboard({
 
       const nextPos = { ...resolvedPositions, [created.entity.id]: spot };
       const nextEdges = fromId ? addUniqueEdge(manualEdges, fromId, created.entity.id, 'linked') : manualEdges;
+      const nextHidden = hiddenIds.filter((id) => id !== created.entity.id);
       setPositions(nextPos);
       setManualEdges(nextEdges);
+      if (nextHidden.length !== hiddenIds.length) {
+        setHiddenIds(nextHidden);
+      }
+      if (kindFilter !== 'ALL' && kindFilter !== 'RISK' && kindFilter !== created.entity.kind) {
+        setKindFilter('ALL');
+      }
       setSelectedIds([created.entity.id]);
-      scheduleSave({ positions: nextPos, manualEdges: nextEdges });
+      scheduleSave({ positions: nextPos, manualEdges: nextEdges, hiddenIds: nextHidden });
+
+      // Optimistically insert the new node into the cached graph so it appears immediately
+      queryClient.setQueryData<InvestigationGraph>(['graph', investigation.id], (old) => {
+        const base = old ?? { nodes: [], edges: [] };
+        if (base.nodes.some((n) => n.id === created.entity.id)) return base;
+        const optimisticNode: GraphNode = {
+          id: created.entity.id,
+          kind: created.entity.kind,
+          label: created.entity.value,
+          riskScore: created.entity.riskScore ?? 0,
+          results: [],
+          findings: [],
+        };
+        return {
+          ...base,
+          nodes: [...base.nodes, optimisticNode],
+        };
+      });
+
       pushNotification(`Добавлена карточка ${created.entity.kind}: ${created.entity.value}`, 'success', 2800);
       setNewValue('');
       setAddTargetPos(null);
@@ -663,6 +863,10 @@ export function OsintWhiteboard({
       queryClient.invalidateQueries({ queryKey: ['graph', investigation.id] });
       queryClient.invalidateQueries({ queryKey: ['case-entities', investigation.id] });
       queryClient.invalidateQueries({ queryKey: ['timeline', investigation.id] });
+      onRefresh();
+    },
+    onError: (err) => {
+      pushNotification(err instanceof Error ? err.message : 'Не удалось добавить индикатор', 'error', 4000);
     },
   });
 
@@ -992,23 +1196,6 @@ export function OsintWhiteboard({
     showToast('Выровнено по сетке');
   }, [selectedIds, geometries, pushHistory, resolvedPositions, scheduleSave, showToast]);
 
-  const autoLayout = useCallback(() => {
-    pushHistory();
-    const nextPos = computeAutoLayout({
-      nodes: graph.nodes,
-      edges: graph.edges,
-      resultCards,
-      allMaps,
-      notes,
-      hiddenIds,
-    });
-    setPositions(nextPos);
-    setPan({ x: 80, y: 60 });
-    setZoom(0.92);
-    scheduleSave({ positions: nextPos, pan: { x: 80, y: 60 }, zoom: 0.92 });
-    showToast('Доска выровнена');
-  }, [pushHistory, graph.nodes, graph.edges, hiddenIds, resultCards, allMaps, notes, scheduleSave, showToast]);
-
   const fitToView = useCallback((onlySelected = false) => {
     const cards = onlySelected && selectedIds.length > 0
       ? selectedIds.map((id) => geometries[id]).filter(Boolean)
@@ -1067,7 +1254,8 @@ export function OsintWhiteboard({
         const b = geometries[edge.target];
         if (!a || !b) return '';
         const { x1, y1, x2, y2, axis } = bestAnchors(a, b);
-        return `<path d="${bezierPath(x1, y1, x2, y2, axis)}" fill="none" stroke="#98aee2" stroke-opacity="0.55" stroke-width="1.6"/>`;
+        const path = edgeRoutes[edge.id]?.path ?? bezierPath(x1, y1, x2, y2, axis);
+        return `<path d="${path}" fill="none" stroke="#98aee2" stroke-opacity="0.55" stroke-width="1.6"/>`;
       })
       .join('');
     const cardRects = cards
@@ -1111,19 +1299,18 @@ export function OsintWhiteboard({
     showToast('Подпись связи обновлена');
   }
 
-  // Native non-passive wheel listener to prevent browser warning on zoom
+  // Figma-grade Mac trackpad + mouse wheel + Safari pinch gesture navigation
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    function handleWheel(e: WheelEvent) {
-      if ((e.target as HTMLElement | null)?.closest('.wb-scroll')) return;
-      e.preventDefault();
+
+    function zoomAtPoint(clientX: number, clientY: number, scaleFactor: number) {
       const rect = el!.getBoundingClientRect();
-      const factor = e.deltaY < 0 ? 1.09 : 0.92;
+      const clampedFactor = Math.max(0.5, Math.min(2.0, scaleFactor));
       setZoom((prevZoom) => {
-        const nextZoom = Math.max(0.25, Math.min(2.2, prevZoom * factor));
-        const mx = e.clientX - rect.left;
-        const my = e.clientY - rect.top;
+        const nextZoom = Math.max(0.2, Math.min(2.5, prevZoom * clampedFactor));
+        const mx = clientX - rect.left;
+        const my = clientY - rect.top;
         setPan((prevPan) => ({
           x: mx - ((mx - prevPan.x) / prevZoom) * nextZoom,
           y: my - ((my - prevPan.y) / prevZoom) * nextZoom,
@@ -1131,8 +1318,74 @@ export function OsintWhiteboard({
         return nextZoom;
       });
     }
+
+    function handleWheel(e: WheelEvent) {
+      if ((e.target as HTMLElement | null)?.closest('.wb-scroll')) return;
+      e.preventDefault();
+
+      // Pinch-to-zoom on Mac/precision trackpad sets ctrlKey=true; Cmd+scroll also zooms
+      if (e.ctrlKey || e.metaKey) {
+        const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        const factor = Math.exp(-delta * 0.01);
+        zoomAtPoint(e.clientX, e.clientY, factor);
+        return;
+      }
+
+      // Classic discrete line-mode mouse wheel zooms around cursor
+      if (e.deltaMode !== 0) {
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        zoomAtPoint(e.clientX, e.clientY, factor);
+        return;
+      }
+
+      // Shift + 2-finger trackpad scroll pans smoothly
+      if (e.shiftKey) {
+        setPan((prevPan) => ({
+          x: prevPan.x - e.deltaX,
+          y: prevPan.y - e.deltaY,
+        }));
+        return;
+      }
+
+      // Default Mac trackpad 2-finger vertical scroll: smooth zoom around cursor
+      if (Math.abs(e.deltaY) > 0.01) {
+        const factor = Math.max(0.86, Math.min(1.16, Math.exp(-e.deltaY * 0.0045)));
+        zoomAtPoint(e.clientX, e.clientY, factor);
+      }
+    }
+
+    // Native Safari trackpad pinch gesture events (prevents full-page browser zoom)
+    let lastGestureScale = 1;
+    function handleGestureStart(e: Event) {
+      e.preventDefault();
+      lastGestureScale = (e as unknown as { scale?: number }).scale || 1;
+    }
+    function handleGestureChange(e: Event) {
+      e.preventDefault();
+      const ge = e as unknown as { scale?: number; clientX?: number; clientY?: number };
+      const scale = ge.scale || 1;
+      const ratio = scale / (lastGestureScale || 1);
+      lastGestureScale = scale;
+      const rect = el!.getBoundingClientRect();
+      const cx = typeof ge.clientX === 'number' && ge.clientX > 0 ? ge.clientX : rect.left + rect.width / 2;
+      const cy = typeof ge.clientY === 'number' && ge.clientY > 0 ? ge.clientY : rect.top + rect.height / 2;
+      zoomAtPoint(cx, cy, ratio);
+    }
+    function handleGestureEnd(e: Event) {
+      e.preventDefault();
+      lastGestureScale = 1;
+    }
+
     el.addEventListener('wheel', handleWheel, { passive: false });
-    return () => el.removeEventListener('wheel', handleWheel);
+    el.addEventListener('gesturestart', handleGestureStart, { passive: false } as AddEventListenerOptions);
+    el.addEventListener('gesturechange', handleGestureChange, { passive: false } as AddEventListenerOptions);
+    el.addEventListener('gestureend', handleGestureEnd, { passive: false } as AddEventListenerOptions);
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+      el.removeEventListener('gesturestart', handleGestureStart);
+      el.removeEventListener('gesturechange', handleGestureChange);
+      el.removeEventListener('gestureend', handleGestureEnd);
+    };
   }, []);
   // Global keyboard shortcuts
   useEffect(() => {
@@ -1159,6 +1412,7 @@ export function OsintWhiteboard({
         setView3DOpen(false);
         setGlobalMapOpen(false);
         setBriefingOpen(false);
+        setInspectEntityId(null);
         setLayoutMenuOpen(false);
         setHighlightedPath(null);
         setSelectedIds([]);
@@ -1228,8 +1482,12 @@ export function OsintWhiteboard({
     setContextMenu(null);
     setDropSpawnMenu(null);
 
+    // Never hijack right-click on cards/edges — let their own onContextMenu fire cleanly
+    if (e.button === 2 && e.target !== e.currentTarget) return;
+
     if (e.button === 1 || e.button === 2 || (e.button === 0 && effectiveTool === 'pan')) {
-      if (e.button === 1) e.preventDefault();
+      if (e.button !== 2) e.preventDefault();
+      window.getSelection()?.removeAllRanges();
       panDragRef.current = { startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y, button: e.button, moved: false };
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
@@ -1240,6 +1498,8 @@ export function OsintWhiteboard({
     const world = screenToWorld(e.clientX, e.clientY);
 
     if (e.button === 0 && effectiveTool === 'draw') {
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
       const stroke: BoardStroke = { id: `str-${Date.now()}`, color: penColor, width: 2.5, points: [[world.x, world.y]] };
       setActiveStroke(stroke);
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1247,12 +1507,20 @@ export function OsintWhiteboard({
     }
 
     if (e.button === 0) {
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
       setConnectingFrom(null);
       setSelectedEdgeId(null);
-      const additive = e.shiftKey;
-      if (!additive) setSelectedIds([]);
-      marqueeRef.current = { startX: world.x, startY: world.y, additive, baseSelection: additive ? selectedIds : [] };
-      setMarquee({ x1: world.x, y1: world.y, x2: world.x, y2: world.y });
+      // Shift + LMB drag on empty canvas performs marquee box-selection;
+      // plain LMB drag on empty canvas grabs & pans the board (ideal for Mac trackpad click-drag)
+      if (e.shiftKey) {
+        marqueeRef.current = { startX: world.x, startY: world.y, additive: true, baseSelection: selectedIds };
+        setMarquee({ x1: world.x, y1: world.y, x2: world.x, y2: world.y });
+        e.currentTarget.setPointerCapture(e.pointerId);
+        return;
+      }
+      setSelectedIds([]);
+      panDragRef.current = { startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y, button: e.button, moved: false };
       e.currentTarget.setPointerCapture(e.pointerId);
     }
   }
@@ -1396,7 +1664,11 @@ export function OsintWhiteboard({
   function startCardDrag(e: React.PointerEvent, id: string) {
     if (e.button === 2) return;
     if (effectiveTool === 'pan' || effectiveTool === 'draw') return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('input, textarea, select, button, a, .wb-selectable')) return;
+    e.preventDefault();
     e.stopPropagation();
+    window.getSelection()?.removeAllRanges();
     setContextMenu(null);
     setDropSpawnMenu(null);
     setSelectedEdgeId(null);
@@ -1440,6 +1712,11 @@ export function OsintWhiteboard({
       origins[sid] = resolvedPositions[sid] ?? { x: 100, y: 100 };
     }
     groupDragRef.current = { startX: e.clientX, startY: e.clientY, origins, moved: false };
+    try {
+      containerRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if synthetic event
+    }
   }
 
   function onCardContextMenu(e: React.MouseEvent, id: string) {
@@ -1554,38 +1831,36 @@ export function OsintWhiteboard({
   }
 
   async function runPivot(entityId: string) {
+    if (pivotBusyId) return;
     setPivotBusyId(entityId);
-    const beforeResCount = graph.nodes.reduce((s, n) => s + (n.results?.length ?? 0), 0);
-    const beforeNodeCount = graph.nodes.length;
-    const loadingId = pushNotification('Pivot Playbook: глубокий скан узла и связей…', 'loading', 0);
+    const loadingId = pushNotification('Pivot: запуск проверок связанных карточек…', 'loading', 0);
     try {
-      const res = await api.runPivotPlaybook(investigation.id, entityId);
-      await new Promise((r) => setTimeout(r, 3200));
-      let fresh: InvestigationGraph | null = null;
-      try {
-        fresh = await api.graph(investigation.id);
-        queryClient.setQueryData(['graph', investigation.id], fresh);
-      } catch {
-        // fallback
+      const result = await api.runPivotPlaybook(investigation.id, entityId);
+      if (!result.jobs.length) {
+        dismissNotification(loadingId);
+        pushNotification(result.failedEntityIds.length ? 'Не удалось запустить проверки Pivot.' : 'Pivot: доступные проверки недавно выполнялись или отсутствуют.', result.failedEntityIds.length ? 'error' : 'info', 4500);
+        return;
       }
+      let pending = result.jobs.map((job) => job.jobId);
+      let failed = result.failedEntityIds.length;
+      const deadline = Date.now() + 60_000;
+      while (pending.length && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        const statuses = await Promise.allSettled(pending.map((jobId) => api.enrichmentStatus(jobId)));
+        pending = pending.filter((_, index) => {
+          const status = statuses[index];
+          if (status.status === 'rejected') return true;
+          if (status.value.state === 'failed') { failed += 1; return false; }
+          if (status.value.state === 'completed') { failed += status.value.result?.errorCount ?? 0; return false; }
+          return true;
+        });
+      }
+      await queryClient.invalidateQueries({ queryKey: ['graph', investigation.id] });
       onRefresh();
       dismissNotification(loadingId);
-      if (fresh) {
-        const addedRes = Math.max(0, fresh.nodes.reduce((s, n) => s + (n.results?.length ?? 0), 0) - beforeResCount);
-        const addedNodes = Math.max(0, fresh.nodes.length - beforeNodeCount);
-        if (addedRes === 0 && addedNodes === 0) {
-          pushNotification(`Pivot Playbook (${res.queuedCount} узлов): новых записей пока не найдено (0)`, 'info', 4200);
-        } else {
-          pushNotification(
-            `Pivot Playbook: найдено +${addedRes} ${pluralRu(addedRes, 'запись', 'записи', 'записей')}, +${addedNodes} ${pluralRu(addedNodes, 'карточка', 'карточки', 'карточек')}`,
-            'success',
-            4500,
-          );
-        }
-      } else {
-        pushNotification(`Pivot Playbook: запущено обогащение для ${res.queuedCount} узлов`, 'success', 3800);
-      }
-      setTimeout(() => onRefresh(), 3500);
+      if (pending.length) pushNotification(`Pivot: ${pending.length} проверок ещё выполняются. Обновите доску позже.`, 'info', 6000);
+      else if (failed) pushNotification(`Pivot завершён: ${failed} проверок завершились ошибкой.`, 'error', 6000);
+      else pushNotification(`Pivot: проверки завершены для ${result.queuedCount} карточек.`, 'success', 4500);
     } catch (err) {
       dismissNotification(loadingId);
       pushNotification(`Ошибка Pivot: ${(err as Error).message}`, 'error', 4000);
@@ -1685,20 +1960,41 @@ export function OsintWhiteboard({
     pushHistory();
     const nextPos = computeTidyLayout({
       nodes: graph.nodes,
-      edges: graph.edges,
+      edges: [...graph.edges, ...manualEdges],
       resultCards,
       allMaps,
       notes,
       hiddenIds,
+      fixedPositions: Object.fromEntries([
+        ...notes.map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
+        ...pinnedIds.filter((id) => resolvedPositions[id]).map((id) => [id, resolvedPositions[id]] as const),
+      ]),
+      dimensions: Object.fromEntries(Array.from(containerRef.current?.querySelectorAll<HTMLElement>('[data-board-card-id]') ?? []).map((element) => [element.dataset.boardCardId!, { w: element.offsetWidth, h: element.offsetHeight }])),
     });
-    setPositions(nextPos);
-    void saveImmediately({ positions: nextPos });
-    setTimeout(() => fitToView(false), 60);
+    const mergedPositions = { ...positions, ...nextPos };
+    setPositions(mergedPositions);
+    const rect = containerRef.current?.getBoundingClientRect();
+    const arranged = Object.entries(nextPos).map(([id, position]) => ({ ...geometries[id], ...position })).filter((card) => card.w && card.h);
+    if (rect && arranged.length) {
+      const minX = Math.min(...arranged.map((card) => card.x));
+      const minY = Math.min(...arranged.map((card) => card.y));
+      const maxX = Math.max(...arranged.map((card) => card.x + card.w));
+      const maxY = Math.max(...arranged.map((card) => card.y + card.h));
+      const nextZoom = Math.max(0.25, Math.min(1.15, rect.width / (maxX - minX + 180), rect.height / (maxY - minY + 180)));
+      const nextPan = { x: rect.width / 2 - (minX + maxX) / 2 * nextZoom, y: rect.height / 2 - (minY + maxY) / 2 * nextZoom };
+      setZoom(nextZoom);
+      setPan(nextPan);
+      void saveImmediately({ positions: mergedPositions, zoom: nextZoom, pan: nextPan });
+    } else {
+      void saveImmediately({ positions: mergedPositions });
+    }
     const total = Object.keys(nextPos).length;
-    pushNotification(`Доска приведена в порядок: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}`, 'success', 3000);
+    const matches = linkSuggestions.length + potentialDuplicates.length;
+    const details = matches ? ` · Возможных совпадений: ${matches}` : '';
+    pushNotification(`Доска приведена в порядок: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}${details}`, 'success', 4200);
   }
 
-  function applyLayoutMode(mode: 'hierarchy' | 'radial' | 'cluster' | 'tidy') {
+  function applyLayoutMode(mode: 'radial' | 'cluster' | 'tidy') {
     if (mode === 'tidy') {
       tidyBoard();
       setLayoutMenuOpen(false);
@@ -1706,21 +2002,42 @@ export function OsintWhiteboard({
     }
     pushHistory();
     const visibleIds = Object.keys(geometries);
-    const allEdges = [...graph.edges, ...manualEdges];
+    const dimensions = Object.fromEntries(Array.from(containerRef.current?.querySelectorAll<HTMLElement>('[data-board-card-id]') ?? []).map((element) => [element.dataset.boardCardId!, { w: element.offsetWidth, h: element.offsetHeight }]));
     let nextPos: Record<string, { x: number; y: number }>;
     if (mode === 'radial') {
-      nextPos = computeRadialLayout(visibleIds, allEdges, primarySelectedId ?? undefined);
+      nextPos = computeRadialLayout(visibleIds, allEdges, primarySelectedId ?? undefined, dimensions);
       showToast('Радиальная раскладка применена');
     } else if (mode === 'cluster') {
-      nextPos = computeClusterLayout(visibleIds, clusters);
+      nextPos = computeClusterLayout(visibleIds, clusters, allEdges, dimensions);
       showToast('Раскладка по кластерам применена');
     } else {
-      autoLayout();
-      setLayoutMenuOpen(false);
       return;
     }
-    setPositions((prev) => ({ ...prev, ...nextPos }));
-    void saveImmediately({ positions: { ...positions, ...nextPos } });
+    const fixedIds = new Set([...pinnedIds, ...notes.map((note) => note.id)]);
+    const occupied = Object.values(geometries).filter((card) => fixedIds.has(card.id)).map(({ x, y, w, h }) => ({ x, y, w, h }));
+    const adjusted = { ...positions };
+    for (const card of Object.values(geometries)) {
+      if (fixedIds.has(card.id)) {
+        adjusted[card.id] = { x: card.x, y: card.y };
+        continue;
+      }
+      const desired = nextPos[card.id] ?? { x: card.x, y: card.y };
+      const spot = findFreeSpot(desired, card.w, card.h, occupied, 36, 8, 'vertical');
+      adjusted[card.id] = spot;
+      occupied.push({ ...spot, w: card.w, h: card.h });
+    }
+    setPositions(adjusted);
+    const rect = containerRef.current?.getBoundingClientRect();
+    const arranged = Object.values(geometries).map((card) => ({ ...card, ...adjusted[card.id], ...(dimensions[card.id] ?? {}) }));
+    if (rect && arranged.length) {
+      const minX = Math.min(...arranged.map((card) => card.x)), minY = Math.min(...arranged.map((card) => card.y));
+      const maxX = Math.max(...arranged.map((card) => card.x + card.w)), maxY = Math.max(...arranged.map((card) => card.y + card.h));
+      const scale = Math.max(0.25, Math.min(1.15, rect.width / (maxX - minX + 180), rect.height / (maxY - minY + 180)));
+      const nextPan = { x: rect.width / 2 - (minX + maxX) / 2 * scale, y: rect.height / 2 - (minY + maxY) / 2 * scale };
+      setZoom(scale);
+      setPan(nextPan);
+      void saveImmediately({ positions: adjusted, zoom: scale, pan: nextPan });
+    } else void saveImmediately({ positions: adjusted });
     setLayoutMenuOpen(false);
   }
 
@@ -1732,7 +2049,7 @@ export function OsintWhiteboard({
       createdAt: new Date().toISOString(),
       nodeCount: Object.keys(geometries).length,
       edgeCount: graph.edges.length + manualEdges.length,
-      state: { positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes },
+      state: currentSnapshot(),
     };
     const next = [snap, ...savedSnapshots].slice(0, 20);
     setSavedSnapshots(next);
@@ -1776,14 +2093,94 @@ export function OsintWhiteboard({
     setSearchOpen(false);
   }
 
+  const linkSuggestions = useMemo(() => suggestBoardLinks(
+    graph.nodes.filter((node) => !hiddenIds.includes(node.id)),
+    [...graph.edges, ...manualEdges],
+  ).filter((suggestion) => !dismissedSuggestions.includes(suggestion.key)), [graph.nodes, graph.edges, hiddenIds, manualEdges, dismissedSuggestions]);
+  const potentialDuplicates = useMemo(() => findPotentialEntityDuplicates(graph.nodes.filter((node) => !hiddenIds.includes(node.id))).filter((item) => !dismissedSuggestions.includes(item.key)), [graph.nodes, hiddenIds, dismissedSuggestions]);
+
+  function dismissSuggestion(key: string) {
+    const next = [...dismissedSuggestions, key];
+    setDismissedSuggestions(next);
+    void saveImmediately({ dismissedLinkKeys: next });
+  }
+
   const accentBorder = (id: string) => ACCENT_COLORS.find((c) => c.id === cardColors[id])?.border ?? '';
   const selectedEntityNodes = useMemo(() => graph.nodes.filter((n) => selectedSet.has(n.id)), [graph.nodes, selectedSet]);
   const isDropHover = (id: string) => dragConnect?.hoverTargetId === id;
 
   return (
-    <div className="relative h-screen w-full overflow-hidden bg-[#0a0a0c] select-none">
+    <div className="relative flex h-screen w-full overflow-hidden bg-[#0a0a0c] select-none">
+      {/* Left Docked Full-Height Gemini AI Split Pane (Antigravity-style: zero overlap with board controls) */}
+      <AiAnalystModal
+        open={aiOpen}
+        investigationId={investigation.id}
+        investigationTitle={investigation.title}
+        nodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
+        clusters={clusters}
+        selectedIds={selectedIds}
+        pinnedItems={aiPinnedItems}
+        onPinItems={pinToAiChat}
+        onUnpinItem={(kind, id) =>
+          setAiPinnedItems((prev) => prev.filter((p) => !(p.kind === kind && p.id === id)))
+        }
+        onClearPins={() => setAiPinnedItems([])}
+        onAddNote={(title, body) => {
+          const id = `note-${Date.now()}`;
+          const spot = { x: Math.round((-pan.x + 260) / zoom), y: Math.round((-pan.y + 180) / zoom) };
+          const newNote: BoardNote = { id, title, body, x: spot.x, y: spot.y, color: '#6c8cd5' };
+          const nextNotes = [...notes, newNote];
+          setNotes(nextNotes);
+          saveImmediately({ notes: nextNotes });
+          showToast('AI-сводка добавлена на доску как заметка', 'success');
+        }}
+        onBoardMutated={() => {
+          onRefresh();
+          showToast('AI-ассистент обновил доску', 'success');
+        }}
+        onClose={() => setAiOpen(false)}
+      />
+
+      {/* Main Whiteboard Workspace Pane (all toolbars stay inside this pane and never overlap the chat) */}
+      <div className="relative flex-1 min-w-0 h-full overflow-hidden">
+      {suggestionsOpen && (
+        <section role="dialog" aria-label="Возможные связи" className="absolute right-5 top-16 z-40 max-h-[65vh] w-[min(26rem,90%)] overflow-y-auto rounded-2xl border border-white/10 bg-[#1b1b20] p-4 text-sm text-zinc-200 shadow-2xl">
+          <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold text-white">Проверка совпадений ({linkSuggestions.length + potentialDuplicates.length})</h2><button type="button" aria-label="Закрыть" onClick={() => setSuggestionsOpen(false)}><X className="h-4 w-4" /></button></div>
+          <p className="mb-3 text-xs text-zinc-400">Совпадение значения в результате провайдера. Проверьте контекст перед добавлением.</p>
+          {linkSuggestions.length === 0 && potentialDuplicates.length === 0 && <p className="text-xs text-zinc-400">Новых совпадений нет.</p>}
+          {potentialDuplicates.map((item) => <div key={item.key} className="mb-2 rounded-xl border border-amber-400/20 p-3"><p className="font-medium text-amber-200">Похожие названия организаций</p><p className="mt-1 break-words text-xs text-zinc-300">{item.firstLabel} · {item.secondLabel}</p><p className="mt-1 text-xs text-zinc-400">Проверьте, относятся ли карточки к одной организации. Автоматического объединения нет.</p><div className="mt-2 flex gap-2"><button type="button" onClick={() => {
+              const first = geometries[item.firstId];
+              const second = geometries[item.secondId];
+              const rect = containerRef.current?.getBoundingClientRect();
+              if (first && second && rect) {
+                const minX = Math.min(first.x, second.x), minY = Math.min(first.y, second.y);
+                const maxX = Math.max(first.x + first.w, second.x + second.w), maxY = Math.max(first.y + first.h, second.y + second.h);
+                const scale = Math.max(0.25, Math.min(1, rect.width / (maxX - minX + 160), rect.height / (maxY - minY + 160)));
+                setZoom(scale);
+                setPan({ x: rect.width / 2 - (minX + maxX) / 2 * scale, y: rect.height / 2 - (minY + maxY) / 2 * scale });
+              }
+              setSelectedIds([item.firstId, item.secondId]);
+              setSuggestionsOpen(false);
+            }} className="rounded-lg bg-white/10 px-2 py-1 text-xs">Показать карточки</button><button type="button" onClick={() => dismissSuggestion(item.key)} className="rounded-lg bg-white/10 px-2 py-1 text-xs">Отклонить</button></div></div>)}
+          {linkSuggestions.map((item) => (
+            <div key={item.key} className="mb-2 rounded-xl border border-white/10 p-3">
+              <p className="break-words font-medium">{graph.nodes.find((node) => node.id === item.source)?.label} → {item.value}</p>
+              {item.sharedValue && <p className="mt-1 break-all text-xs text-amber-200">Общее значение: {item.sharedValue}. Это совпадение не подтверждает общего владельца.</p>}
+              <p className="mt-1 break-words text-xs text-zinc-400">{item.provider} · {item.field} · {item.fetchedAt}</p>
+              {item.supportingSource && <p className="mt-1 break-words text-xs text-zinc-400">{item.supportingSource.provider} · {item.supportingSource.field} · {item.supportingSource.fetchedAt}</p>}
+              <div className="mt-2 flex gap-2"><button type="button" className="rounded-lg bg-[#6c8cd5] px-2 py-1 text-xs text-white" onClick={() => {
+                const candidate = addUniqueEdge(manualEdges, item.source, item.target, 'совпадение значения');
+                const next = candidate.map((edge, index) => index === candidate.length - 1 && candidate.length > manualEdges.length ? { ...edge, sourceName: `${item.provider} · ${item.field} · ${item.fetchedAt}${item.supportingSource ? `; ${item.supportingSource.provider} · ${item.supportingSource.field} · ${item.supportingSource.fetchedAt}; ${item.sharedValue}` : ''}` } : edge);
+                pushHistory();
+                setManualEdges(next);
+                void saveImmediately({ manualEdges: next });
+              }}>Добавить связь</button><button type="button" className="rounded-lg bg-white/10 px-2 py-1 text-xs" onClick={() => dismissSuggestion(item.key)}>Отклонить</button></div>
+            </div>
+          ))}
+        </section>
+      )}
       {/* Top Slim Board Header */}
-      <header className="pointer-events-none fixed left-0 right-0 top-0 z-30 flex h-12 items-center justify-between px-4 lg:pl-[260px]">
+      <header className="pointer-events-none absolute left-0 right-0 top-0 z-30 flex h-12 items-center justify-between px-4">
         <div className="pointer-events-auto flex items-center gap-1.5">
           <div className="liquid-glass flex items-center gap-0.5 rounded-full p-1">
             <button onClick={undo} disabled={past.length === 0} title="Отменить (Ctrl+Z)" className="rounded-full p-1.5 text-zinc-400 transition hover:bg-white/10 hover:text-white disabled:opacity-30">
@@ -1793,15 +2190,132 @@ export function OsintWhiteboard({
               <Redo2 className="h-3.5 w-3.5" />
             </button>
           </div>
-          {hiddenIds.length > 0 && (
-            <button
-              onClick={() => { pushHistory(); setHiddenIds([]); scheduleSave({ hiddenIds: [] }); }}
-              className="liquid-glass rounded-full px-2.5 py-1 text-[11px] text-zinc-300 transition hover:text-white"
-            >
-              Показать скрытые ({hiddenIds.length})
-            </button>
-          )}
+          {(() => {
+            const hiddenItems = hiddenIds
+              .map((hid) => {
+                const node = graph.nodes.find((n) => n.id === hid);
+                if (node) return { id: hid, badge: node.kind, label: node.label };
+                if (hid.startsWith('res-')) {
+                  const rawId = hid.slice(4);
+                  for (const n of graph.nodes) {
+                    const r = (n.results ?? []).find((res) => res.id === rawId);
+                    if (r) return { id: hid, badge: 'Отчёт', label: `${r.provider} · ${n.label}` };
+                  }
+                }
+                if (hid.startsWith('map-')) {
+                  return { id: hid, badge: 'Карта', label: 'Карта геолокации' };
+                }
+                return null;
+              })
+              .filter((x): x is { id: string; badge: string; label: string } => Boolean(x));
+
+            if (hiddenItems.length === 0) return null;
+            return (
+              <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => setHiddenMenuOpen((v) => !v)}
+                  title="Управление скрытыми элементами доски"
+                  className={`liquid-glass inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] transition ${
+                    hiddenMenuOpen ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  <span>Скрытые ({hiddenItems.length})</span>
+                  <ChevronDown className={`h-3 w-3 transition-transform ${hiddenMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {hiddenMenuOpen && (
+                  <div className="liquid-glass-pill animate-scale-up absolute left-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-white/[0.1] bg-[#16161c]/98 p-2 shadow-2xl">
+                    <div className="mb-1.5 flex items-center justify-between px-1.5">
+                      <span className="text-[10.5px] font-semibold text-zinc-200">
+                        Скрытые элементы ({hiddenItems.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          pushHistory();
+                          setHiddenIds([]);
+                          setHiddenMenuOpen(false);
+                          scheduleSave({ hiddenIds: [] });
+                          showToast('Все скрытые элементы возвращены на доску');
+                        }}
+                        className="text-[10.5px] font-medium text-[#98aee2] hover:text-white"
+                      >
+                        Вернуть все
+                      </button>
+                    </div>
+                    <div className="wb-scroll max-h-52 space-y-1 overflow-y-auto">
+                      {hiddenItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="mr-1.5 rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[9px] text-zinc-400">
+                              {item.badge}
+                            </span>
+                            <span className="truncate font-mono text-zinc-200">{item.label}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              pushHistory();
+                              const next = hiddenIds.filter((x) => x !== item.id);
+                              setHiddenIds(next);
+                              if (next.length === 0) setHiddenMenuOpen(false);
+                              scheduleSave({ hiddenIds: next });
+                              showToast(`Возвращено: ${item.label}`);
+                            }}
+                            className="shrink-0 rounded-md bg-[#6c8cd5]/20 px-2 py-0.5 text-[10px] font-medium text-[#c7d6f5] transition hover:bg-[#6c8cd5]/35 hover:text-white"
+                          >
+                            Вернуть
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
+
+        {(linkSuggestions.length > 0 || potentialDuplicates.length > 0) && (() => {
+          const allSugKeys = [
+            ...linkSuggestions.map((s) => s.key),
+            ...potentialDuplicates.map((d) => d.key),
+          ];
+          const seenSet = new Set(seenSuggestionKeys);
+          const unseenSug = allSugKeys.filter((k) => !seenSet.has(k)).length;
+          const openSuggestions = () => {
+            const next = Array.from(new Set([...seenSuggestionKeys, ...allSugKeys]));
+            setSeenSuggestionKeys(next);
+            try {
+              window.localStorage.setItem(`osint:seen-suggestions:${investigation.id}`, JSON.stringify(next));
+            } catch {
+              // ignore storage errors
+            }
+            setSuggestionsOpen(true);
+          };
+          return (
+            <button
+              type="button"
+              onClick={openSuggestions}
+              title={`Найденные совпадения и дубликаты (${allSugKeys.length})`}
+              className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition ${
+                unseenSug > 0
+                  ? 'border-[#6c8cd5]/40 bg-[#222a3c] text-[#c7d6f5] hover:bg-[#2a344b]'
+                  : 'border-white/[0.08] bg-[#141418]/80 text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200'
+              }`}
+            >
+              <span>Совпадения</span>
+              {unseenSug > 0 && (
+                <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#6c8cd5] px-1 font-mono text-[10px] font-bold text-white">
+                  {unseenSug}
+                </span>
+              )}
+            </button>
+          );
+        })()}
 
         <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/[0.07] bg-[#141418]/80 px-4 py-1.5 backdrop-blur-xl">
           <span className="text-[11px] text-zinc-500">Доска:</span>
@@ -1866,7 +2380,7 @@ export function OsintWhiteboard({
 
       {/* Multi-select floating bulk action bar */}
       {selectedIds.length > 1 && (
-        <div className="fixed top-14 left-1/2 z-30 -translate-x-1/2 lg:ml-[110px]">
+        <div className="absolute top-14 left-1/2 z-30 -translate-x-1/2">
           <div className="liquid-glass-pill flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-zinc-200">
             <Layers className="h-3.5 w-3.5 text-[#5b8def]" />
             <span className="font-medium">Выделено: {selectedIds.length}</span>
@@ -1938,11 +2452,9 @@ export function OsintWhiteboard({
             void handleFileIntelUpload(file, world);
           }
         }}
-        className={`relative h-full w-full ${fileDragOver ? 'ring-2 ring-inset ring-[#6c8cd5]' : ''} ${isMoving ? 'wb-moving' : ''} ${effectiveTool === 'pan'
-            ? 'cursor-grab active:cursor-grabbing'
-            : effectiveTool === 'connect' || connectingFrom || dragConnect || effectiveTool === 'draw'
-              ? 'cursor-crosshair'
-              : 'cursor-default'
+        className={`wb-canvas select-none relative h-full w-full overscroll-none touch-none ${fileDragOver ? 'ring-2 ring-inset ring-[#6c8cd5]' : ''} ${isMoving ? 'wb-moving' : ''} ${effectiveTool === 'connect' || connectingFrom || dragConnect || effectiveTool === 'draw'
+            ? 'cursor-crosshair'
+            : 'cursor-grab active:cursor-grabbing'
           }`}
         style={{
           backgroundColor: '#141416',
@@ -1981,19 +2493,21 @@ export function OsintWhiteboard({
               <path d={strokeToSvgPath(activeStroke.points)} fill="none" stroke={activeStroke.color} strokeWidth={activeStroke.width} strokeLinecap="round" strokeLinejoin="round" opacity={0.9} />
             )}
 
-            {/* Bezier edges */}
+            {/* Связи обходят остальные карточки доски. */}
             {allEdges.map((edge) => {
               const a = geometries[edge.source];
               const b = geometries[edge.target];
               if (!a || !b) return null;
               const { x1, y1, x2, y2, axis } = bestAnchors(a, b);
-              const d = bezierPath(x1, y1, x2, y2, axis);
+              const route = edgeRoutes[edge.id];
+              const d = route?.path ?? bezierPath(x1, y1, x2, y2, axis);
               const isPathEdge = Boolean(highlightedPath?.edgeIds.includes(edge.id));
               const isHighlighted = isPathEdge || selectedSet.has(edge.source) || selectedSet.has(edge.target) || selectedEdgeId === edge.id;
-              const midX = (x1 + x2) / 2;
-              const midY = (y1 + y2) / 2;
+              const midX = route?.label.x ?? (x1 + x2) / 2;
+              const midY = route?.label.y ?? (y1 + y2) / 2;
               return (
                 <g key={edge.id}>
+                  {edge.sourceName && <title>{edge.sourceName}</title>}
                   {edge.manual && (
                     <path
                       d={d}
@@ -2039,7 +2553,7 @@ export function OsintWhiteboard({
                     strokeDasharray={edge.manual ? '5 4' : edge.label === 'inferred_link' ? '4 4' : undefined}
                     markerEnd={isPathEdge ? 'url(#wb-arrow-path)' : isHighlighted ? 'url(#wb-arrow-active)' : 'url(#wb-arrow)'}
                   />
-                  {edge.label && (
+                  {edge.label && (showAllEdgeLabels || isHighlighted || graph.edges.length + manualEdges.length <= 12) && (
                     <g transform={`translate(${midX}, ${midY})`}>
                       <rect
                         x={-(edge.label.length * 3.3 + 8)}
@@ -2144,6 +2658,11 @@ export function OsintWhiteboard({
                   style={{ backgroundColor: '#1c1c20', borderColor: `${cluster.color}88` }}
                 >
                   <span className="h-2 w-2 rounded-full" style={{ backgroundColor: cluster.color }} />
+                  {aiCreatedSet.has(cluster.id) && (
+                    <span title="Кластер создан Gemini AI" className="inline-flex items-center">
+                      <GeminiStarIcon className="h-3 w-3" />
+                    </span>
+                  )}
                   <span>{cluster.name}</span>
                   <button
                     type="button"
@@ -2176,7 +2695,13 @@ export function OsintWhiteboard({
               return (
                 <div
                   key={node.id}
+                  data-board-card-id={node.id}
                   onPointerDown={(e) => startCardDrag(e, node.id)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    setDrawerTab('none');
+                    setInspectEntityId(node.id);
+                  }}
                   onContextMenu={(e) => onCardContextMenu(e, node.id)}
                   style={{ left: pos.x, top: pos.y, width: 244 }}
                   className={`pointer-events-auto absolute rounded-xl px-3.5 py-2.5 cursor-move transition-opacity duration-200 ${isCardDimmed(node.id) ? 'opacity-20' : 'opacity-100'} ${accentBorder(node.id)} ${isPathNode
@@ -2184,18 +2709,23 @@ export function OsintWhiteboard({
                       : isHub
                         ? 'wb-card text-zinc-100 ring-2 ring-[#6c8cd5] shadow-[0_0_20px_rgba(108,140,213,0.3)] z-20'
                         : selected
-                          ? 'bg-[#f4f5f8] text-[#111216] wb-card-selected z-20'
+                          ? 'wb-card text-zinc-100 wb-card-selected z-20'
                           : isDropHover(node.id)
                             ? 'wb-card text-zinc-100 ring-2 ring-[#5b8def] z-20'
                             : 'wb-card text-zinc-100 z-10'
                     }`}
                 >
+                  {pinnedIds.includes(node.id) && <span title="Закреплено при расстановке" className="absolute -right-2 -top-2 z-20 rounded-full bg-[#6c8cd5] p-1 text-white"><Pin className="h-3 w-3" /></span>}
                   {/* Floating Liquid Glass Contextual Pill Toolbar */}
                   {showSingleToolbar && (
                     <div
                       onPointerDown={(e) => e.stopPropagation()}
-                      className="liquid-glass-pill absolute left-1/2 -translate-x-1/2 flex items-center gap-0.5 rounded-full px-2 py-1 text-zinc-200 whitespace-nowrap z-30"
-                      style={{ top: -52 }}
+                      className="liquid-glass-pill absolute flex items-center gap-0.5 rounded-full px-2 py-1 text-zinc-200 whitespace-nowrap z-30"
+                      style={{
+                        top: pos.y * zoom + pan.y < 90 ? 'calc(100% + 12px)' : -52,
+                        left: pos.x * zoom + pan.x < 180 ? 0 : '50%',
+                        transform: pos.x * zoom + pan.x < 180 ? undefined : 'translateX(-50%)',
+                      }}
                     >
                       <button
                         onClick={() => triggerEnrich([node.id])}
@@ -2222,6 +2752,50 @@ export function OsintWhiteboard({
                       >
                         <GitBranch className="h-3.5 w-3.5" />
                         <span>Плейбук</span>
+                      </button>
+                      {(node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label)) && (
+                        <>
+                          <button
+                            onClick={() => setCryptoTraceEntity(node)}
+                            title="Трассировка переводов и трекинг кошелька (1–3 хопа)"
+                            className="flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/35 hover:text-white"
+                          >
+                            <Radar className="h-3.5 w-3.5" />
+                            <span>Трек / Потоки</span>
+                          </button>
+                          <button
+                            onClick={() => void quickBranchWallet(node)}
+                            disabled={quickTracingId === node.id}
+                            title="Быстро ветвить исходящие переводы (+1 хоп) прямо на граф"
+                            className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-amber-300 transition hover:bg-amber-400/20 hover:text-white"
+                          >
+                            {quickTracingId === node.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <GitBranch className="h-3.5 w-3.5" />
+                            )}
+                            <span>+1 хоп</span>
+                          </button>
+                        </>
+                      )}
+                      <button
+                        onClick={() => {
+                          setDrawerTab('none');
+                          setInspectEntityId(node.id);
+                        }}
+                        title="Просмотр полной информации о карточке (2×клик)"
+                        className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-white/10 hover:text-white"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-[#98aee2]" />
+                        <span>Инфо</span>
+                      </button>
+                      <button
+                        onClick={() => pinToAiChat([{ kind: 'entity', id: node.id, label: node.label, entityKind: node.kind }])}
+                        title="Закрепить карточку в Gemini AI"
+                        className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[#bacaee] transition hover:bg-[#6c8cd5]/25 hover:text-white"
+                      >
+                        <GeminiStarIcon className="h-3.5 w-3.5" />
+                        <span>В AI</span>
                       </button>
                       <span className="mx-0.5 h-3.5 w-px bg-white/10" />
                       <button
@@ -2252,11 +2826,22 @@ export function OsintWhiteboard({
                   {selected && renderHandles(node.id)}
 
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <Icon className={`h-3.5 w-3.5 ${selected ? 'text-[#3b66c4]' : 'text-[#98aee2]'}`} />
-                      <span className={`font-mono text-[10px] font-semibold uppercase tracking-wider ${selected ? 'text-zinc-600' : 'text-zinc-400'}`}>
-                        {node.kind}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {(() => {
+                        const isCrypto = node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label);
+                        const resolved = isCrypto ? resolveNodeCryptoNetworks(node.label, node.results) : null;
+                        return resolved?.primary ? (
+                          <CryptoLogo network={resolved.primary.id} size={15} />
+                        ) : (
+                          <Icon className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />
+                        );
+                      })()}
+                      <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                        {node.kind === 'CRYPTO_WALLET' ? 'WALLET' : node.kind}
                       </span>
+                      {(node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label)) && (
+                        <CryptoNetworkPill value={node.label} results={node.results} />
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5">
                       {hubMode && deg > 0 && (
@@ -2275,6 +2860,24 @@ export function OsintWhiteboard({
                         </Link>
                       )}
                       {isEnriching && <Loader2 className="h-3 w-3 animate-spin text-[#5b8def]" />}
+                      {aiCreatedSet.has(node.id) && (
+                        <span
+                          title="Найдено и добавлено Gemini AI"
+                          className="inline-flex items-center gap-0.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-zinc-200"
+                        >
+                          <GeminiStarIcon className="h-2.5 w-2.5" />
+                          AI
+                        </span>
+                      )}
+                      {node.kind === 'CRYPTO_WALLET' && trackedWalletSet.has(node.label.trim().toLowerCase()) && (
+                        <span
+                          title="Кошелёк на мониторинге (Watchlist)"
+                          className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300"
+                        >
+                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                          TRACK
+                        </span>
+                      )}
                       {cardConfidence[node.id] !== undefined && (
                         <span
                           title={`Степень уверенности: ${cardConfidence[node.id]}%`}
@@ -2290,9 +2893,48 @@ export function OsintWhiteboard({
                       )}
                     </div>
                   </div>
-                  <p className={`mt-1 truncate font-mono text-[13px] font-semibold ${selected ? 'text-[#111216]' : 'text-white'}`} title={node.label}>
-                    {node.label}
-                  </p>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <p
+                      className={`font-mono text-[13px] font-semibold text-white ${selected ? 'line-clamp-2 break-words leading-snug' : 'truncate'}`}
+                      title={node.label}
+                    >
+                      {node.label}
+                    </p>
+                    {(repeatedFieldsByEntity.get(node.id)?.length ?? 0) > 0 && <span className="shrink-0 rounded-full bg-[#6c8cd5]/15 px-1.5 py-0.5 text-[9px] text-[#98aee2]" title="Одинаковые поля в результатах разных провайдеров">{repeatedFieldsByEntity.get(node.id)?.length} общих</span>}
+                    {(() => {
+                      const resCount = (node.results ?? []).filter((r) => !hiddenIds.includes(`res-${r.id}`)).length;
+                      if (resCount === 0) return null;
+                      const isExpanded =
+                        showAllReports ||
+                        Boolean(expandedReportNodes[node.id]) ||
+                        (expandedReportNodes[node.id] !== false && resCount <= 2);
+                      return (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (showAllReports) {
+                              setShowAllReports(false);
+                              setExpandedReportNodes({ [node.id]: false });
+                            } else {
+                              setExpandedReportNodes((prev) => ({ ...prev, [node.id]: !isExpanded }));
+                            }
+                          }}
+                          title={isExpanded ? 'Свернуть карточки отчётов провайдеров' : `Показать ${resCount} отчётов провайдеров`}
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-medium transition ${
+                            isExpanded
+                              ? 'bg-[#6c8cd5]/25 text-[#c7d6f5] hover:bg-[#6c8cd5]/35'
+                              : 'bg-white/[0.08] text-zinc-300 hover:bg-white/[0.14] hover:text-white'
+                          }`}
+                        >
+                          <Database className="h-2.5 w-2.5" />
+                          <span>{resCount}</span>
+                          {isExpanded ? <ChevronDown className="h-2.5 w-2.5" /> : <ChevronRight className="h-2.5 w-2.5" />}
+                        </button>
+                      );
+                    })()}
+                  </div>
                 </div>
               );
             })}
@@ -2302,16 +2944,23 @@ export function OsintWhiteboard({
             const pos = resolvedPositions[rc.id] ?? { x: 400, y: 100 };
             const selected = selectedSet.has(rc.id);
             const rows = flattenEntries(rc.result.data);
+            const repeatedFields = repeatedFieldsByEntity.get(rc.entityId) ?? [];
             const showRaw = Boolean(rawJsonCards[rc.id]);
             return (
               <div
                 key={rc.id}
+                data-board-card-id={rc.id}
                 onPointerDown={(e) => startCardDrag(e, rc.id)}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setInspectEntityId(rc.entityId);
+                }}
                 onContextMenu={(e) => onCardContextMenu(e, rc.id)}
                 style={{ left: pos.x, top: pos.y, width: 320 }}
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(rc.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(rc.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(rc.id) ? 'ring-2 ring-[#6c8cd5] z-20' : 'z-10'
                   }`}
               >
+                {pinnedIds.includes(rc.id) && <span title="Закреплено при расстановке" className="absolute -right-2 -top-2 z-20 rounded-full bg-[#6c8cd5] p-1 text-white"><Pin className="h-3 w-3" /></span>}
                 {selected && renderHandles(rc.id)}
                 <div className="border-b border-white/[0.07] px-3 pt-2.5 pb-2 cursor-move">
                   <div className="flex items-center justify-between gap-2">
@@ -2350,7 +2999,7 @@ export function OsintWhiteboard({
                     </button>
                   </div>
                 </div>
-                <div onPointerDown={(e) => e.stopPropagation()} className="wb-scroll max-h-[155px] overflow-y-auto px-3 py-2 text-[11px] select-text cursor-text">
+                <div className="wb-scroll max-h-[155px] overflow-y-auto px-3 py-2 text-[11px] select-none">
                   {(() => {
                     const rawData = rc.result.data as Record<string, unknown> | undefined;
                     const shot = typeof rawData?.screenshot_url === 'string'
@@ -2382,7 +3031,10 @@ export function OsintWhiteboard({
                   {rc.result.error ? (
                     <p className="text-rose-300/90 font-mono text-[10px]">{rc.result.error}</p>
                   ) : showRaw ? (
-                    <pre className="whitespace-pre-wrap break-all font-mono text-[10px] text-zinc-300">
+                    <pre
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="wb-selectable cursor-text whitespace-pre-wrap break-all font-mono text-[10px] text-zinc-300"
+                    >
                       {JSON.stringify(rc.result.data ?? {}, null, 2)}
                     </pre>
                   ) : rows.length === 0 ? (
@@ -2390,17 +3042,45 @@ export function OsintWhiteboard({
                   ) : (
                     <dl className="space-y-1.5">
                       {rows.map(([k, v], i) => (
-                        <div key={`${k}-${i}`} className="border-b border-white/[0.04] pb-1 last:border-0">
-                          <dt className="truncate font-mono text-[9.5px] text-zinc-500" title={k}>{k}</dt>
-                          <dd className="mt-0.5 break-all font-mono text-[10.5px] text-zinc-200">
-                            {/^https?:\/\/\S+$/i.test(v) ? (
-                              <a href={v} target="_blank" rel="noopener noreferrer" className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white">
-                                {v}
-                              </a>
-                            ) : (
-                              v
-                            )}
-                          </dd>
+                        <div
+                          key={`${k}-${i}`}
+                          className="group/row flex items-start justify-between gap-2 border-b border-white/[0.04] pb-1 last:border-0"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <dt className="truncate font-mono text-[9.5px] text-zinc-500" title={k}>{k}
+                              {(() => {
+                                const match = repeatedFields.find((entry) => entry.field.toLowerCase() === k.toLowerCase() && entry.value.trim().toLowerCase() === v.trim().toLowerCase());
+                                return match ? <span className="ml-1 text-[#98aee2]" title={`То же значение: ${match.providers.join(', ')}`}>· {match.providers.length} {pluralRu(match.providers.length, 'источник', 'источника', 'источников')}</span> : null;
+                              })()}
+                            </dt>
+                            <dd className="mt-0.5 break-all font-mono text-[10.5px] text-zinc-200">
+                              {/^https?:\/\/\S+$/i.test(v) ? (
+                                <a
+                                  href={v}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
+                                >
+                                  {v}
+                                </a>
+                              ) : (
+                                v
+                              )}
+                            </dd>
+                          </div>
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(v);
+                              showToast(`Скопировано: ${k}`);
+                            }}
+                            title="Скопировать значение"
+                            className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/row:opacity-100"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
                         </div>
                       ))}
                     </dl>
@@ -2421,12 +3101,15 @@ export function OsintWhiteboard({
             return (
               <div
                 key={m.id}
+                data-board-card-id={m.id}
                 onPointerDown={(e) => startCardDrag(e, m.id)}
+                onDoubleClick={(e) => e.stopPropagation()}
                 onContextMenu={(e) => onCardContextMenu(e, m.id)}
                 style={{ left: pos.x, top: pos.y, width: 300 }}
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(m.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(m.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(m.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
                   }`}
               >
+                {pinnedIds.includes(m.id) && <span title="Закреплено при расстановке" className="absolute -right-2 -top-2 z-20 rounded-full bg-[#6c8cd5] p-1 text-white"><Pin className="h-3 w-3" /></span>}
                 {selected && renderHandles(m.id)}
                 <GeoMapCard
                   map={m}
@@ -2456,14 +3139,26 @@ export function OsintWhiteboard({
             return (
               <div
                 key={note.id}
+                data-board-card-id={note.id}
                 onPointerDown={(e) => startCardDrag(e, note.id)}
+                onDoubleClick={(e) => e.stopPropagation()}
                 onContextMenu={(e) => onCardContextMenu(e, note.id)}
                 style={{ left: pos.x, top: pos.y, width: 256 }}
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(note.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(note.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(note.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
                   }`}
               >
+                {pinnedIds.includes(note.id) && <span title="Закреплено при расстановке" className="absolute -right-2 -top-2 z-20 rounded-full bg-[#6c8cd5] p-1 text-white"><Pin className="h-3 w-3" /></span>}
                 {selected && renderHandles(note.id)}
-                <div className="flex items-center justify-between border-b border-white/[0.07] px-3 py-1.5 cursor-move">
+                <div className="flex items-center justify-between gap-1.5 border-b border-white/[0.07] px-3 py-1.5 cursor-move">
+                  {aiCreatedSet.has(note.id) && (
+                    <span
+                      title="Заметка создана Gemini AI"
+                      className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-zinc-200"
+                    >
+                      <GeminiStarIcon className="h-2.5 w-2.5" />
+                      AI
+                    </span>
+                  )}
                   <input
                     value={note.title}
                     onPointerDown={(e) => e.stopPropagation()}
@@ -2498,7 +3193,10 @@ export function OsintWhiteboard({
         {/* Empty canvas prompt */}
         {graph.nodes.length === 0 && notes.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="pointer-events-auto liquid-glass max-w-sm rounded-2xl p-6 text-center">
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto liquid-glass max-w-sm rounded-2xl p-6 text-center"
+            >
               <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#5b8def]/15 text-[#98aee2]">
                 <Sparkles className="h-5 w-5" />
               </div>
@@ -2507,7 +3205,13 @@ export function OsintWhiteboard({
                 Двойной клик или ПКМ по доске — добавить индикатор или заметку. Потяните синюю точку на карточке — сразу создастся связанный блок.
               </p>
               <button
-                onClick={() => { setConnectNewFromId(null); setAddTargetPos(null); setAddModalOpen(true); }}
+                type="button"
+                onClick={() => {
+                  addEntityMut.reset();
+                  setConnectNewFromId(null);
+                  setAddTargetPos(null);
+                  setAddModalOpen(true);
+                }}
                 className="mt-4 inline-flex items-center gap-2 rounded-full bg-[#5b8def] px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-[#5b8def]/25 transition hover:bg-[#6d9af5]"
               >
                 <Plus className="h-4 w-4" /> Добавить индикатор
@@ -2563,8 +3267,8 @@ export function OsintWhiteboard({
       {contextMenu && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          style={{ left: contextMenu.screenX, top: contextMenu.screenY }}
-          className="liquid-glass-pill wb-select-pop fixed z-50 min-w-[230px] rounded-xl p-1.5 text-xs text-zinc-200"
+          style={{ left: Math.max(8, Math.min(contextMenu.screenX, window.innerWidth - Math.min(280, window.innerWidth - 16))), top: Math.max(8, Math.min(contextMenu.screenY, window.innerHeight - Math.min(560, window.innerHeight - 16) - 8)), maxHeight: `min(560px, calc(100vh - 16px))` }}
+          className="liquid-glass-pill wb-select-pop wb-scroll fixed z-50 min-w-[230px] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-xl p-1.5 text-xs text-zinc-200"
         >
           {contextMenu.targetType === 'canvas' && (
             <>
@@ -2616,7 +3320,7 @@ export function OsintWhiteboard({
                 <span className="text-[10px] text-zinc-500">Ctrl+A</span>
               </button>
               <button
-                onClick={() => { autoLayout(); setContextMenu(null); }}
+                onClick={() => { tidyBoard(); setContextMenu(null); }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 transition hover:bg-white/10"
               >
                 <LayoutGrid className="h-3.5 w-3.5 text-zinc-400" /> Авто-выравнивание
@@ -2637,19 +3341,221 @@ export function OsintWhiteboard({
             const compatibleProviders = targetNode
               ? providers.filter((p) => p.supports.includes(targetNode.kind))
               : [];
+            const cryptoResolved = targetNode && (targetNode.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(targetNode.label))
+              ? resolveNodeCryptoNetworks(targetNode.label, targetNode.results)
+              : null;
+            const cryptoNet = cryptoResolved?.primary ?? null;
+            const cryptoExplorers: Array<{ label: string; url: string }> = [];
+            if (targetNode && cryptoResolved?.active.length) {
+              const addr = targetNode.label.trim();
+              const seenLabels = new Set<string>();
+              const addExp = (label: string, url: string) => {
+                if (!seenLabels.has(label)) {
+                  seenLabels.add(label);
+                  cryptoExplorers.push({ label, url });
+                }
+              };
+              for (const net of cryptoResolved.active) {
+                if (net.explorerLabel && net.explorerUrl) {
+                  addExp(net.explorerLabel, net.explorerUrl(addr));
+                }
+              }
+              if (/^0x[a-fA-F0-9]{40}$/.test(addr)) {
+                addExp('BscScan', `https://bscscan.com/address/${encodeURIComponent(addr)}`);
+                addExp('Etherscan', `https://etherscan.io/address/${encodeURIComponent(addr)}`);
+                addExp('DeBank', `https://debank.com/profile/${encodeURIComponent(addr)}`);
+                addExp('Arkham', `https://platform.arkhamintelligence.com/explorer/address/${encodeURIComponent(addr)}`);
+              }
+            }
             return (
-              <div className="w-[248px]">
-                {selectedEntityNodes.length > 0 && (
+              <div className="w-[264px]">
+                {targetNode && (
                   <button
                     type="button"
-                    onClick={() => { void triggerEnrich(selectedEntityNodes.map((n) => n.id)); setContextMenu(null); }}
-                    className="flex w-full items-center gap-2 rounded-lg bg-[#6c8cd5] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[#7d9ce0]"
+                    onClick={() => {
+                      setDrawerTab('none');
+                      setInspectEntityId(targetNode.id);
+                      setContextMenu(null);
+                    }}
+                    className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/10"
                   >
-                    <Sparkles className="h-3.5 w-3.5" /> Проверить {selectedEntityNodes.length > 1 ? `(${selectedEntityNodes.length})` : ''}
+                    <FileText className="h-3.5 w-3.5 text-[#98aee2]" />
+                    Просмотр полной информации
                   </button>
+                )}
+                <button type="button" onClick={() => {
+                  const id = contextMenu.targetId!;
+                  const next = pinnedIds.includes(id) ? pinnedIds.filter((entry) => entry !== id) : [...pinnedIds, id];
+                  pushHistory();
+                  setPinnedIds(next);
+                  void saveImmediately({ pinnedIds: next, positions: { ...positions, [id]: resolvedPositions[id] } });
+                  setContextMenu(null);
+                  showToast(next.includes(id) ? 'Карточка закреплена' : 'Карточка откреплена');
+                }} className="mb-1 flex w-full rounded-lg px-2.5 py-2 text-left text-xs text-zinc-200 hover:bg-white/10">
+                  {pinnedIds.includes(contextMenu.targetId!) ? 'Открепить карточку' : 'Закрепить карточку при расстановке'}
+                </button>
+                {targetNode && (
+                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#141418] px-2.5 py-1.5">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {cryptoNet && <CryptoLogo network={cryptoNet.id} size={15} />}
+                      <span className="truncate font-mono text-[10.5px] font-semibold text-zinc-200">
+                        {cryptoNet ? `${cryptoNet.name} (${cryptoNet.symbol})` : targetNode.kind}
+                      </span>
+                    </div>
+                    <span className="shrink-0 font-mono text-[9.5px] text-zinc-500">
+                      {compatibleProviders.filter((p) => p.enabled).length} тул.
+                    </span>
+                  </div>
+                )}
+
+                {selectedEntityNodes.length > 0 && (
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => { void triggerEnrich(selectedEntityNodes.map((n) => n.id)); setContextMenu(null); }}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#6c8cd5] px-2.5 py-2 text-xs font-semibold text-white transition hover:bg-[#7d9ce0]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" /> Проверить {selectedEntityNodes.length > 1 ? `(${selectedEntityNodes.length})` : ''}
+                    </button>
+                    {targetNode && (
+                      <button
+                        type="button"
+                        onClick={() => { setPlaybookEntity(targetNode); setContextMenu(null); }}
+                        title="Запустить OSINT-плейбук"
+                        className="flex items-center gap-1 rounded-lg border border-white/[0.09] bg-[#1c1c22] px-2.5 py-2 text-[11px] font-medium text-[#98aee2] transition hover:bg-[#27272f] hover:text-white"
+                      >
+                        <GitBranch className="h-3.5 w-3.5" /> Плейбук
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {targetNode && (targetNode.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(targetNode.label)) && (
+                  <div className="mt-1.5 flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => { setCryptoTraceEntity(targetNode); setContextMenu(null); }}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25 hover:text-white"
+                    >
+                      <Radar className="h-3.5 w-3.5" /> Трек и переводы…
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { void quickBranchWallet(targetNode); setContextMenu(null); }}
+                      title="Развернуть исходящие переводы (+1 хоп)"
+                      className="flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/25 hover:text-white"
+                    >
+                      <GitBranch className="h-3.5 w-3.5" /> +1 хоп
+                    </button>
+                  </div>
+                )}
+
+                {targetNode && compatibleProviders.length > 0 && (() => {
+                  const groupDefs: Array<{ id: string; label: string; match: (cat: string, name: string) => boolean }> = [
+                    { id: 'passive', label: 'Пассивный рекон и архивы', match: (c, n) => /passive|archive|history|wayback|crtsh|subdomain|ct/i.test(`${c} ${n}`) },
+                    { id: 'infra', label: 'Инфраструктура и DNS', match: (c, n) => /infra|dns|network|geo|bgp|rdap|whois|ssl|shodan|port/i.test(`${c} ${n}`) },
+                    { id: 'web', label: 'Веб и технологии', match: (c, n) => /web|http|tech|favicon|screenshot|urlscan/i.test(`${c} ${n}`) },
+                    { id: 'crypto', label: 'Крипто и блокчейн', match: (c, n) => /crypto|blockchain|ens|wallet|chain/i.test(`${c} ${n}`) },
+                    { id: 'threat', label: 'Угрозы и санкции', match: (c, n) => /threat|malware|reputation|sanction|kev|nvd|abuse|vt|otx/i.test(`${c} ${n}`) },
+                    { id: 'other', label: 'Профили и прочее', match: () => true },
+                  ];
+                  const buckets = new Map<string, { label: string; items: typeof compatibleProviders }>();
+                  for (const p of compatibleProviders) {
+                    const def = groupDefs.find((g) => g.match(p.displayName || '', p.name || '')) ?? groupDefs[groupDefs.length - 1];
+                    const b = buckets.get(def.id) ?? { label: def.label, items: [] };
+                    b.items.push(p);
+                    buckets.set(def.id, b);
+                  }
+                  const orderedBuckets = groupDefs.map((g) => buckets.get(g.id)).filter((b): b is { label: string; items: typeof compatibleProviders } => Boolean(b && b.items.length > 0));
+
+                  return (
+                    <div className="mt-1.5 rounded-lg border border-white/[0.06] bg-[#141418]/90 p-1">
+                      <div className="wb-scroll max-h-52 space-y-1.5 overflow-y-auto">
+                        {orderedBuckets.map((bucket) => {
+                          const enabledNames = bucket.items.filter((p) => p.enabled).map((p) => p.name);
+                          return (
+                            <div key={bucket.label} className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-2 px-2 pt-1">
+                                <span className="text-[9px] font-semibold uppercase tracking-wider text-zinc-500">
+                                  {bucket.label}
+                                </span>
+                                {enabledNames.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void triggerEnrich([targetNode.id], enabledNames);
+                                      setContextMenu(null);
+                                    }}
+                                    className="rounded px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-[#98aee2] transition hover:bg-[#6c8cd5]/20 hover:text-white"
+                                  >
+                                    Весь блок ({enabledNames.length})
+                                  </button>
+                                )}
+                              </div>
+                              {bucket.items.map((p) => (
+                                <button
+                                  key={p.name}
+                                  type="button"
+                                  disabled={!p.enabled}
+                                  onClick={() => {
+                                    void triggerEnrich([targetNode.id], [p.name]);
+                                    setContextMenu(null);
+                                  }}
+                                  className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] text-zinc-200 transition hover:bg-[#27272c] disabled:opacity-40"
+                                >
+                                  <span className="truncate">{p.displayName}</span>
+                                  <span className={`shrink-0 font-mono text-[9px] ${p.enabled ? 'text-emerald-400' : 'text-zinc-500'}`}>
+                                    {p.enabled ? 'RUN' : 'KEY'}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {cryptoExplorers.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap gap-1 px-0.5">
+                    {cryptoExplorers.map((exp) => (
+                      <a
+                        key={exp.label}
+                        href={exp.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() => setContextMenu(null)}
+                        className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:border-[#6c8cd5]/50 hover:text-white"
+                      >
+                        <ExternalLink className="h-3 w-3 text-[#98aee2]" />
+                        {exp.label}
+                      </a>
+                    ))}
+                  </div>
                 )}
 
                 <div className="mt-1 space-y-0.5">
+                  {targetNode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nodesToPin = selectedEntityNodes.length > 0 ? selectedEntityNodes : [targetNode];
+                        pinToAiChat(
+                          nodesToPin.map((n) => ({
+                            kind: 'entity',
+                            id: n.id,
+                            label: n.label,
+                            entityKind: n.kind,
+                          })),
+                        );
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[#bacaee] transition hover:bg-[#6c8cd5]/20 hover:text-white"
+                    >
+                      <Bot className="h-3.5 w-3.5 text-[#98aee2]" /> Закрепить в AI-чате {selectedEntityNodes.length > 1 ? `(${selectedEntityNodes.length})` : ''}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => { addNoteCard(contextMenu.targetId); setContextMenu(null); }}
@@ -2746,6 +3652,26 @@ export function OsintWhiteboard({
                 )}
 
                 {/* Найти по этим данным — targeted per-provider menu */}
+                {targetNode && (targetNode.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(targetNode.label)) && (
+                  <div className="mt-1.5 flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => { setCryptoTraceEntity(targetNode); setContextMenu(null); }}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25 hover:text-white"
+                    >
+                      <Radar className="h-3.5 w-3.5" /> Трек и переводы…
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { void quickBranchWallet(targetNode); setContextMenu(null); }}
+                      title="Развернуть исходящие переводы (+1 хоп)"
+                      className="flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/25 hover:text-white"
+                    >
+                      <GitBranch className="h-3.5 w-3.5" /> +1 хоп
+                    </button>
+                  </div>
+                )}
+
                 {targetNode && compatibleProviders.length > 0 && (
                   <>
                     <div className="my-1.5 h-px bg-white/[0.08]" />
@@ -2849,7 +3775,7 @@ export function OsintWhiteboard({
       )}
 
       {/* Right Floating Liquid Glass Mini-Toolbar */}
-      <div className="fixed right-4 top-20 z-30 flex flex-col gap-2">
+      <div className="absolute right-4 top-20 z-30 flex flex-col gap-2">
         <div className="liquid-glass-pill flex flex-col items-center gap-1 rounded-2xl p-1.5">
           <button onClick={() => fitToView(false)} title="Поместить всё в экран (F)" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <Maximize2 className="h-4 w-4" />
@@ -2877,15 +3803,15 @@ export function OsintWhiteboard({
           >
             {correlatingHidden ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
           </button>
-          <button
-            onClick={() => setAiOpen(true)}
-            title="AI-агент Gemini (RAG + авто-анализ + граф)"
-            className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/25 hover:text-white"
-          >
-            <Bot className="h-4 w-4" />
-          </button>
-          <button onClick={tidyBoard} title="Привести в порядок (выстроить все блоки последовательно)" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
+          <button onClick={tidyBoard} title="Привести в порядок (расположить связанные карточки)" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
             <LayoutGrid className="h-4 w-4" />
+          </button>
+          <button
+            onClick={() => setCleanupModalOpen(true)}
+            title="Умная очистка мусора (предпросмотр дубликатов, ошибок, призраков и сирот в БД)"
+            className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-emerald-300"
+          >
+            <Eraser className="h-4 w-4" />
           </button>
           <div className="relative">
             <button onClick={() => setLayoutMenuOpen((v) => !v)} title="Режимы раскладки графа" className={`rounded-xl p-2 transition ${layoutMenuOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
@@ -2893,18 +3819,18 @@ export function OsintWhiteboard({
             </button>
             {layoutMenuOpen && (
               <div className="liquid-glass-pill absolute right-12 top-0 z-40 w-48 rounded-xl p-1.5 text-xs text-zinc-200">
-                <button onClick={() => applyLayoutMode('tidy')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-[#98aee2] hover:bg-white/10">Привести в порядок</button>
-                <button onClick={() => applyLayoutMode('hierarchy')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-white/10">Иерархия (дерево)</button>
+                <button onClick={() => applyLayoutMode('tidy')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-[#98aee2] hover:bg-white/10">Связи слева направо</button>
                 <button onClick={() => applyLayoutMode('radial')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-white/10">Радиальная</button>
-                <button onClick={() => applyLayoutMode('cluster')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-white/10">По кластерам</button>
+                <button onClick={() => applyLayoutMode('cluster')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-white/10">По группам</button>
               </div>
             )}
           </div>
-          <button onClick={() => setGlobalMapOpen(true)} title={`Общая гео-карта расследования (${allMaps.length})`} className="relative rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+          <button type="button" onClick={() => setShowAllEdgeLabels((value) => !value)} aria-pressed={showAllEdgeLabels} title={showAllEdgeLabels ? 'Скрыть подписи несвязанных линий' : 'Показать все подписи связей'} className={`rounded-xl p-2 transition ${showAllEdgeLabels ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}><Link2 className="h-4 w-4" /></button>
+          <button onClick={openGlobalMap} title={`Общая гео-карта расследования (${allMaps.length})`} className="relative rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <MapIcon className="h-4 w-4" />
-            {allMaps.length > 0 && (
+            {unseenMapCount > 0 && (
               <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#6c8cd5] px-1 font-mono text-[9px] font-bold text-white">
-                {allMaps.length}
+                {unseenMapCount}
               </span>
             )}
           </button>
@@ -2959,7 +3885,7 @@ export function OsintWhiteboard({
 
       {/* Draw pen options pill */}
       {effectiveTool === 'draw' && (
-        <div className="fixed bottom-20 left-1/2 z-30 -translate-x-1/2 lg:ml-[110px]">
+        <div className="absolute bottom-20 left-1/2 z-30 -translate-x-1/2">
           <div className="liquid-glass-pill flex items-center gap-2 rounded-full px-3 py-1.5">
             {PEN_COLORS.map((c) => (
               <button
@@ -2985,8 +3911,8 @@ export function OsintWhiteboard({
         </div>
       )}
 
-      {/* Bottom Centered Dock (exact icon set & order from reference screenshot) */}
-      <div className="fixed bottom-5 left-1/2 z-30 -translate-x-1/2 lg:ml-[110px]">
+      {/* Bottom Centered Dock + separate AI Assistant pill button */}
+      <div className="absolute bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2">
         <div className="liquid-glass-pill flex items-center gap-1 rounded-full p-1.5">
           <button
             onClick={() => { setConnectNewFromId(primarySelectedId); setAddTargetPos(null); setAddModalOpen(true); }}
@@ -3061,18 +3987,31 @@ export function OsintWhiteboard({
           <span className="mx-0.5 h-5 w-px bg-white/10" />
 
           <button
-            onClick={autoLayout}
+            onClick={tidyBoard}
             title="Авто-выравнивание доски"
             className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-400 transition hover:bg-[#27272c] hover:text-zinc-200"
           >
             <Sparkles className="h-[17px] w-[17px]" strokeWidth={1.75} />
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setAiOpen((v) => !v)}
+          title={aiOpen ? 'Свернуть Gemini AI' : 'Открыть Gemini AI'}
+          className={`liquid-glass-pill group flex h-12 w-12 items-center justify-center rounded-full transition-all duration-300 ease-out active:scale-95 ${
+            aiOpen
+              ? 'bg-[#6c8cd5]/30 text-white ring-1 ring-[#6c8cd5]/60 shadow-[0_0_24px_rgba(108,140,213,0.45)]'
+              : 'text-[#98aee2] hover:scale-105 hover:bg-[#2b3140] hover:text-white'
+          }`}
+        >
+          <GeminiStarIcon className={`h-5 w-5 transition-transform duration-300 ease-out ${aiOpen ? 'rotate-45 scale-110' : 'group-hover:rotate-12'}`} />
+        </button>
       </div>
 
       {/* Selected Manual Edge inline editor */}
       {selectedEdgeId && (
-        <div className="fixed top-14 left-1/2 z-40 -translate-x-1/2 lg:ml-[110px]">
+        <div className="absolute top-14 left-1/2 z-40 -translate-x-1/2">
           <div className="liquid-glass-pill wb-select-pop flex items-center gap-2 rounded-full px-3 py-1.5 text-xs">
             <span className="text-zinc-400">Связь:</span>
             <input
@@ -3131,7 +4070,7 @@ export function OsintWhiteboard({
               if (cr) setPan({ x: cr.width / 2 - wx * zoom, y: cr.height / 2 - wy * zoom });
             }}
             title="Миникарта (клик — перейти, M — скрыть)"
-            className="liquid-glass-pill fixed bottom-5 right-4 z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 sm:block"
+            className="liquid-glass-pill absolute bottom-5 right-[76px] z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 sm:block"
             style={{ width: mw + 8, height: mh + 8 }}
           >
             <svg width={mw} height={mh} className="block rounded-lg bg-[#111113]/80">
@@ -3161,79 +4100,165 @@ export function OsintWhiteboard({
         );
       })()}
 
-      {/* Top-Left Compact Filter & Focus Bar */}
-      <div className="fixed left-4 top-20 z-30 hidden lg:left-[256px] md:flex items-center gap-1 liquid-glass-pill rounded-full px-2 py-1 text-[11px]">
-        {(
-          [
-            ['ALL', 'Все'],
-            ['DOMAIN', 'Домены'],
-            ['IP', 'IP'],
-            ['USERNAME', 'Ники'],
-            ['CRYPTO_WALLET', 'Крипто'],
-            ['EMAIL', 'Email'],
-            ['RISK', 'Риски'],
-          ] as const
-        ).map(([key, label]) => {
-          const count = filterCounts[key] ?? 0;
-          return (
-            <button
-              key={key}
-              type="button"
-              onClick={() => {
-                setKindFilter(key);
-                if (key !== 'ALL') {
-                  pushNotification(
-                    count > 0
-                      ? `Фильтр «${label}»: найдено ${count} ${pluralRu(count, 'карточка', 'карточки', 'карточек')}`
-                      : `Фильтр «${label}»: ничего не найдено (0)`,
-                    count > 0 ? 'info' : 'error',
-                    2400,
-                  );
-                }
-              }}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 transition ${
-                kindFilter === key ? 'bg-[#6c8cd5] text-white font-medium' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
-              }`}
-            >
-              <span>{label}</span>
-              {count > 0 && (
-                <span className={`font-mono text-[9.5px] ${kindFilter === key ? 'text-white/90' : 'text-zinc-500'}`}>
-                  {count}
-                </span>
-              )}
-            </button>
-          );
-        })}
+      {/* Bottom-Left Compact Collapsible Filter + Reports Fold Toggle (aligned with bottom dock & minimap) */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute bottom-5 left-4 z-30 hidden md:flex items-center gap-1.5 text-[11px]"
+      >
+        <div className="liquid-glass-pill flex items-center gap-1 rounded-full p-1">
+        <button
+          type="button"
+          onClick={() => setFilterBarOpen((v) => !v)}
+          title="Фильтр карточек на доске"
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition ${
+            filterBarOpen || kindFilter !== 'ALL'
+              ? 'bg-[#6c8cd5]/25 text-white font-medium'
+              : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+          }`}
+        >
+          <Filter className="h-3 w-3 text-[#98aee2]" />
+          <span>
+            {kindFilter === 'ALL'
+              ? 'Фильтр'
+              : (
+                  {
+                    DOMAIN: 'Домены',
+                    IP: 'IP',
+                    USERNAME: 'Ники',
+                    CRYPTO_WALLET: 'Крипто',
+                    EMAIL: 'Email',
+                    RISK: 'Риски',
+                  } as const
+                )[kindFilter]}
+          </span>
+          {kindFilter !== 'ALL' && (
+            <span className="font-mono text-[9.5px] text-[#bacaee]">
+              {filterCounts[kindFilter] ?? 0}
+            </span>
+          )}
+        </button>
+
+        {kindFilter !== 'ALL' && !filterBarOpen && (
+          <button
+            type="button"
+            onClick={() => setKindFilter('ALL')}
+            title="Сбросить фильтр"
+            className="rounded-full p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+
+        {filterBarOpen && (
+          <div className="flex items-center gap-0.5 pl-0.5">
+            {(
+              [
+                ['ALL', 'Все'],
+                ['DOMAIN', 'Домены'],
+                ['IP', 'IP'],
+                ['USERNAME', 'Ники'],
+                ['CRYPTO_WALLET', 'Крипто'],
+                ['EMAIL', 'Email'],
+                ['RISK', 'Риски'],
+              ] as const
+            ).map(([key, label]) => {
+              const count = filterCounts[key] ?? 0;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setKindFilter(key);
+                    setFilterBarOpen(false);
+                    if (key !== 'ALL') {
+                      pushNotification(
+                        count > 0
+                          ? `Фильтр «${label}»: найдено ${count} ${pluralRu(count, 'карточка', 'карточки', 'карточек')}`
+                          : `Фильтр «${label}»: ничего не найдено (0)`,
+                        count > 0 ? 'info' : 'error',
+                        2400,
+                      );
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
+                    kindFilter === key ? 'bg-[#6c8cd5] text-white font-medium' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {count > 0 && (
+                    <span className={`font-mono text-[9.5px] ${kindFilter === key ? 'text-white/90' : 'text-zinc-500'}`}>
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        </div>
+
+        {totalResultCount > 0 && !filterBarOpen && (
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showAllReports;
+              setShowAllReports(next);
+              setExpandedReportNodes({});
+              showToast(next ? `Показаны все отчёты провайдеров (${totalResultCount})` : 'Отчёты провайдеров свёрнуты в карточки');
+            }}
+            title={showAllReports ? 'Свернуть громоздкие отчёты провайдеров' : 'Развернуть все отчёты провайдеров на доске'}
+            className={`liquid-glass-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 transition ${
+              showAllReports ? 'bg-[#6c8cd5]/25 text-white font-medium' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+            }`}
+          >
+            <Database className="h-3 w-3 text-[#98aee2]" />
+            <span className="hidden xl:inline">{showAllReports ? 'Все отчёты' : 'Отчёты'}</span>
+            <span className="font-mono text-[9.5px] text-zinc-400">{totalResultCount}</span>
+          </button>
+        )}
       </div>
 
-      {/* Top-Center Push Notifications Stack */}
+      {/* Harmonious Top-Right Push Notifications Stack (full text, zero overlap with toolbars) */}
       {notifications.length > 0 && (
-        <div className="pointer-events-none fixed left-1/2 top-16 z-50 flex -translate-x-1/2 flex-col items-center gap-2">
-          {notifications.map((n) => (
-            <div
-              key={n.id}
-              className="pointer-events-auto liquid-glass-pill animate-fade-up flex items-center gap-2.5 rounded-full border border-white/10 px-3.5 py-2 text-xs text-zinc-100 shadow-[0_12px_32px_rgba(0,0,0,0.65)]"
-            >
-              {n.tone === 'loading' && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#6c8cd5]" />}
-              {n.tone === 'success' && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
-              {n.tone === 'error' && <X className="h-3.5 w-3.5 shrink-0 text-rose-400" />}
-              {n.tone === 'info' && <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />}
-              <span className="max-w-xs truncate sm:max-w-md">{n.text}</span>
-              <button
-                type="button"
-                onClick={() => dismissNotification(n.id)}
-                className="ml-0.5 text-zinc-500 transition hover:text-white"
+        <div className="pointer-events-none absolute right-[76px] top-16 z-50 flex w-[340px] max-w-[calc(100%-6rem)] flex-col gap-2">
+          {notifications.map((n) => {
+            const accent =
+              n.tone === 'success'
+                ? 'border-l-emerald-400 bg-emerald-500/[0.08]'
+                : n.tone === 'error'
+                  ? 'border-l-rose-400 bg-rose-500/[0.09]'
+                  : n.tone === 'loading'
+                    ? 'border-l-[#6c8cd5] bg-[#6c8cd5]/[0.09]'
+                    : 'border-l-[#98aee2] bg-[#16161b]/90';
+            return (
+              <div
+                key={n.id}
+                className={`pointer-events-auto liquid-glass-pill animate-fade-up flex items-start gap-2.5 rounded-xl border border-white/[0.1] border-l-2 px-3.5 py-2.5 text-xs text-zinc-100 shadow-[0_14px_36px_rgba(0,0,0,0.68)] ${accent}`}
               >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          ))}
+                <span className="mt-0.5 shrink-0">
+                  {n.tone === 'loading' && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />}
+                  {n.tone === 'success' && <Check className="h-3.5 w-3.5 text-emerald-400" />}
+                  {n.tone === 'error' && <X className="h-3.5 w-3.5 text-rose-400" />}
+                  {n.tone === 'info' && <Sparkles className="h-3.5 w-3.5 text-[#98aee2]" />}
+                </span>
+                <p className="flex-1 whitespace-normal break-words leading-5 text-zinc-100">{n.text}</p>
+                <button
+                  type="button"
+                  onClick={() => dismissNotification(n.id)}
+                  className="mt-0.5 shrink-0 rounded p-0.5 text-zinc-500 transition hover:bg-white/10 hover:text-white"
+                  aria-label="Закрыть уведомление"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
       {/* Command Palette & Quick Search (Ctrl+K) */}
       {searchOpen && (
-        <div className="liquid-glass-pill fixed right-16 top-20 z-40 w-80 rounded-2xl p-3">
+        <div className="liquid-glass-pill absolute right-16 top-20 z-40 w-80 rounded-2xl p-3">
           <div className="flex items-center gap-2 border-b border-white/10 pb-2">
             <Search className="h-3.5 w-3.5 text-zinc-400" />
             <input
@@ -3256,7 +4281,7 @@ export function OsintWhiteboard({
               <button onClick={() => { setSearchOpen(false); tidyBoard(); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><LayoutGrid className="h-3.5 w-3.5 text-[#6c8cd5]" /> Привести в порядок</button>
               <button onClick={() => { setSearchOpen(false); setBriefingOpen(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><ClipboardList className="h-3.5 w-3.5 text-[#6c8cd5]" /> Сводка расследования</button>
               <button onClick={() => { setSearchOpen(false); setFocusMode((v) => !v); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Focus className="h-3.5 w-3.5 text-[#6c8cd5]" /> Режим фокуса ({focusMode ? 'ВКЛ' : 'ВЫКЛ'})</button>
-              <button onClick={() => { setSearchOpen(false); setGlobalMapOpen(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><MapIcon className="h-3.5 w-3.5 text-[#6c8cd5]" /> Общая гео-карта ({allMaps.length})</button>
+              <button onClick={() => { setSearchOpen(false); openGlobalMap(); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><MapIcon className="h-3.5 w-3.5 text-[#6c8cd5]" /> Общая гео-карта ({allMaps.length})</button>
               <button onClick={() => { setSearchOpen(false); setView3DOpen(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Box className="h-3.5 w-3.5 text-[#6c8cd5]" /> 3D Граф связей</button>
               <button onClick={() => { setSearchOpen(false); setExportModalOpen(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><FileDown className="h-3.5 w-3.5 text-[#6c8cd5]" /> Экспорт отчёта (MD / PDF / STIX)</button>
             </div>
@@ -3360,28 +4385,48 @@ export function OsintWhiteboard({
 
       {/* Quick Add Indicator Modal */}
       {addModalOpen && (
-        <div className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={() => setAddModalOpen(false)}>
-          <div className="liquid-glass-pill animate-scale-up w-full max-w-md rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => setAddModalOpen(false)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newValue.trim() || addEntityMut.isPending) return;
+              addEntityMut.mutate(undefined);
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="liquid-glass-pill animate-scale-up w-full max-w-md rounded-2xl p-5"
+          >
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-white">
                 {connectNewFromId ? 'Добавить связанный индикатор' : 'Добавить индикатор на доску'}
               </h2>
-              <button onClick={() => setAddModalOpen(false)} className="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white">
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="mt-4 space-y-3">
               <div>
-                <label className="field-label">Значение (IP, домен, email, URL, хэш…)</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="field-label">Значение (IP, домен, email, URL, крипто, хэш…)</label>
+                  <CryptoNetworkPill value={newValue} />
+                </div>
                 <input
                   autoFocus
                   value={newValue}
                   onChange={(e) => {
-                    setNewValue(e.target.value);
-                    const detected = detectEntityKind(e.target.value);
+                    const val = e.target.value;
+                    setNewValue(val);
+                    const detected = detectEntityKind(val);
                     if (detected) setNewKind(detected);
                   }}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && newValue.trim()) addEntityMut.mutate(undefined); }}
                   placeholder="например, 92.119.112.22 или example.com"
                   className="field mt-1.5 font-mono"
                 />
@@ -3412,12 +4457,16 @@ export function OsintWhiteboard({
                 </p>
               )}
               <div className="flex justify-end gap-2 pt-2">
-                <button onClick={() => setAddModalOpen(false)} className="rounded-lg px-3.5 py-2 text-xs text-zinc-400 hover:bg-white/10 hover:text-white">
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(false)}
+                  className="rounded-lg px-3.5 py-2 text-xs text-zinc-400 hover:bg-white/10 hover:text-white"
+                >
                   Отмена
                 </button>
                 <button
+                  type="submit"
                   disabled={!newValue.trim() || addEntityMut.isPending}
-                  onClick={() => addEntityMut.mutate(undefined)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#5b8def] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#6c9bf5] disabled:opacity-50"
                 >
                   {addEntityMut.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
@@ -3425,13 +4474,13 @@ export function OsintWhiteboard({
                 </button>
               </div>
             </div>
-          </div>
+          </form>
         </div>
       )}
 
       {/* Slide-over Drawer for Evidence & Timeline */}
       {drawerTab !== 'none' && (
-        <aside className="liquid-glass-pill fixed right-4 top-16 bottom-20 z-40 flex w-[380px] max-w-[92vw] flex-col overflow-hidden rounded-2xl">
+        <aside className="liquid-glass-pill absolute right-[72px] top-14 bottom-20 z-40 flex w-[380px] max-w-[calc(100%-5.5rem)] flex-col overflow-hidden rounded-2xl">
           <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
             <div className="flex items-center gap-1">
               <button
@@ -3594,28 +4643,60 @@ export function OsintWhiteboard({
         />
       )}
 
-      {/* AI Case Analyst & Autonomous Gemini Agent Modal */}
-      {aiOpen && (
-        <AiAnalystModal
+      {/* Entity Quick-Inspector Slide-Over Drawer (opens on 2x-click or 'Инфо' button) */}
+      {inspectEntityId && (() => {
+        const inspectNode = graph.nodes.find((n) => n.id === inspectEntityId);
+        if (!inspectNode) return null;
+        return (
+          <EntityInspectorDrawer
+            node={inspectNode}
+            allNodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
+            allEdges={allEdges}
+            isAiCreated={aiCreatedSet.has(inspectNode.id)}
+            isTracked={inspectNode.kind === 'CRYPTO_WALLET' && trackedWalletSet.has(inspectNode.label.trim().toLowerCase())}
+            confidence={cardConfidence[inspectNode.id]}
+            isEnriching={Boolean(enrichingIds[inspectNode.id])}
+            onSelectNode={(targetId) => {
+              setInspectEntityId(targetId);
+              focusCard(targetId);
+            }}
+            onEnrich={(id) => void triggerEnrich([id])}
+            onPivot={(id) => void runPivot(id)}
+            onOpenPlaybook={(n) => setPlaybookEntity(n)}
+            onOpenCryptoTrace={(n) => setCryptoTraceEntity(n)}
+            onPinToAi={(n) => pinToAiChat([{ kind: 'entity', id: n.id, label: n.label, entityKind: n.kind }])}
+            onCopy={(text, lbl) => {
+              void navigator.clipboard?.writeText(text);
+              showToast(lbl ? `Скопировано: ${lbl}` : 'Скопировано в буфер');
+            }}
+            onClose={() => setInspectEntityId(null)}
+          />
+        );
+      })()}
+
+      {/* Smart Board & DB Cleanup Modal (dry-run preview + selective delete with warning) */}
+      {cleanupModalOpen && (
+        <SmartCleanupModal
           investigationId={investigation.id}
-          investigationTitle={investigation.title}
-          onAddNote={(title, body) => {
-            const id = `note-${Date.now()}`;
-            const spot = { x: Math.round((-pan.x + 260) / zoom), y: Math.round((-pan.y + 180) / zoom) };
-            const newNote: BoardNote = { id, title, body, x: spot.x, y: spot.y, color: '#6c8cd5' };
-            const nextNotes = [...notes, newNote];
-            setNotes(nextNotes);
-            saveImmediately({ notes: nextNotes });
-            showToast('AI-отчёт добавлен на доску как заметка', 'success');
-          }}
-          onBoardMutated={() => {
+          onCleaned={(summary) => {
+            pushNotification(summary, 'success', 4500);
             onRefresh();
-            showToast('AI-агент обновил граф и доску', 'success');
           }}
-          onClose={() => setAiOpen(false)}
+          onClose={() => setCleanupModalOpen(false)}
         />
       )}
 
+      {/* Crypto Fund-Flow Tracer & Live Watchlist Tracking Modal */}
+      {cryptoTraceEntity && (
+        <CryptoTraceModal
+          investigationId={investigation.id}
+          entity={cryptoTraceEntity}
+          onBoardMutated={onRefresh}
+          onClose={() => setCryptoTraceEntity(null)}
+        />
+      )}
+
+      {/* AI Case Assistant Slide-Over Chat Drawer */}
       {/* Global Geo Map Modal (2D/3D + Distance & Travel Time Calculator) */}
       {globalMapOpen && (
         <GlobalGeoMapModal
@@ -3784,6 +4865,7 @@ export function OsintWhiteboard({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

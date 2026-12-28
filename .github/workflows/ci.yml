@@ -33,6 +33,9 @@ jobs:
           apps/api/src/modules/providers/integrations/ssrf.util.test.mjs
           apps/api/src/modules/providers/integrations/new-providers.test.mjs
           apps/web/src/components/whiteboard/whiteboard-geometry.test.mjs
+          apps/web/src/components/whiteboard/board-link-suggestions.test.mjs
+          apps/web/src/components/whiteboard/board-edge-routing.test.mjs
+          apps/web/src/components/whiteboard/map-geo.test.mjs
           apps/web/src/components/whiteboard/whiteboard-export.test.mjs
           apps/web/src/components/whiteboard/whiteboard-briefing.test.mjs
           apps/web/src/components/whiteboard/whiteboard-3d-physics.test.mjs

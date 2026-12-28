@@ -66,6 +66,7 @@ export class ProvidersService {
       state: await job.getState(),
       progress: job.progress,
       failedReason: job.failedReason,
+      result: job.returnvalue as { totalProviders?: number; successCount?: number; errorCount?: number } | null,
     };
   }
 }

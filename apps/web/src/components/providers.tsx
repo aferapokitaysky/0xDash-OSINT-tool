@@ -3,6 +3,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { api, AuthTokens, refreshAccessToken } from '@/lib/api';
+import { FastTooltipLayer } from '@/components/ui/fast-tooltip';
 
 type Session = { email?: string; role?: string; name?: string };
 type AuthContextValue = { session: Session | null; ready: boolean; signIn(tokens: AuthTokens): void; signOut(): Promise<void> };
@@ -48,5 +49,12 @@ export function Providers({ children }: { children: React.ReactNode }) {
     return () => { cancelled = true; window.removeEventListener('osint:session-ended', endSession); };
   }, [client]);
   const auth = useMemo<AuthContextValue>(() => ({ session, ready, signIn(tokens) { localStorage.setItem('osint.access-token', tokens.accessToken); localStorage.setItem('osint.refresh-token', tokens.refreshToken); setSession(readSession(tokens.accessToken)); }, async signOut() { const refresh = localStorage.getItem('osint.refresh-token'); try { if (refresh) await api.logout(refresh); } finally { localStorage.removeItem('osint.access-token'); localStorage.removeItem('osint.refresh-token'); setSession(null); client.clear(); } } }), [client, ready, session]);
-  return <QueryClientProvider client={client}><AuthContext.Provider value={auth}>{children}</AuthContext.Provider></QueryClientProvider>;
+  return (
+    <QueryClientProvider client={client}>
+      <AuthContext.Provider value={auth}>
+        {children}
+        <FastTooltipLayer />
+      </AuthContext.Provider>
+    </QueryClientProvider>
+  );
 }

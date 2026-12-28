@@ -33,8 +33,8 @@ The infinite `OsintWhiteboard` (`apps/web/src/components/whiteboard/osint-whiteb
 
 ## Geographic maps, analytics and layout
 
-- **Map card (`2D | 3D`)**: CartoDB Dark Matter tiles, flat 2D and tilted 3D views, coordinate copying and an OpenStreetMap link.
-- **Investigation map**: the map button in the right panel opens all board points on one 2D/3D world map with route arcs, a **distance calculator (Haversine)** and estimated flight and driving times.
+- **Map card (`2D | 3D`)**: OpenFreeMap with OpenStreetMap data, 3D buildings where available, coordinate copying and a Google Maps link. An internet connection is required; no API key is needed.
+- **Investigation map**: an interactive map of all points with links to their board cards and Google Maps, straight-line distance and approximate travel times.
 - **Tidy**: the grid button in the right panel (`LayoutGrid`) arranges root entities, results, maps, related nodes and notes without overlap, then fits the view.
 - Graph analytics
   - **Shortest path**: select 2 cards and press the branching icon (`GitBranch`) in the right panel. The path is highlighted in amber.
@@ -42,3 +42,15 @@ The infinite `OsintWhiteboard` (`apps/web/src/components/whiteboard/osint-whiteb
   - **3D relationship graph**: the `Box` button opens an interactive 3D graph with 360° rotation. Click a node to focus it on the 2D board.
 - **Version snapshots**: the `History` button saves named board checkpoints that can be restored in one click.
 - **Export**: the `FileDown` button exports **Markdown (`.md`)**, **HTML/PDF for printing**, **STIX 2.1 CTI Bundle (`.json`)**, and the board as **SVG** or **JSON**.
+
+## Layout and matches
+
+The **Tidy** action groups related entities and places reports and maps below the entity graph. The layout uses visible card sizes and manual links. Notes keep their positions. To keep another card in place, choose **Pin card during layout** from its context menu. Pins and positions are saved with the board, and Undo restores the previous arrangement.
+
+When an entity has three or more results, they are collapsed into a counter on its card. Select the counter to expand them. The shared-fields badge counts identical fields reported by several providers. Full results remain available in their original cards.
+
+The **Matches** button opens suggested links and possible duplicate organizations. Each suggestion shows the value, source, field and observation time. A shared IP or other indicator alone does not establish common ownership. A link is added only after confirmation. Similar organizations are never merged automatically. Dismissed suggestions are saved with the board and reappear only if their underlying evidence changes.
+
+On dense graphs, other edge labels are hidden until a card is selected. Use **Show all edge labels** to display them. Hover over a link to see its source when available.
+
+The layout menu offers connected left-to-right, radial and grouped layouts. Radial layout centers on the selected card or a central node. Grouped layout uses clusters and connected components. All modes respect pinned cards and keep notes in place.

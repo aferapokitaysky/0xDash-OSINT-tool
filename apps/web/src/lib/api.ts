@@ -145,6 +145,64 @@ export interface CorrelateHiddenResult {
     confidence: number;
   }>;
 }
+export type CryptoTraceChain =
+  | 'auto'
+  | 'ETH'
+  | 'BNB'
+  | 'POL'
+  | 'ARB'
+  | 'OP'
+  | 'BASE'
+  | 'AVAX'
+  | 'BTC'
+  | 'TRX'
+  | 'SOL'
+  | 'TON';
+
+export interface CryptoTraceCounterparty {
+  address: string;
+  entityId?: string;
+  chain: Exclude<CryptoTraceChain, 'auto'>;
+  direction: 'out' | 'in';
+  symbol: string;
+  totalAmount: number;
+  txCount: number;
+  lastTimestamp: string;
+  sampleTxHash: string;
+  explorerUrl: string;
+  attribution?: { label: string; category: 'exchange' | 'mixer' | 'sanctioned' | 'dex' | 'bridge' };
+  hop: number;
+}
+
+export interface CryptoTraceResponse {
+  sourceEntityId: string;
+  sourceAddress: string;
+  chain: Exclude<CryptoTraceChain, 'auto'>;
+  direction: 'both' | 'out' | 'in';
+  depth: number;
+  nodesAdded: number;
+  edgesAdded: number;
+  totalTransfersScanned: number;
+  stoppedAtKnown: string[];
+  counterparties: CryptoTraceCounterparty[];
+}
+
+export interface AiModelOption {
+  id: string;
+  displayName: string;
+  description: string;
+  category: 'pro' | 'flash' | 'preview' | 'other';
+  badge: string;
+  inputTokenLimit?: number;
+  outputTokenLimit?: number;
+}
+
+export interface AiModelsResponse {
+  source: 'live' | 'fallback';
+  fetchedAt: string;
+  models: AiModelOption[];
+}
+
 export interface AiStatus {
   geminiConfigured: boolean;
   ollamaConfigured: boolean;
@@ -209,6 +267,7 @@ export interface InvestigationGraph {
   clusters?: BoardCluster[];
   strokes?: BoardStroke[];
   snapshots?: BoardSavedSnapshot[];
+  aiCreatedIds?: string[];
   zoom?: number;
   pan?: { x: number; y: number };
 }
@@ -355,14 +414,34 @@ export const api = {
         ...(forceRefresh ? { forceRefresh: true } : {}),
       }),
     }),
-  enrichmentStatus: (jobId: string) => request<{ id: string; state: string; progress?: number; failedReason?: string }>(`/enrichments/${jobId}`),
+  enrichmentStatus: (jobId: string) => request<{ id: string; state: string; progress?: number; failedReason?: string; result?: { totalProviders?: number; successCount?: number; errorCount?: number } | null }>(`/enrichments/${jobId}`),
   graph: (id: string) => request<InvestigationGraph>(`/investigations/${id}/graph`),
   saveGraph: (id: string, data: Record<string, unknown>) => request<unknown>(`/investigations/${id}/graph`, { method: 'POST', body: JSON.stringify(data) }),
+  cleanupBoard: (
+    id: string,
+    opts: {
+      dryRun?: boolean;
+      deduplicateResults?: boolean;
+      removeFailedResults?: boolean;
+      pruneGraphGhosts?: boolean;
+      pruneOrphans?: boolean;
+    } = {},
+  ) =>
+    request<{
+      ok: boolean;
+      dryRun: boolean;
+      deduplicatedResults: number;
+      removedFailedResults: number;
+      prunedGraphKeys: number;
+      prunedManualEdges: number;
+      prunedOrphanedEntities: number;
+      orphanSamples?: Array<{ kind: string; value: string }>;
+    }>(`/investigations/${id}/cleanup`, { method: 'POST', body: JSON.stringify(opts) }),
   timeline: (id: string) => request<Paginated<TimelineEvent>>(`/investigations/${id}/timeline`),
   correlations: (id: string) => request<{ correlations: Record<string, Array<{ id: string; title: string }>> }>(`/investigations/${id}/correlations`),
   correlateHidden: (id: string) => request<CorrelateHiddenResult>(`/investigations/${id}/correlate-hidden`, { method: 'POST' }),
   runPivotPlaybook: (investigationId: string, entityId: string) =>
-    request<{ rootEntityId: string; queuedCount: number; entityIds: string[] }>(`/investigations/${investigationId}/pivot/${entityId}`, { method: 'POST' }),
+    request<{ rootEntityId: string; queuedCount: number; entityIds: string[]; jobs: Array<{ entityId: string; jobId: string }>; failedEntityIds: string[]; skippedCount: number }>(`/investigations/${investigationId}/pivot/${entityId}`, { method: 'POST' }),
   playbooks: () => request<PlaybookTemplate[]>('/playbooks'),
   runPlaybook: (
     investigationId: string,
@@ -381,6 +460,25 @@ export const api = {
     request<SearchResponse>(`/search?q=${encodeURIComponent(q)}${type ? `&type=${encodeURIComponent(type)}` : ''}`),
   reindexSearch: () => request<{ indexed: number; engine: string }>('/search/reindex', { method: 'POST' }),
   aiStatus: () => request<AiStatus>('/ai/status'),
+  traceCryptoWallet: (
+    investigationId: string,
+    body: {
+      entityId: string;
+      chain?: CryptoTraceChain;
+      direction?: 'both' | 'out' | 'in';
+      depth?: number;
+      limit?: number;
+      minAmount?: number;
+      stopOnKnownExchanges?: boolean;
+    },
+  ) =>
+    request<CryptoTraceResponse>(`/investigations/${investigationId}/crypto/trace`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  aiModels: () => request<AiModelsResponse>('/ai/models'),
+  probeAiModels: (geminiApiKey: string) =>
+    request<AiModelsResponse>('/ai/models/probe', { method: 'POST', body: JSON.stringify({ geminiApiKey }) }),
   setAiConfig: (body: { geminiApiKey?: string; geminiModel?: string; ollamaUrl?: string; ollamaModel?: string }) =>
     request<AiStatus>('/ai/config', { method: 'PUT', body: JSON.stringify(body) }),
   clearAiConfig: () => request<AiStatus>('/ai/config', { method: 'DELETE' }),
@@ -423,7 +521,12 @@ export function detectEntityKind(value: string): EntityKind | null {
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(v) || (/^[0-9a-f:]+$/i.test(v) && v.includes(':'))) return 'IP';
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return 'EMAIL';
   if (/^(?:[a-f\d]{32}|[a-f\d]{40}|[a-f\d]{64})$/i.test(v)) return 'HASH';
-  if (/^(?:bc1[a-zA-HJ-NP-Z0-9]{25,62}|0x[a-fA-F0-9]{40}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|T[1-9A-HJ-NP-Za-km-z]{33})$/.test(v)) return 'CRYPTO_WALLET';
+  if (
+    /^(?:bc1[a-z0-9]{25,62}|0x[a-fA-F0-9]{40}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|T[1-9A-HJ-NP-Za-km-z]{33}|ltc1[a-z0-9]{25,62}|[LM][a-km-zA-HJ-NP-Z1-9]{26,33}|D[5-9A-HJ-NP-U][1-9A-HJ-NP-Za-km-z]{32}|(?:EQ|UQ)[A-Za-z0-9_-]{46})$/.test(v) ||
+    (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v) && /[0-9]/.test(v) && /[a-z]/.test(v) && /[A-Z]/.test(v))
+  ) {
+    return 'CRYPTO_WALLET';
+  }
   if (/^\+?[\d\s().-]{7,24}$/.test(v)) return 'PHONE';
   if (/^AS\d{1,10}$/i.test(v)) return 'ASN';
   if (/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i.test(v)) return 'DOMAIN';
