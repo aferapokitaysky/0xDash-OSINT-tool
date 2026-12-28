@@ -332,3 +332,26 @@ test('findFreeSpot and resolvePositionsWithoutOverlap stack newly generated resu
     }
   }
 });
+
+test('computeTidyLayout places shared descendants once in cyclic graphs', () => {
+  const nodes = ['root', 'left', 'right', 'shared'].map((id) => ({ id, kind: 'DOMAIN' }));
+  const positions = computeTidyLayout({
+    nodes,
+    edges: [
+      { source: 'root', target: 'left' },
+      { source: 'root', target: 'right' },
+      { source: 'left', target: 'shared' },
+      { source: 'right', target: 'shared' },
+      { source: 'shared', target: 'root' },
+    ],
+    resultCards: [], allMaps: [], notes: [], hiddenIds: [],
+  });
+  assert.deepEqual(Object.keys(positions).sort(), nodes.map((node) => node.id).sort());
+  for (const [index, a] of nodes.entries()) {
+    for (const b of nodes.slice(index + 1)) {
+      const first = positions[a.id];
+      const second = positions[b.id];
+      assert.ok(first.x + CARD_DIMS.entity.w <= second.x || second.x + CARD_DIMS.entity.w <= first.x || first.y + CARD_DIMS.entity.h <= second.y || second.y + CARD_DIMS.entity.h <= first.y, `${a.id} overlaps ${b.id}`);
+    }
+  }
+});

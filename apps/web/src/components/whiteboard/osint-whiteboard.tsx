@@ -1820,14 +1820,15 @@ export function OsintWhiteboard({
     pushHistory();
     const nextPos = computeTidyLayout({
       nodes: graph.nodes,
-      edges: graph.edges,
+      edges: [...graph.edges, ...manualEdges],
       resultCards,
       allMaps,
       notes,
       hiddenIds,
     });
-    setPositions(nextPos);
-    void saveImmediately({ positions: nextPos });
+    const mergedPositions = { ...positions, ...nextPos };
+    setPositions(mergedPositions);
+    void saveImmediately({ positions: mergedPositions });
     setTimeout(() => fitToView(false), 60);
     const total = Object.keys(nextPos).length;
     pushNotification(`Доска приведена в порядок: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}`, 'success', 3000);

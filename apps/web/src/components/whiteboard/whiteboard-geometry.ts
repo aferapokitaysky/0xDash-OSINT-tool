@@ -563,7 +563,10 @@ export function computeTidyLayout(params: {
             .map((e) => e.target)
             .filter((tid, idx, arr) => arr.indexOf(tid) === idx)
         : [];
-    const children = childIds.map((cid) => buildBranch(cid, depth + 1));
+    const children: BranchInfo[] = [];
+    for (const childId of childIds) {
+      if (!visitedTree.has(childId)) children.push(buildBranch(childId, depth + 1));
+    }
 
     // Stack 1..4 results cleanly vertically in 1 column; 5..8 in 2 columns; 9+ in 3 columns
     const resCols = ownResults.length >= 9 ? 3 : ownResults.length >= 5 ? 2 : ownResults.length > 0 ? 1 : 0;
