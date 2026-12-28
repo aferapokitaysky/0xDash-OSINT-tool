@@ -178,7 +178,7 @@ function SettingsPageContent() {
   );
 
   const matchesEntity = useCallback(
-    (p: Provider, kind: string) => kind === 'all' || p.supports.includes(kind),
+    (p: Provider, kind: string) => kind === 'all' || p.supports.some((s) => s === kind),
     [],
   );
 
@@ -218,7 +218,7 @@ function SettingsPageContent() {
       }
     }
     const availableKinds = ENTITY_FILTER_ORDER.filter((k) =>
-      list.some((p) => p.supports.includes(k)),
+      list.some((p) => p.supports.some((s) => s === k)),
     );
     return { total: base.length, map, availableKinds };
   }, [list, matchesSearch, matchesAccess, filterTab, matchesBlock, blockFilter]);
