@@ -556,7 +556,7 @@ export class SearchService implements OnModuleInit {
         });
       }
 
-      const escaped = escapeLuceneQuery(query);
+      const trimmedQuery = query.slice(0, 200);
       const body = {
         size: limit,
         query: {
@@ -567,16 +567,16 @@ export class SearchService implements OnModuleInit {
                   should: [
                     {
                       multi_match: {
-                        query,
+                        query: trimmedQuery,
                         fields: ['title^3', 'content', 'kind'],
                         fuzziness: 'AUTO',
                       },
                     },
                     {
-                      query_string: {
-                        query: `*${escaped}*`,
+                      simple_query_string: {
+                        query: trimmedQuery,
                         fields: ['title^3', 'content', 'kind'],
-                        lenient: true,
+                        default_operator: 'AND',
                       },
                     },
                   ],

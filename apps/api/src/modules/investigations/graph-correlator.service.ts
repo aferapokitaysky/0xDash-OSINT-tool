@@ -144,11 +144,12 @@ export class GraphCorrelatorService {
     const attached = await this.prisma.investigationEntity.findMany({
       where: { investigationId },
       select: { entityId: true },
+      take: 150,
     });
 
     const entityIds = new Set<string>(attached.map((row) => row.entityId));
 
-    if (entityIds.size > 0) {
+    if (entityIds.size > 0 && entityIds.size < 150) {
       const seedIds = Array.from(entityIds);
       const relations = await this.prisma.entityRelation.findMany({
         where: {
@@ -157,11 +158,13 @@ export class GraphCorrelatorService {
           to: accessibleEntity,
         },
         select: { fromId: true, toId: true },
-        take: 500,
+        take: 250,
       });
 
       for (const rel of relations) {
+        if (entityIds.size >= 150) break;
         entityIds.add(rel.fromId);
+        if (entityIds.size >= 150) break;
         entityIds.add(rel.toId);
       }
     }

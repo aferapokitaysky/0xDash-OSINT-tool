@@ -48,11 +48,12 @@ function escapeRegExp(str: string): string {
 }
 
 function HighlightedText({ text, query }: { text: string; query: string }) {
-  const trimmed = query.trim();
+  const trimmed = query.trim().slice(0, 200);
   if (!trimmed) return <>{text}</>;
   const tokens = trimmed
     .split(/\s+/)
     .filter((t) => t.length >= 2)
+    .slice(0, 10)
     .map(escapeRegExp);
   if (tokens.length === 0) return <>{text}</>;
 

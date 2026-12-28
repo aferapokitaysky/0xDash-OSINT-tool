@@ -254,6 +254,26 @@ export class WaybackDiffProvider extends BaseProvider {
     const latestTs = latestRec[1];
     const latestOrig = latestRec[2];
 
+    const isSafeArchivePair = (ts: string, orig: string): boolean => {
+      if (!/^\d{4,14}$/.test(ts)) return false;
+      try {
+        const parsed = new URL(orig.startsWith('http') ? orig : `http://${orig}`);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    };
+
+    if (!isSafeArchivePair(earliestTs, earliestOrig) || !isSafeArchivePair(latestTs, latestOrig)) {
+      return {
+        data: {
+          target,
+          snapshotCount: records.length,
+          note: 'Skipped snapshot fetch due to invalid Wayback CDX record format',
+        },
+      };
+    }
+
     const earliestSnapUrl = `https://web.archive.org/web/${encodeURIComponent(earliestTs)}id_/${earliestOrig}`;
     const latestSnapUrl = `https://web.archive.org/web/${encodeURIComponent(latestTs)}id_/${latestOrig}`;
 

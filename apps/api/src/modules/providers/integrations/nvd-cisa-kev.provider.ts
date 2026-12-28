@@ -5,7 +5,24 @@ import {
   type ProviderRunContext,
   type ProviderRunResult,
 } from '@osint/plugin-sdk';
+import { isIP } from 'node:net';
 import { EntityKind, type RelatedEntity, type RiskSignal } from '@osint/types';
+
+function isPrivateOrReservedIp(rawIp: string): boolean {
+  const lower = rawIp.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  if (lower === '::1' || lower === '::' || lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('ff')) {
+    return true;
+  }
+  const v4 = lower.startsWith('::ffff:') ? lower.slice(7) : lower;
+  const p = v4.split('.').map(Number);
+  if (p.length !== 4 || p.some((n) => Number.isNaN(n))) return false;
+  return (
+    p[0] === 0 || p[0] === 10 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) ||
+    p[0] === 127 || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
+    (p[0] === 192 && p[1] === 0 && p[2] === 0) || (p[0] === 192 && p[1] === 168) ||
+    (p[0] === 198 && (p[1] === 18 || p[1] === 19)) || p[0] >= 224
+  );
+}
 
 export interface CisaKevEntry {
   cveID: string;
@@ -151,17 +168,24 @@ export class NvdCisaKevProvider extends BaseProvider {
     let resolvedFrom: string | undefined;
 
     if (ctx.entityKind === EntityKind.DOMAIN) {
-      const domain = rawValue.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
+      const domain = rawValue.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').split(':')[0].toLowerCase();
+      if (!domain || !domain.includes('.') || domain === 'localhost' || domain.endsWith('.local') || domain.endsWith('.internal')) {
+        throw new Error('Private or internal hostnames are blocked');
+      }
       try {
         const ips = await dns.resolve4(domain);
-        if (!ips || ips.length === 0) {
-          return { data: null };
+        if (!ips || ips.length === 0) return { data: null };
+        if (ips.some((ip) => isPrivateOrReservedIp(ip))) {
+          throw new Error('Hostname resolves to a private or reserved IP');
         }
         targetIp = ips[0];
         resolvedFrom = domain;
-      } catch {
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('private or reserved')) throw err;
         return { data: null };
       }
+    } else if (!isIP(targetIp) || isPrivateOrReservedIp(targetIp)) {
+      throw new Error('Private or invalid IP addresses are blocked');
     }
 
     const idbRes = await fetch(`https://internetdb.shodan.io/${encodeURIComponent(targetIp)}`, {
