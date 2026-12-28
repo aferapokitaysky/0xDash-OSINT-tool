@@ -219,4 +219,224 @@ export class GraphService {
       edges: Array.from(edgeMap.values()),
     };
   }
+
+  /**
+   * Auto-cleanup garbage from an investigation & (optionally for ADMIN) orphaned DB entities:
+   * 1. Deduplicates ProviderResult rows per (entityId, provider), keeping only the latest OK result.
+   * 2. Removes noisy failed/empty ProviderResult rows (ERROR, NOT_FOUND, RATE_LIMITED, DISABLED).
+   * 3. Prunes stale ghost IDs from GraphState.data (positions, hiddenIds, pinnedIds, cardColors,
+   *    cardConfidence, aiCreatedIds, manualEdges, clusters).
+   * 4. For ADMIN with pruneOrphans=true, removes orphaned Entities not attached to any investigation.
+   */
+  async cleanupBoard(
+    investigationId: string,
+    user: SessionUser,
+    opts?: {
+      dryRun?: boolean;
+      deduplicateResults?: boolean;
+      removeFailedResults?: boolean;
+      pruneGraphGhosts?: boolean;
+      pruneOrphans?: boolean;
+    },
+  ) {
+    const allowed = await this.accessControl.canAccessInvestigation(user, investigationId);
+    if (!allowed) throw new ForbiddenException('Access denied to this investigation');
+
+    const dryRun = Boolean(opts?.dryRun);
+    const doDeduplicate = opts?.deduplicateResults !== false;
+    const doRemoveFailed = opts?.removeFailedResults !== false;
+    const doPruneGhosts = opts?.pruneGraphGhosts !== false;
+    const doPruneOrphans = Boolean(opts?.pruneOrphans) && user.role === 'ADMIN';
+
+    const stateBefore = (await this.getState(investigationId, user)) as {
+      nodes: Array<{ id: string; results?: Array<{ id: string }> }>;
+      [key: string]: unknown;
+    };
+    const boardEntityIds = stateBefore.nodes.map((n) => n.id);
+
+    let removedFailedResults = 0;
+    let deduplicatedResults = 0;
+    const failedIdsToRemove: string[] = [];
+    const dupIdsToRemove: string[] = [];
+
+    if (boardEntityIds.length > 0) {
+      const allResults = await this.prisma.providerResult.findMany({
+        where: { entityId: { in: boardEntityIds } },
+        orderBy: { fetchedAt: 'desc' },
+        select: { id: true, entityId: true, provider: true, status: true },
+      });
+
+      const failedStatuses = new Set(['ERROR', 'NOT_FOUND', 'RATE_LIMITED', 'DISABLED']);
+      const seen = new Set<string>();
+
+      for (const r of allResults) {
+        if (doRemoveFailed && failedStatuses.has(String(r.status))) {
+          failedIdsToRemove.push(r.id);
+          continue;
+        }
+        if (doDeduplicate) {
+          const key = `${r.entityId}|${r.provider}`;
+          if (seen.has(key)) {
+            dupIdsToRemove.push(r.id);
+          } else {
+            seen.add(key);
+          }
+        }
+      }
+
+      removedFailedResults = failedIdsToRemove.length;
+      deduplicatedResults = dupIdsToRemove.length;
+
+      if (!dryRun) {
+        const toDelete = [...failedIdsToRemove, ...dupIdsToRemove];
+        if (toDelete.length > 0) {
+          await this.prisma.providerResult.deleteMany({
+            where: { id: { in: toDelete } },
+          });
+        }
+      }
+    }
+
+    // Orphans preview (always computed for ADMIN so dryRun shows exact count + sample)
+    let prunedOrphanedEntities = 0;
+    let orphanSamples: Array<{ kind: string; value: string }> = [];
+    if (user.role === 'ADMIN') {
+      const orphans = await this.prisma.entity.findMany({
+        where: { investigations: { none: {} } },
+        select: { id: true, kind: true, value: true },
+        orderBy: { updatedAt: 'desc' },
+      });
+      if (dryRun || doPruneOrphans) {
+        prunedOrphanedEntities = orphans.length;
+        orphanSamples = orphans.slice(0, 8).map((o) => ({ kind: String(o.kind), value: o.value }));
+      }
+      if (!dryRun && doPruneOrphans && orphans.length > 0) {
+        await this.prisma.entity.deleteMany({
+          where: { id: { in: orphans.map((o) => o.id) } },
+        });
+      }
+    }
+
+    // Compute valid IDs after removals
+    const removedResSet = new Set([...failedIdsToRemove, ...dupIdsToRemove]);
+    const validIds = new Set<string>();
+    for (const n of stateBefore.nodes) {
+      validIds.add(n.id);
+      for (const r of n.results ?? []) {
+        if (!removedResSet.has(r.id)) {
+          validIds.add(`res-${r.id}`);
+          validIds.add(`map-${r.id}`);
+        }
+      }
+    }
+
+    const savedRow = await this.prisma.graphState.findUnique({ where: { investigationId } });
+    let prunedGraphKeys = 0;
+    let prunedManualEdges = 0;
+
+    if (doPruneGhosts && savedRow?.data && typeof savedRow.data === 'object') {
+      const data = { ...(savedRow.data as Record<string, unknown>) };
+
+      const notes = Array.isArray(data.notes) ? data.notes : [];
+      for (const note of notes) {
+        if (note && typeof note === 'object' && typeof (note as any).id === 'string') {
+          validIds.add((note as any).id);
+        }
+      }
+      const maps = Array.isArray(data.maps) ? data.maps : [];
+      for (const m of maps) {
+        if (m && typeof m === 'object' && typeof (m as any).id === 'string') {
+          validIds.add((m as any).id);
+        }
+      }
+
+      const pruneRecord = (key: string) => {
+        const rec = data[key];
+        if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return;
+        const next: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(rec as Record<string, unknown>)) {
+          if (validIds.has(k)) next[k] = v;
+          else prunedGraphKeys += 1;
+        }
+        data[key] = next;
+      };
+
+      const pruneIdArray = (key: string) => {
+        const arr = data[key];
+        if (!Array.isArray(arr)) return;
+        const next = arr.filter((id) => typeof id === 'string' && validIds.has(id));
+        prunedGraphKeys += arr.length - next.length;
+        data[key] = next;
+      };
+
+      pruneRecord('positions');
+      pruneRecord('cardColors');
+      pruneRecord('cardConfidence');
+      pruneIdArray('hiddenIds');
+      pruneIdArray('pinnedIds');
+
+      if (Array.isArray(data.clusters)) {
+        const nextClusters: any[] = [];
+        for (const cl of data.clusters) {
+          if (!cl || typeof cl !== 'object') continue;
+          const cardIds = Array.isArray((cl as any).cardIds)
+            ? (cl as any).cardIds.filter((cid: unknown) => typeof cid === 'string' && validIds.has(cid))
+            : [];
+          if (cardIds.length > 0) {
+            nextClusters.push({ ...(cl as any), cardIds });
+            if (typeof (cl as any).id === 'string') validIds.add((cl as any).id);
+          } else {
+            prunedGraphKeys += 1;
+          }
+        }
+        data.clusters = nextClusters;
+      }
+
+      pruneIdArray('aiCreatedIds');
+
+      if (Array.isArray(data.manualEdges)) {
+        const nextEdges = data.manualEdges.filter(
+          (e: any) => e && validIds.has(e.source) && validIds.has(e.target),
+        );
+        prunedManualEdges = data.manualEdges.length - nextEdges.length;
+        data.manualEdges = nextEdges;
+      }
+
+      if (!dryRun && (prunedGraphKeys > 0 || prunedManualEdges > 0)) {
+        await this.prisma.graphState.update({
+          where: { investigationId },
+          data: { data: data as any },
+        });
+      }
+    }
+
+    if (!dryRun) {
+      await this.prisma.activityLog.create({
+        data: {
+          actorId: user.id,
+          action: 'graph.cleanup',
+          targetType: 'Investigation',
+          targetId: investigationId,
+          metadata: {
+            deduplicatedResults,
+            removedFailedResults,
+            prunedGraphKeys,
+            prunedManualEdges,
+            prunedOrphanedEntities,
+          },
+        },
+      }).catch(() => null);
+    }
+
+    return {
+      ok: true,
+      dryRun,
+      deduplicatedResults,
+      removedFailedResults,
+      prunedGraphKeys,
+      prunedManualEdges,
+      prunedOrphanedEntities,
+      orphanSamples,
+    };
+  }
 }

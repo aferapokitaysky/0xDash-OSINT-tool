@@ -417,6 +417,26 @@ export const api = {
   enrichmentStatus: (jobId: string) => request<{ id: string; state: string; progress?: number; failedReason?: string; result?: { totalProviders?: number; successCount?: number; errorCount?: number } | null }>(`/enrichments/${jobId}`),
   graph: (id: string) => request<InvestigationGraph>(`/investigations/${id}/graph`),
   saveGraph: (id: string, data: Record<string, unknown>) => request<unknown>(`/investigations/${id}/graph`, { method: 'POST', body: JSON.stringify(data) }),
+  cleanupBoard: (
+    id: string,
+    opts: {
+      dryRun?: boolean;
+      deduplicateResults?: boolean;
+      removeFailedResults?: boolean;
+      pruneGraphGhosts?: boolean;
+      pruneOrphans?: boolean;
+    } = {},
+  ) =>
+    request<{
+      ok: boolean;
+      dryRun: boolean;
+      deduplicatedResults: number;
+      removedFailedResults: number;
+      prunedGraphKeys: number;
+      prunedManualEdges: number;
+      prunedOrphanedEntities: number;
+      orphanSamples?: Array<{ kind: string; value: string }>;
+    }>(`/investigations/${id}/cleanup`, { method: 'POST', body: JSON.stringify(opts) }),
   timeline: (id: string) => request<Paginated<TimelineEvent>>(`/investigations/${id}/timeline`),
   correlations: (id: string) => request<{ correlations: Record<string, Array<{ id: string; title: string }>> }>(`/investigations/${id}/correlations`),
   correlateHidden: (id: string) => request<CorrelateHiddenResult>(`/investigations/${id}/correlate-hidden`, { method: 'POST' }),

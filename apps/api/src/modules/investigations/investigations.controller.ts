@@ -149,6 +149,26 @@ export class InvestigationsController {
     return this.graphCorrelatorService.correlateHiddenLinks(id, req.user as any);
   }
 
+  @Post(':id/cleanup')
+  @Roles(Role.ADMIN, Role.ANALYST)
+  @ApiOperation({ summary: 'Preview (dryRun) or execute smart cleanup of duplicate/failed results, ghost keys, and orphaned entities' })
+  cleanupBoard(
+    @Param('id') id: string,
+    @Body()
+    body:
+      | {
+          dryRun?: boolean;
+          deduplicateResults?: boolean;
+          removeFailedResults?: boolean;
+          pruneGraphGhosts?: boolean;
+          pruneOrphans?: boolean;
+        }
+      | undefined,
+    @Req() req: Request,
+  ) {
+    return this.graphService.cleanupBoard(id, req.user as any, body);
+  }
+
   @Post(':id/pivot/:entityId')
   @Roles(Role.ADMIN, Role.ANALYST)
   @ApiOperation({ summary: 'Run deep Pivot Playbook across an entity and its linked neighbors (capped)' })

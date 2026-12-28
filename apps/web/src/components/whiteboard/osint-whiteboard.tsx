@@ -73,6 +73,7 @@ import { CaseBriefingModal } from './case-briefing';
 import { PlaybookModal } from './playbook-modal';
 import { CryptoTraceModal } from './crypto-trace-modal';
 import { EntityInspectorDrawer } from './entity-inspector-drawer';
+import { SmartCleanupModal } from './smart-cleanup-modal';
 import { AiAnalystModal, GeminiStarIcon, type PinnedChatItem } from './ai-analyst-modal';
 import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './crypto-badge';
 import { useBoardLiveUpdates } from '@/lib/realtime';
@@ -271,6 +272,7 @@ export function OsintWhiteboard({
   const [cryptoTraceEntity, setCryptoTraceEntity] = useState<GraphNode | null>(null);
   const [inspectEntityId, setInspectEntityId] = useState<string | null>(null);
   const [quickTracingId, setQuickTracingId] = useState<string | null>(null);
+  const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
   const [correlatingHidden, setCorrelatingHidden] = useState(false);
 
   const pinToAiChat = useCallback((items: PinnedChatItem[]) => {
@@ -3713,6 +3715,13 @@ export function OsintWhiteboard({
           <button onClick={tidyBoard} title="Привести в порядок (расположить связанные карточки)" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
             <LayoutGrid className="h-4 w-4" />
           </button>
+          <button
+            onClick={() => setCleanupModalOpen(true)}
+            title="Умная очистка мусора (предпросмотр дубликатов, ошибок, призраков и сирот в БД)"
+            className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-emerald-300"
+          >
+            <Eraser className="h-4 w-4" />
+          </button>
           <div className="relative">
             <button onClick={() => setLayoutMenuOpen((v) => !v)} title="Режимы раскладки графа" className={`rounded-xl p-2 transition ${layoutMenuOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
               <Compass className="h-4 w-4" />
@@ -4573,6 +4582,18 @@ export function OsintWhiteboard({
           />
         );
       })()}
+
+      {/* Smart Board & DB Cleanup Modal (dry-run preview + selective delete with warning) */}
+      {cleanupModalOpen && (
+        <SmartCleanupModal
+          investigationId={investigation.id}
+          onCleaned={(summary) => {
+            pushNotification(summary, 'success', 4500);
+            onRefresh();
+          }}
+          onClose={() => setCleanupModalOpen(false)}
+        />
+      )}
 
       {/* Crypto Fund-Flow Tracer & Live Watchlist Tracking Modal */}
       {cryptoTraceEntity && (

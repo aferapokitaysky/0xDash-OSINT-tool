@@ -36,6 +36,11 @@ const ACTION_CATALOG: Record<
     category: 'Доска',
     badgeClass: 'border-zinc-500/35 bg-zinc-500/15 text-zinc-300',
   },
+  'graph.cleanup': {
+    title: 'Выполнена авто-очистка мусора доски и БД',
+    category: 'Доска',
+    badgeClass: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300',
+  },
   'entity.attach': {
     title: 'Добавлен индикатор на доску',
     category: 'Функция',
