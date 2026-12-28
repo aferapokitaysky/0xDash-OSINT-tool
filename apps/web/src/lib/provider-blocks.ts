@@ -121,6 +121,7 @@ const PROVIDER_TO_BLOCK: Record<string, ProviderBlockId> = {
   'ens-resolver': 'crypto',
 
   // 5. SOCMINT, Usernames, Emails, Phones & Leaks
+  'breach-databases-all': 'socmint',
   'username-osint': 'socmint',
   'social-profiles-deep': 'socmint',
   sherlock: 'socmint',

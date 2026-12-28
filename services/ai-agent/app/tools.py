@@ -157,9 +157,9 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Optional list of specific provider names to run (e.g. 'email-intel', 'xposedornot-breach', "
-                        "'hudsonrock-stealer', 'social-profiles-deep', 'phone-intel', 'person-public-intel', "
-                        "'crtsh-history', 'wayback-urls', 'crypto-blockchain', 'shodan', 'nvd-cisa-kev'). "
+                        "Optional list of specific provider names to run (e.g. 'breach-databases-all', 'email-intel', "
+                        "'xposedornot-breach', 'hudsonrock-stealer', 'social-profiles-deep', 'phone-intel', "
+                        "'person-public-intel', 'crtsh-history', 'wayback-urls', 'crypto-blockchain', 'shodan', 'nvd-cisa-kev'). "
                         "Omit to run all matching providers."
                     ),
                 },

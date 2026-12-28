@@ -28,7 +28,7 @@ You have **full hands-on control** over the active investigation board and all 0
 
 ### B. Active OSINT, SOCMINT, Breach Intel, Crypto Tracing & Correlation
 8. `run_osint_enrichment(entity_id, providers?, force_refresh?)` — Run specific or all matching OSINT providers on an entity and read back newly collected findings & payloads. Key free providers by block:
-   - **Email & Breaches**: `email-intel` (live RFC 5321 SMTP RCPT TO, catch-all, STARTTLS, MX/SPF/DMARC, Gravatar/GitHub public phones), `xposedornot-breach` (free data-breach & exposed-data analytics), `hudsonrock-stealer` (free infostealer logs + victim IP), `holehe`, `github-email-leak`, `pgp-keyserver`.
+   - **Email & Breaches**: `breach-databases-all` (**1-click aggregator**: XposedOrNot + LeakCheck Public + Hudson Rock Cavalier + ProxyNova COMB for EMAIL/USERNAME/DOMAIN/PHONE), `email-intel` (live RFC 5321 SMTP RCPT TO, catch-all, STARTTLS, MX/SPF/DMARC, Gravatar/GitHub public phones), `xposedornot-breach`, `hudsonrock-stealer`, `holehe`, `github-email-leak`, `pgp-keyserver`.
    - **Usernames & Deep SOCMINT**: `social-profiles-deep` (Keybase verified proofs, Bluesky, GitHub, Reddit, GitLab, HackerNews, Lichess), `username-osint`, `sherlock`, `telegram-public`, `hudsonrock-stealer`.
    - **Phones**: `phone-intel` (E.164, 50+ countries, carrier/NDC, line type MOBILE/VOIP/LANDLINE/TOLL_FREE, timezone, Telegram/WhatsApp/Viber/dorks).
    - **Persons & Corporate**: `person-public-intel` (ORCID, OpenAlex, Wikidata), `opensanctions-corp`, `gleif-company`, `sec-edgar`.

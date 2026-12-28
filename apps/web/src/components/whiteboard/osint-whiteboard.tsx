@@ -20,6 +20,7 @@ import {
   Copy,
   Check,
   Maximize2,
+  ShieldAlert,
   ZoomIn,
   ZoomOut,
   Search,
@@ -2756,6 +2757,17 @@ export function OsintWhiteboard({
                         <GitBranch className="h-3.5 w-3.5" />
                         <span>Плейбук</span>
                       </button>
+                      {(node.kind === 'EMAIL' || node.kind === 'USERNAME' || node.kind === 'DOMAIN' || node.kind === 'PHONE') && (
+                        <button
+                          onClick={() => triggerEnrich([node.id], ['breach-databases-all'])}
+                          disabled={isEnriching}
+                          title="База утечек: 1 клик по 6 базам (XposedOrNot, LeakCheck, Hudson Rock, COMB, EmailRep, Psbdmp) с перекрёстной сверкой и дедупликацией"
+                          className="flex items-center gap-1 rounded-full bg-rose-500/20 px-2.5 py-1 text-[11px] font-medium text-rose-300 transition hover:bg-rose-500/35 hover:text-white"
+                        >
+                          <ShieldAlert className="h-3.5 w-3.5" />
+                          <span>База утечек</span>
+                        </button>
+                      )}
                       {(node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label)) && (
                         <>
                           <button
@@ -3460,6 +3472,20 @@ export function OsintWhiteboard({
                   </div>
                 )}
 
+                {/* 1-click Breach Databases Aggregator for Email / Username / Domain / Phone */}
+                {targetNode && (targetNode.kind === 'EMAIL' || targetNode.kind === 'USERNAME' || targetNode.kind === 'DOMAIN' || targetNode.kind === 'PHONE') && (
+                  <div className="mt-1.5 flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => { void triggerEnrich([targetNode.id], ['breach-databases-all']); setContextMenu(null); }}
+                      title="Проверить сразу по всем бесплатным базам утечек (XposedOrNot + LeakCheck + Hudson Rock + COMB)"
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25 hover:text-white"
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5" /> База утечек (6 баз · 1 клик)
+                    </button>
+                  </div>
+                )}
+
                 {targetNode && compatibleProviders.length > 0 && (() => {
                   const groupDefs: Array<{ id: string; label: string; match: (cat: string, name: string) => boolean }> = [
                     { id: 'passive', label: 'Пассивный рекон и архивы', match: (c, n) => /passive|archive|history|wayback|crtsh|subdomain|ct/i.test(`${c} ${n}`) },
@@ -3678,6 +3704,20 @@ export function OsintWhiteboard({
                       className="flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/25 hover:text-white"
                     >
                       <GitBranch className="h-3.5 w-3.5" /> +1 хоп
+                    </button>
+                  </div>
+                )}
+
+                {/* 1-click Breach Databases Aggregator for Email / Username / Domain / Phone */}
+                {targetNode && (targetNode.kind === 'EMAIL' || targetNode.kind === 'USERNAME' || targetNode.kind === 'DOMAIN' || targetNode.kind === 'PHONE') && (
+                  <div className="mt-1.5 flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => { void triggerEnrich([targetNode.id], ['breach-databases-all']); setContextMenu(null); }}
+                      title="Проверить сразу по всем бесплатным базам утечек (XposedOrNot + LeakCheck + Hudson Rock + COMB)"
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25 hover:text-white"
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5" /> База утечек (6 баз · 1 клик)
                     </button>
                   </div>
                 )}

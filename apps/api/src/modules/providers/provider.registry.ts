@@ -51,6 +51,7 @@ import { XposedOrNotProvider } from './integrations/xposedornot-breach.provider'
 import { HudsonRockStealerProvider } from './integrations/hudsonrock-stealer.provider';
 import { SocialProfilesDeepProvider } from './integrations/social-profiles-deep.provider';
 import { PersonPublicIntelProvider } from './integrations/person-public-intel.provider';
+import { BreachDatabasesAllProvider } from './integrations/breach-databases-all.provider';
 import { EntityKind } from '@osint/types';
 import { SystemSettingsService } from '../../common/system-settings.service';
 
@@ -126,6 +127,7 @@ export class ProviderRegistry implements OnModuleInit {
     this.register(new HudsonRockStealerProvider());
     this.register(new SocialProfilesDeepProvider());
     this.register(new PersonPublicIntelProvider());
+    this.register(new BreachDatabasesAllProvider());
   }
 
   private async loadKeys() {
