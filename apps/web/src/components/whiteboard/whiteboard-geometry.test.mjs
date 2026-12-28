@@ -124,8 +124,7 @@ test('computeAutoLayout spreads primary entities, results, and related nodes wit
     hiddenIds: [],
   });
 
-  assert.ok(pos.e1.x < pos['res-r1'].x);
-  assert.ok(pos['res-r1'].x < pos.e2.x);
+  assert.ok(pos['res-r1'].y >= Math.max(pos.e1.y, pos.e2.y) + CARD_DIMS.entity.h);
   assert.notDeepEqual(pos.e1, pos.e2);
   assert.ok(pos.n1.y > pos.e1.y);
 });
@@ -225,7 +224,7 @@ test('haversineKm and estimateTravelTimes calculate Berlin-London distance accur
   assert.ok(times.driveHours > 10 && times.driveHours < 13);
 });
 
-test('computeTidyLayout aligns roots, results, maps, and notes sequentially with zero overlaps', () => {
+test('computeTidyLayout keeps reports and maps below connected entities without overlaps', () => {
   const nodes = [
     { id: 'd1', kind: 'DOMAIN' },
     { id: 'ip1', kind: 'IP' },
@@ -257,12 +256,10 @@ test('computeTidyLayout aligns roots, results, maps, and notes sequentially with
     notes,
     hiddenIds: [],
   });
-  assert.ok(pos.d1.x < pos.r1.x);
-  assert.ok(pos.r1.x < pos.m1.x);
-  assert.ok(pos.r2.y >= pos.r1.y + CARD_DIMS.result.h + 36, 'vertical gap between stacked result cards must be >= 36px');
-  assert.ok(pos.ip1.x > pos.m1.x, 'child IP placed cleanly to the right of parent results & maps');
-  assert.ok(pos.r7.x > pos.ip1.x, 'child IP results placed cleanly to the right of child IP');
-  assert.ok(pos.n1.y > pos.r3.y);
+  const entityBottom = Math.max(...nodes.map((node) => pos[node.id].y + CARD_DIMS.entity.h));
+  for (const card of [...resultCards, ...allMaps]) {
+    assert.ok(pos[card.id].y > entityBottom, `${card.id} obstructs the entity graph`);
+  }
 
   // Strict pairwise zero-overlap check across EVERY card using exact CARD_DIMS
   const boxes = [

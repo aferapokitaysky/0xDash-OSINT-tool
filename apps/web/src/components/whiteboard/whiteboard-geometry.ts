@@ -569,35 +569,7 @@ export function computeTidyLayout(params: {
   type Block = { id: string; width: number; height: number; cards: Array<{ id: string; x: number; y: number }> };
   function blockFor(id: string): Block {
     const entity = dimensions(id, 'entity');
-    const ownResults = results.get(id) ?? [];
-    const ownMaps = maps.get(id) ?? [];
-    const cards: Block['cards'] = [];
-    const columns = Math.min(3, Math.ceil(ownResults.length / 4));
-    const rows = columns ? Math.ceil(ownResults.length / columns) : 0;
-    let resultWidth = 0;
-    let resultHeight = 0;
-    for (let column = 0; column < columns; column++) {
-      const slice = ownResults.slice(column * rows, (column + 1) * rows);
-      const width = Math.max(...slice.map((card) => dimensions(card.id, 'result').w));
-      let y = 0;
-      for (const card of slice) {
-        cards.push({ id: card.id, x: entity.w + 80 + resultWidth, y });
-        y += dimensions(card.id, 'result').h + 36;
-      }
-      resultHeight = Math.max(resultHeight, y > 0 ? y - 36 : 0);
-      resultWidth += width + 44;
-    }
-    let mapHeight = 0;
-    let mapWidth = 0;
-    for (const map of ownMaps) {
-      const size = dimensions(map.id, 'map');
-      cards.push({ id: map.id, x: entity.w + 80 + resultWidth, y: mapHeight });
-      mapHeight += size.h + 36;
-      mapWidth = Math.max(mapWidth, size.w);
-    }
-    const height = Math.max(entity.h, resultHeight, mapHeight > 0 ? mapHeight - 36 : 0);
-    cards.unshift({ id, x: 0, y: (height - entity.h) / 2 });
-    return { id, width: entity.w + (ownResults.length || ownMaps.length ? 80 + resultWidth + mapWidth : 0), height, cards };
+    return { id, width: entity.w, height: entity.h, cards: [{ id, x: 0, y: 0 }] };
   }
   const unseen = new Set(nodes.map((node) => node.id));
   let componentY = 80;
@@ -651,7 +623,7 @@ export function computeTidyLayout(params: {
       const blocks = levels[levelIndex].map(blockFor);
       const columnCount = Math.ceil(Math.sqrt(blocks.length / 1.5));
       const columns = Array.from({ length: columnCount }, () => ({ blocks: [] as Block[], width: 0, height: 0 }));
-      // Высокие отчёты распределяем по колонкам, чтобы ветка не вытягивалась вниз.
+      // Распределяем соседей по колонкам, чтобы ветка не вытягивалась вниз.
       for (const block of blocks.slice().sort((a, b) => b.height - a.height || a.id.localeCompare(b.id))) {
         const column = columns.reduce((best, candidate) => candidate.height < best.height ? candidate : best);
         column.blocks.push(block);
@@ -670,6 +642,19 @@ export function computeTidyLayout(params: {
         columnX += column.width + 100;
       }
       x = columnX;
+    }
+    // Отчёты и карты не должны перекрывать пути между основными сущностями.
+    const detailsY = Math.max(componentBottom, ...component.map((id) => output[id].y + dimensions(id, 'entity').h)) + 48;
+    const owners = component.slice().sort((a, b) => output[a].x - output[b].x || output[a].y - output[b].y || a.localeCompare(b));
+    for (const owner of owners) {
+      const details = [
+        ...(results.get(owner) ?? []).map((card) => ({ id: card.id, kind: 'result' as const })),
+        ...(maps.get(owner) ?? []).map((card) => ({ id: card.id, kind: 'map' as const })),
+      ];
+      for (const detail of details) {
+        place(detail.id, output[owner].x, detailsY);
+        componentBottom = Math.max(componentBottom, output[detail.id].y + dimensions(detail.id, detail.kind).h);
+      }
     }
     componentY = componentBottom + 80;
   }
