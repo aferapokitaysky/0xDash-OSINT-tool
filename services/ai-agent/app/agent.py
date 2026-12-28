@@ -23,8 +23,10 @@ except ImportError:  # pragma: no cover - allows unit tests without httpx instal
 
 try:
     from google import genai
+    from google.genai import types as genai_types
 except ImportError:  # pragma: no cover - allows unit tests without google-genai
     genai = None  # type: ignore[assignment]
+    genai_types = None  # type: ignore[assignment]
 
 from app.rag import HybridRagEngine
 from app.tools import GEMINI_TOOL_DECLARATIONS, OxDashToolkit
@@ -216,6 +218,88 @@ def _build_system_instruction(language: str, investigation_id: str) -> str:
     )
 
 
+async def _run_generate_content_tool_loop(
+    *,
+    client: Any,
+    model: str,
+    user_input: str,
+    system_instruction: str,
+    capped_iterations: int,
+    toolkit: OxDashToolkit,
+) -> str:
+    """Multi-step 20-tool autonomous loop via `client.models.generate_content` for v1beta models."""
+    declarations = [
+        genai_types.FunctionDeclaration(
+            name=t["name"],
+            description=t["description"],
+            parameters_json_schema=t["parameters"],
+        )
+        for t in GEMINI_TOOL_DECLARATIONS
+    ]
+    tool_cfg = genai_types.GenerateContentConfig(
+        system_instruction=system_instruction,
+        tools=[genai_types.Tool(function_declarations=declarations)],
+        temperature=0.2,
+    )
+    contents: list[Any] = [
+        genai_types.Content(role="user", parts=[genai_types.Part.from_text(text=str(user_input))])
+    ]
+
+    final_text = ""
+    exhausted_with_calls = False
+
+    for iteration in range(1, capped_iterations + 1):
+        response = await asyncio.to_thread(
+            client.models.generate_content,
+            model=model,
+            contents=contents,
+            config=tool_cfg,
+        )
+        fn_calls = list(getattr(response, "function_calls", None) or [])
+        if not fn_calls:
+            final_text = getattr(response, "text", "") or ""
+            exhausted_with_calls = False
+            break
+
+        exhausted_with_calls = True
+        candidates = getattr(response, "candidates", None) or []
+        if candidates and getattr(candidates[0], "content", None) is not None:
+            contents.append(candidates[0].content)
+
+        response_parts: list[Any] = []
+        for fc in fn_calls:
+            call_name = getattr(fc, "name", "") or ""
+            raw_args = getattr(fc, "args", None)
+            call_args = dict(raw_args) if isinstance(raw_args, dict) else {}
+            result = await toolkit.execute_tool(iteration, call_name, call_args)
+            response_parts.append(
+                genai_types.Part.from_function_response(
+                    name=call_name,
+                    response={"result": result},
+                )
+            )
+        contents.append(genai_types.Content(role="user", parts=response_parts))
+
+    if exhausted_with_calls:
+        synth_cfg = genai_types.GenerateContentConfig(
+            system_instruction=(
+                system_instruction
+                + "\n\nTool budget reached. Do NOT call any more tools. "
+                "Synthesize all gathered evidence into the final JSON response now."
+            ),
+            temperature=0.2,
+        )
+        final_resp = await asyncio.to_thread(
+            client.models.generate_content,
+            model=model,
+            contents=contents,
+            config=synth_cfg,
+        )
+        final_text = getattr(final_resp, "text", "") or ""
+
+    return final_text
+
+
 async def run_gemini_agent(
     *,
     investigation_id: str,
@@ -299,7 +383,33 @@ async def run_gemini_agent(
             if last_interaction_id:
                 create_kwargs["previous_interaction_id"] = last_interaction_id
 
-            interaction = await asyncio.to_thread(client.interactions.create, **create_kwargs)
+            try:
+                interaction = await asyncio.to_thread(client.interactions.create, **create_kwargs)
+            except Exception as exc:  # noqa: BLE001
+                err_str = str(exc).lower()
+                if iteration == 1 and genai_types is not None and (
+                    "not_found" in err_str
+                    or "not found" in err_str
+                    or "404" in err_str
+                    or "v1beta" in err_str
+                    or "not supported" in err_str
+                ):
+                    logger.info(
+                        "Model '%s' unavailable on Interactions API; seamlessly running full 20-tool generate_content loop",
+                        resolved_model,
+                    )
+                    final_text = await _run_generate_content_tool_loop(
+                        client=client,
+                        model=resolved_model,
+                        user_input=str(user_input),
+                        system_instruction=system_instruction,
+                        capped_iterations=capped_iterations,
+                        toolkit=toolkit,
+                    )
+                    last_interaction_id = None
+                    exhausted_with_calls = False
+                    break
+                raise
             last_interaction_id = getattr(interaction, "id", None) or last_interaction_id
 
             steps = getattr(interaction, "steps", None) or []
