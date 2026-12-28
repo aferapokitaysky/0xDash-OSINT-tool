@@ -1916,9 +1916,41 @@ export function OsintWhiteboard({
   const isDropHover = (id: string) => dragConnect?.hoverTargetId === id;
 
   return (
-    <div className="relative h-screen w-full overflow-hidden bg-[#0a0a0c] select-none">
+    <div className="relative flex h-screen w-full overflow-hidden bg-[#0a0a0c] select-none">
+      {/* Left Docked Full-Height Gemini AI Split Pane (Antigravity-style: zero overlap with board controls) */}
+      <AiAnalystModal
+        open={aiOpen}
+        investigationId={investigation.id}
+        investigationTitle={investigation.title}
+        nodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
+        clusters={clusters}
+        selectedIds={selectedIds}
+        pinnedItems={aiPinnedItems}
+        onPinItems={pinToAiChat}
+        onUnpinItem={(kind, id) =>
+          setAiPinnedItems((prev) => prev.filter((p) => !(p.kind === kind && p.id === id)))
+        }
+        onClearPins={() => setAiPinnedItems([])}
+        onAddNote={(title, body) => {
+          const id = `note-${Date.now()}`;
+          const spot = { x: Math.round((-pan.x + 260) / zoom), y: Math.round((-pan.y + 180) / zoom) };
+          const newNote: BoardNote = { id, title, body, x: spot.x, y: spot.y, color: '#6c8cd5' };
+          const nextNotes = [...notes, newNote];
+          setNotes(nextNotes);
+          saveImmediately({ notes: nextNotes });
+          showToast('AI-сводка добавлена на доску как заметка', 'success');
+        }}
+        onBoardMutated={() => {
+          onRefresh();
+          showToast('AI-ассистент обновил доску', 'success');
+        }}
+        onClose={() => setAiOpen(false)}
+      />
+
+      {/* Main Whiteboard Workspace Pane (all toolbars stay inside this pane and never overlap the chat) */}
+      <div className="relative flex-1 min-w-0 h-full overflow-hidden">
       {/* Top Slim Board Header */}
-      <header className="pointer-events-none fixed left-0 right-0 top-0 z-30 flex h-12 items-center justify-between px-4 lg:pl-[260px]">
+      <header className="pointer-events-none absolute left-0 right-0 top-0 z-30 flex h-12 items-center justify-between px-4">
         <div className="pointer-events-auto flex items-center gap-1.5">
           <div className="liquid-glass flex items-center gap-0.5 rounded-full p-1">
             <button onClick={undo} disabled={past.length === 0} title="Отменить (Ctrl+Z)" className="rounded-full p-1.5 text-zinc-400 transition hover:bg-white/10 hover:text-white disabled:opacity-30">
@@ -2001,7 +2033,7 @@ export function OsintWhiteboard({
 
       {/* Multi-select floating bulk action bar */}
       {selectedIds.length > 1 && (
-        <div className="fixed top-14 left-1/2 z-30 -translate-x-1/2 lg:ml-[110px]">
+        <div className="absolute top-14 left-1/2 z-30 -translate-x-1/2">
           <div className="liquid-glass-pill flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-zinc-200">
             <Layers className="h-3.5 w-3.5 text-[#5b8def]" />
             <span className="font-medium">Выделено: {selectedIds.length}</span>
@@ -3153,7 +3185,7 @@ export function OsintWhiteboard({
       )}
 
       {/* Right Floating Liquid Glass Mini-Toolbar */}
-      <div className="fixed right-4 top-20 z-30 flex flex-col gap-2">
+      <div className="absolute right-4 top-20 z-30 flex flex-col gap-2">
         <div className="liquid-glass-pill flex flex-col items-center gap-1 rounded-2xl p-1.5">
           <button onClick={() => fitToView(false)} title="Поместить всё в экран (F)" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <Maximize2 className="h-4 w-4" />
@@ -3256,7 +3288,7 @@ export function OsintWhiteboard({
 
       {/* Draw pen options pill */}
       {effectiveTool === 'draw' && (
-        <div className="fixed bottom-20 left-1/2 z-30 -translate-x-1/2 lg:ml-[110px]">
+        <div className="absolute bottom-20 left-1/2 z-30 -translate-x-1/2">
           <div className="liquid-glass-pill flex items-center gap-2 rounded-full px-3 py-1.5">
             {PEN_COLORS.map((c) => (
               <button
@@ -3283,7 +3315,7 @@ export function OsintWhiteboard({
       )}
 
       {/* Bottom Centered Dock + separate AI Assistant pill button */}
-      <div className="fixed bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 lg:ml-[110px]">
+      <div className="absolute bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2">
         <div className="liquid-glass-pill flex items-center gap-1 rounded-full p-1.5">
           <button
             onClick={() => { setConnectNewFromId(primarySelectedId); setAddTargetPos(null); setAddModalOpen(true); }}
@@ -3382,7 +3414,7 @@ export function OsintWhiteboard({
 
       {/* Selected Manual Edge inline editor */}
       {selectedEdgeId && (
-        <div className="fixed top-14 left-1/2 z-40 -translate-x-1/2 lg:ml-[110px]">
+        <div className="absolute top-14 left-1/2 z-40 -translate-x-1/2">
           <div className="liquid-glass-pill wb-select-pop flex items-center gap-2 rounded-full px-3 py-1.5 text-xs">
             <span className="text-zinc-400">Связь:</span>
             <input
@@ -3441,7 +3473,7 @@ export function OsintWhiteboard({
               if (cr) setPan({ x: cr.width / 2 - wx * zoom, y: cr.height / 2 - wy * zoom });
             }}
             title="Миникарта (клик — перейти, M — скрыть)"
-            className="liquid-glass-pill fixed bottom-5 right-[76px] z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 sm:block"
+            className="liquid-glass-pill absolute bottom-5 right-[76px] z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 sm:block"
             style={{ width: mw + 8, height: mh + 8 }}
           >
             <svg width={mw} height={mh} className="block rounded-lg bg-[#111113]/80">
@@ -3474,7 +3506,7 @@ export function OsintWhiteboard({
       {/* Bottom-Left Compact Collapsible Filter Pill (aligned with bottom dock & minimap) */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="fixed bottom-5 left-4 z-30 hidden lg:left-[256px] md:flex items-center gap-1 liquid-glass-pill rounded-full p-1 text-[11px]"
+        className="absolute bottom-5 left-4 z-30 hidden md:flex items-center gap-1 liquid-glass-pill rounded-full p-1 text-[11px]"
       >
         <button
           type="button"
@@ -3569,7 +3601,7 @@ export function OsintWhiteboard({
 
       {/* Harmonious Top-Right Push Notifications Stack (full text, zero overlap with toolbars) */}
       {notifications.length > 0 && (
-        <div className="pointer-events-none fixed right-[76px] top-16 z-50 flex w-[340px] max-w-[calc(100vw-6rem)] flex-col gap-2">
+        <div className="pointer-events-none absolute right-[76px] top-16 z-50 flex w-[340px] max-w-[calc(100%-6rem)] flex-col gap-2">
           {notifications.map((n) => {
             const accent =
               n.tone === 'success'
@@ -3607,7 +3639,7 @@ export function OsintWhiteboard({
 
       {/* Command Palette & Quick Search (Ctrl+K) */}
       {searchOpen && (
-        <div className="liquid-glass-pill fixed right-16 top-20 z-40 w-80 rounded-2xl p-3">
+        <div className="liquid-glass-pill absolute right-16 top-20 z-40 w-80 rounded-2xl p-3">
           <div className="flex items-center gap-2 border-b border-white/10 pb-2">
             <Search className="h-3.5 w-3.5 text-zinc-400" />
             <input
@@ -3829,7 +3861,7 @@ export function OsintWhiteboard({
 
       {/* Slide-over Drawer for Evidence & Timeline */}
       {drawerTab !== 'none' && (
-        <aside className="liquid-glass-pill fixed right-4 top-16 bottom-20 z-40 flex w-[380px] max-w-[92vw] flex-col overflow-hidden rounded-2xl">
+        <aside className="liquid-glass-pill absolute right-4 top-16 bottom-20 z-40 flex w-[380px] max-w-[92%] flex-col overflow-hidden rounded-2xl">
           <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
             <div className="flex items-center gap-1">
               <button
@@ -3993,36 +4025,6 @@ export function OsintWhiteboard({
       )}
 
       {/* AI Case Assistant Slide-Over Chat Drawer */}
-      {/* AI Assistant Floating Movable & Resizable Window (z-20 behind toolbars, mounted for smooth open/close animations) */}
-      <AiAnalystModal
-        open={aiOpen}
-        investigationId={investigation.id}
-        investigationTitle={investigation.title}
-        nodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
-        clusters={clusters}
-        selectedIds={selectedIds}
-        pinnedItems={aiPinnedItems}
-        onPinItems={pinToAiChat}
-        onUnpinItem={(kind, id) =>
-          setAiPinnedItems((prev) => prev.filter((p) => !(p.kind === kind && p.id === id)))
-        }
-        onClearPins={() => setAiPinnedItems([])}
-        onAddNote={(title, body) => {
-          const id = `note-${Date.now()}`;
-          const spot = { x: Math.round((-pan.x + 260) / zoom), y: Math.round((-pan.y + 180) / zoom) };
-          const newNote: BoardNote = { id, title, body, x: spot.x, y: spot.y, color: '#6c8cd5' };
-          const nextNotes = [...notes, newNote];
-          setNotes(nextNotes);
-          saveImmediately({ notes: nextNotes });
-          showToast('AI-сводка добавлена на доску как заметка', 'success');
-        }}
-        onBoardMutated={() => {
-          onRefresh();
-          showToast('AI-ассистент обновил доску', 'success');
-        }}
-        onClose={() => setAiOpen(false)}
-      />
-
       {/* Global Geo Map Modal (2D/3D + Distance & Travel Time Calculator) */}
       {globalMapOpen && (
         <GlobalGeoMapModal
@@ -4191,6 +4193,7 @@ export function OsintWhiteboard({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

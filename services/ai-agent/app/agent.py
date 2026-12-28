@@ -33,7 +33,7 @@ logger = logging.getLogger("oxdash.agent")
 
 DEFAULT_GEMINI_MODEL = "gemini-helium"
 RECOMMENDED_GEMINI_MODELS = ("gemini-helium", "gemini-4-neon", "gemini-4-carbon")
-_DEPRECATED_MODEL_PREFIXES = ("gemini-2.5", "gemini-2.0", "gemini-1.5", "gemini-1.0")
+_DEPRECATED_MODEL_PREFIXES = ("gemini-1.5", "gemini-1.0")
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 
 

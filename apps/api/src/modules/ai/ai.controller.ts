@@ -48,6 +48,13 @@ export class AiController {
     return this.aiService.getStatus();
   }
 
+  @Get('models')
+  @Roles(Role.ADMIN, Role.ANALYST, Role.VIEWER)
+  @ApiOperation({ summary: 'List live generative Gemini models available for the configured API key' })
+  listModels() {
+    return this.aiService.listGeminiModels();
+  }
+
   @Put('config')
   @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Save and hot-activate AI API key / model / Ollama URL (ADMIN only)' })

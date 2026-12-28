@@ -145,6 +145,22 @@ export interface CorrelateHiddenResult {
     confidence: number;
   }>;
 }
+export interface AiModelOption {
+  id: string;
+  displayName: string;
+  description: string;
+  category: 'pro' | 'flash' | 'preview' | 'other';
+  badge: string;
+  inputTokenLimit?: number;
+  outputTokenLimit?: number;
+}
+
+export interface AiModelsResponse {
+  source: 'live' | 'fallback';
+  fetchedAt: string;
+  models: AiModelOption[];
+}
+
 export interface AiStatus {
   geminiConfigured: boolean;
   ollamaConfigured: boolean;
@@ -381,6 +397,7 @@ export const api = {
     request<SearchResponse>(`/search?q=${encodeURIComponent(q)}${type ? `&type=${encodeURIComponent(type)}` : ''}`),
   reindexSearch: () => request<{ indexed: number; engine: string }>('/search/reindex', { method: 'POST' }),
   aiStatus: () => request<AiStatus>('/ai/status'),
+  aiModels: () => request<AiModelsResponse>('/ai/models'),
   setAiConfig: (body: { geminiApiKey?: string; geminiModel?: string; ollamaUrl?: string; ollamaModel?: string }) =>
     request<AiStatus>('/ai/config', { method: 'PUT', body: JSON.stringify(body) }),
   clearAiConfig: () => request<AiStatus>('/ai/config', { method: 'DELETE' }),

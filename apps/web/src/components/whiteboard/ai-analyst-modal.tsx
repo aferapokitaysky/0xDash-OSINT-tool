@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -15,6 +15,8 @@ import {
   Maximize2,
   Minimize2,
   Paperclip,
+  RefreshCw,
+  Search,
   Send,
   Sparkles,
   StickyNote,
@@ -24,6 +26,7 @@ import {
 import {
   api,
   type AiAnalysisResult,
+  type AiModelOption,
   type BoardCluster,
   type GraphNode,
 } from '@/lib/api';
@@ -32,59 +35,77 @@ import { Badge, Button, QueryError } from '@/components/ui/primitives';
 import { CryptoLogo, resolveNodeCryptoNetworks } from './crypto-badge';
 import { cn } from '@/lib/utils';
 
-/** Iconic Gemini 4-point sparkle star logo */
+/** Official 4-color Google Gemini sparkle star logo (matching Antigravity) */
 export function GeminiStarIcon({ className }: { className?: string }) {
+  const uid = useId().replace(/:/g, '');
+  const clipId = `gem-clip-${uid}`;
+  const redId = `gem-red-${uid}`;
+  const blueId = `gem-blue-${uid}`;
+  const greenId = `gem-green-${uid}`;
+  const yellowId = `gem-yellow-${uid}`;
   return (
-    <svg
-      viewBox="0 0 28 28"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
+    <svg viewBox="0 0 28 28" fill="none" aria-hidden="true" className={className}>
       <defs>
-        <linearGradient id="gemini-star-grad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#60a5fa" />
-          <stop offset="52%" stopColor="#818cf8" />
-          <stop offset="100%" stopColor="#c084fc" />
-        </linearGradient>
+        <clipPath id={clipId}>
+          <path d="M14 1.5C14.75 9.15 18.85 13.25 26.5 14C18.85 14.75 14.75 18.85 14 26.5C13.25 18.85 9.15 14.75 1.5 14C9.15 13.25 13.25 9.15 14 1.5Z" />
+        </clipPath>
+        <radialGradient id={redId} cx="50%" cy="6%" r="65%">
+          <stop offset="0%" stopColor="#EA4335" />
+          <stop offset="100%" stopColor="#EA4335" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={blueId} cx="94%" cy="50%" r="70%">
+          <stop offset="0%" stopColor="#4285F4" />
+          <stop offset="100%" stopColor="#4285F4" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={greenId} cx="50%" cy="94%" r="65%">
+          <stop offset="0%" stopColor="#34A853" />
+          <stop offset="100%" stopColor="#34A853" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={yellowId} cx="6%" cy="50%" r="65%">
+          <stop offset="0%" stopColor="#FBBC04" />
+          <stop offset="100%" stopColor="#FBBC04" stopOpacity="0" />
+        </radialGradient>
       </defs>
-      <path
-        d="M14 2C14.7 9.1 18.9 13.3 26 14C18.9 14.7 14.7 18.9 14 26C13.3 18.9 9.1 14.7 2 14C9.1 13.3 13.3 9.1 14 2Z"
-        fill="url(#gemini-star-grad)"
-      />
+      <g clipPath={`url(#${clipId})`}>
+        <rect x="0" y="0" width="28" height="28" fill="#4285F4" />
+        <rect x="0" y="0" width="28" height="28" fill={`url(#${redId})`} />
+        <rect x="0" y="0" width="28" height="28" fill={`url(#${yellowId})`} />
+        <rect x="0" y="0" width="28" height="28" fill={`url(#${greenId})`} />
+        <rect x="0" y="0" width="28" height="28" fill={`url(#${blueId})`} />
+      </g>
     </svg>
   );
 }
 
-interface GeminiModelOption {
-  id: string;
-  label: string;
-  badge: string;
-  description: string;
-}
-
-const GEMINI_MODELS: GeminiModelOption[] = [
+const FALLBACK_MODELS: AiModelOption[] = [
   {
     id: 'gemini-helium',
-    label: 'Gemini Helium',
-    badge: 'Быстрая',
+    displayName: 'Gemini Helium',
     description: 'Молниеносные ответы и быстрый разбор доски',
+    category: 'flash',
+    badge: 'Fast',
+    inputTokenLimit: 1_048_576,
   },
   {
     id: 'gemini-4-neon',
-    label: 'Gemini 4 Neon',
-    badge: 'Баланс',
-    description: 'Глубокое рассуждение и многошаговые проверки',
+    displayName: 'Gemini 4 Neon',
+    description: 'Сбалансированное рассуждение и многошаговые проверки',
+    category: 'pro',
+    badge: 'Balanced',
+    inputTokenLimit: 1_048_576,
   },
   {
     id: 'gemini-4-carbon',
-    label: 'Gemini 4 Carbon',
-    badge: 'Pro',
+    displayName: 'Gemini 4 Carbon',
     description: 'Максимум аналитики для сложных расследований',
+    category: 'pro',
+    badge: 'Pro',
+    inputTokenLimit: 1_048_576,
   },
 ];
 
 const MODEL_STORAGE_KEY = '0xdash:gemini-model';
+const WIDTH_STORAGE_KEY = '0xdash:ai-pane-width';
 
 export type PinnedChatItem =
   | { kind: 'entity'; id: string; label: string; entityKind: GraphNode['kind'] }
@@ -111,6 +132,20 @@ function confidenceBadgeClass(confidence: string | number): string {
   }
   return 'border-zinc-500/35 bg-zinc-500/15 text-zinc-300';
 }
+
+function formatContextLimit(limit?: number): string | null {
+  if (!limit || limit <= 0) return null;
+  if (limit >= 1_000_000) return `${Math.round(limit / 1_000_000)}M`;
+  if (limit >= 1_000) return `${Math.round(limit / 1_000)}K`;
+  return String(limit);
+}
+
+const CATEGORY_LABELS: Record<AiModelOption['category'], string> = {
+  pro: 'Флагманы / Pro',
+  flash: 'Быстрые / Flash',
+  preview: 'Preview & Thinking',
+  other: 'Другие модели',
+};
 
 export function AiAnalystModal({
   open,
@@ -151,13 +186,15 @@ export function AiAnalystModal({
     if (typeof window === 'undefined') return 'gemini-helium';
     try {
       const saved = window.localStorage.getItem(MODEL_STORAGE_KEY);
-      if (saved && GEMINI_MODELS.some((m) => m.id === saved)) return saved;
+      if (saved && saved.trim()) return saved.trim();
     } catch {
-      // ignore storage errors
+      // ignore
     }
     return 'gemini-helium';
   });
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState('');
+  const [modelCatFilter, setModelCatFilter] = useState<'all' | AiModelOption['category']>('all');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [quickGeminiKey, setQuickGeminiKey] = useState('');
   const [draft, setDraft] = useState('');
@@ -167,87 +204,42 @@ export function AiAnalystModal({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [notedMsgId, setNotedMsgId] = useState<string | null>(null);
 
+  // Resizable full-height left split-pane width (Antigravity-style: zero overlap with whiteboard)
+  const [paneWidth, setPaneWidth] = useState<number>(() => {
+    if (typeof window === 'undefined') return 420;
+    try {
+      const saved = Number(window.localStorage.getItem(WIDTH_STORAGE_KEY));
+      if (!Number.isNaN(saved) && saved >= 320 && saved <= 760) return saved;
+    } catch {
+      // ignore
+    }
+    return 420;
+  });
+  const [isResizing, setIsResizing] = useState(false);
+  const [isWide, setIsWide] = useState(false);
+  const prevWidthRef = useRef<number>(420);
+  const resizeRef = useRef<{ startX: number; origW: number } | null>(null);
+
   const feedRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Floating window geometry: spawns full-height along right edge BEHIND the z-30 toolbars
-  const [winRect, setWinRect] = useState<{ x: number; y: number; w: number; h: number }>(() => {
-    if (typeof window === 'undefined') return { x: 820, y: 12, w: 430, h: 760 };
-    const w = Math.min(440, Math.max(340, window.innerWidth - 100));
-    const h = Math.max(420, window.innerHeight - 24);
-    return { x: Math.max(12, window.innerWidth - w - 12), y: 12, w, h };
-  });
-  const [isInteracting, setIsInteracting] = useState(false);
-  const [isExpanded, setIsExpanded] = useState(false);
-  const prevRectRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
-  const dragOpRef = useRef<{
-    mode: 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
-    startX: number;
-    startY: number;
-    orig: { x: number; y: number; w: number; h: number };
-  } | null>(null);
-
-  // Keep window inside viewport on browser resize
-  useEffect(() => {
-    function handleResize() {
-      setWinRect((prev) => {
-        const maxW = Math.max(320, window.innerWidth - 24);
-        const maxH = Math.max(360, window.innerHeight - 24);
-        const w = Math.min(prev.w, maxW);
-        const h = Math.min(prev.h, maxH);
-        const x = Math.max(12, Math.min(prev.x, window.innerWidth - w - 12));
-        const y = Math.max(12, Math.min(prev.y, window.innerHeight - h - 12));
-        return { x, y, w, h };
-      });
-    }
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  // Global pointer move/up for smooth dragging & resizing
   useEffect(() => {
     function onMove(e: PointerEvent) {
-      const op = dragOpRef.current;
-      if (!op) return;
-      const dx = e.clientX - op.startX;
-      const dy = e.clientY - op.startY;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const minW = 320;
-      const minH = 360;
-      const maxW = vw - 24;
-      const maxH = vh - 24;
-
-      if (op.mode === 'move') {
-        const nx = Math.max(8, Math.min(vw - op.orig.w - 8, op.orig.x + dx));
-        const ny = Math.max(8, Math.min(vh - op.orig.h - 8, op.orig.y + dy));
-        setWinRect({ ...op.orig, x: nx, y: ny });
-        return;
-      }
-
-      let { x, y, w, h } = op.orig;
-      if (op.mode.includes('e')) {
-        w = Math.max(minW, Math.min(maxW - (x - 12), op.orig.w + dx));
-      }
-      if (op.mode.includes('s')) {
-        h = Math.max(minH, Math.min(maxH - (y - 12), op.orig.h + dy));
-      }
-      if (op.mode.includes('w')) {
-        const nextW = Math.max(minW, Math.min(op.orig.x + op.orig.w - 12, op.orig.w - dx));
-        x = op.orig.x + (op.orig.w - nextW);
-        w = nextW;
-      }
-      if (op.mode.includes('n')) {
-        const nextH = Math.max(minH, Math.min(op.orig.y + op.orig.h - 12, op.orig.h - dy));
-        y = op.orig.y + (op.orig.h - nextH);
-        h = nextH;
-      }
-      setWinRect({ x, y, w, h });
+      if (!resizeRef.current) return;
+      const dx = e.clientX - resizeRef.current.startX;
+      const maxW = Math.min(780, Math.max(420, window.innerWidth - 360));
+      const next = Math.max(320, Math.min(maxW, resizeRef.current.origW + dx));
+      setPaneWidth(next);
     }
     function onUp() {
-      if (!dragOpRef.current) return;
-      dragOpRef.current = null;
-      setIsInteracting(false);
+      if (!resizeRef.current) return;
+      resizeRef.current = null;
+      setIsResizing(false);
+      try {
+        window.localStorage.setItem(WIDTH_STORAGE_KEY, String(paneWidth));
+      } catch {
+        // ignore
+      }
     }
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -255,50 +247,27 @@ export function AiAnalystModal({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, []);
+  }, [paneWidth]);
 
-  function startWindowOp(
-    e: React.PointerEvent,
-    mode: 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw',
-  ) {
+  function startResize(e: React.PointerEvent) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
-    setIsExpanded(false);
-    setIsInteracting(true);
-    dragOpRef.current = {
-      mode,
-      startX: e.clientX,
-      startY: e.clientY,
-      orig: { ...winRect },
-    };
+    window.getSelection()?.removeAllRanges();
+    setIsWide(false);
+    setIsResizing(true);
+    resizeRef.current = { startX: e.clientX, origW: paneWidth };
   }
 
-  function toggleExpandWindow() {
-    if (typeof window === 'undefined') return;
-    if (!isExpanded) {
-      prevRectRef.current = { ...winRect };
-      const sidebarOffset = window.innerWidth >= 1024 ? 256 : 16;
-      setWinRect({
-        x: sidebarOffset,
-        y: 12,
-        w: Math.max(420, window.innerWidth - sidebarOffset - 12),
-        h: Math.max(420, window.innerHeight - 24),
-      });
-      setIsExpanded(true);
+  function toggleWide() {
+    if (!isWide) {
+      prevWidthRef.current = paneWidth;
+      const target = Math.min(720, Math.max(480, Math.round(window.innerWidth * 0.48)));
+      setPaneWidth(target);
+      setIsWide(true);
     } else {
-      if (prevRectRef.current) {
-        setWinRect(prevRectRef.current);
-      } else {
-        const w = Math.min(440, Math.max(340, window.innerWidth - 100));
-        setWinRect({
-          x: Math.max(12, window.innerWidth - w - 12),
-          y: 12,
-          w,
-          h: Math.max(420, window.innerHeight - 24),
-        });
-      }
-      setIsExpanded(false);
+      setPaneWidth(prevWidthRef.current || 420);
+      setIsWide(false);
     }
   }
 
@@ -306,6 +275,55 @@ export function AiAnalystModal({
     queryKey: ['ai-status'],
     queryFn: () => api.aiStatus(),
   });
+
+  const modelsQuery = useQuery({
+    queryKey: ['ai-models'],
+    queryFn: () => api.aiModels(),
+    staleTime: 5 * 60_000,
+    enabled: open,
+  });
+
+  const availableModels = useMemo(() => {
+    const live = modelsQuery.data?.models;
+    return live && live.length > 0 ? live : FALLBACK_MODELS;
+  }, [modelsQuery.data]);
+
+  const activeModelOption = useMemo(() => {
+    const exact = availableModels.find((m) => m.id === selectedModel);
+    if (exact) return exact;
+    return {
+      id: selectedModel,
+      displayName: selectedModel,
+      description: '',
+      category: 'other' as const,
+      badge: 'Gemini',
+    };
+  }, [availableModels, selectedModel]);
+
+  const filteredModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase();
+    return availableModels.filter((m) => {
+      if (modelCatFilter !== 'all' && m.category !== modelCatFilter) return false;
+      if (!q) return true;
+      return (
+        m.id.toLowerCase().includes(q) ||
+        m.displayName.toLowerCase().includes(q) ||
+        m.description.toLowerCase().includes(q) ||
+        m.badge.toLowerCase().includes(q)
+      );
+    });
+  }, [availableModels, modelSearch, modelCatFilter]);
+
+  const groupedModels = useMemo(() => {
+    const order: AiModelOption['category'][] = ['pro', 'flash', 'preview', 'other'];
+    return order
+      .map((cat) => ({
+        category: cat,
+        label: CATEGORY_LABELS[cat],
+        items: filteredModels.filter((m) => m.category === cat),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [filteredModels]);
 
   useEffect(() => {
     if (!statusQuery.data) return;
@@ -315,6 +333,10 @@ export function AiAnalystModal({
       setProvider('ollama');
     }
   }, [statusQuery.data]);
+
+  useEffect(() => {
+    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' });
+  }, [messages]);
 
   function selectGeminiModel(modelId: string) {
     setProvider('gemini');
@@ -327,13 +349,6 @@ export function AiAnalystModal({
       // ignore
     }
   }
-
-  const activeGeminiOption =
-    GEMINI_MODELS.find((m) => m.id === selectedModel) ?? GEMINI_MODELS[0];
-
-  useEffect(() => {
-    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages]);
 
   const status = statusQuery.data;
   const neitherConfigured =
@@ -349,6 +364,7 @@ export function AiAnalystModal({
     onSuccess: () => {
       setQuickGeminiKey('');
       queryClient.invalidateQueries({ queryKey: ['ai-status'] });
+      queryClient.invalidateQueries({ queryKey: ['ai-models'] });
     },
   });
 
@@ -458,6 +474,7 @@ export function AiAnalystModal({
     ]);
     if (!textOverride) setDraft('');
     setPickerOpen(false);
+    setModelMenuOpen(false);
     sendMut.mutate({ userText: clean, pins: currentPins, mode });
   }
 
@@ -492,639 +509,727 @@ export function AiAnalystModal({
 
   return (
     <aside
-      aria-label="AI-ассистент Gemini"
+      aria-label="Gemini AI"
       aria-hidden={!open}
       onPointerDown={(e) => e.stopPropagation()}
-      style={{
-        left: winRect.x,
-        top: winRect.y,
-        width: winRect.w,
-        height: winRect.h,
-      }}
+      style={{ width: open ? paneWidth : 0 }}
       className={cn(
-        'wb-card fixed z-20 flex flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#121216]/95 shadow-[0_24px_80px_-16px_rgba(0,0,0,0.85)] backdrop-blur-xl',
-        !isInteracting && 'transition-[opacity,transform,left,top,width,height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
-        open
-          ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
-          : 'pointer-events-none translate-y-6 scale-[0.96] opacity-0',
+        'relative z-30 flex h-full shrink-0 flex-col overflow-hidden bg-[#121216] select-text',
+        open ? 'border-r border-white/[0.08] opacity-100' : 'border-r-0 opacity-0 pointer-events-none',
+        !isResizing && 'transition-[width,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
       )}
     >
-      {/* 8-way invisible resize handles */}
-      <div onPointerDown={(e) => startWindowOp(e, 'n')} className="absolute inset-x-3 top-0 z-20 h-1.5 cursor-ns-resize" />
-      <div onPointerDown={(e) => startWindowOp(e, 's')} className="absolute inset-x-3 bottom-0 z-20 h-1.5 cursor-ns-resize" />
-      <div onPointerDown={(e) => startWindowOp(e, 'w')} className="absolute inset-y-3 left-0 z-20 w-1.5 cursor-ew-resize" />
-      <div onPointerDown={(e) => startWindowOp(e, 'e')} className="absolute inset-y-3 right-0 z-20 w-1.5 cursor-ew-resize" />
-      <div onPointerDown={(e) => startWindowOp(e, 'nw')} className="absolute left-0 top-0 z-30 h-3 w-3 cursor-nwse-resize" />
-      <div onPointerDown={(e) => startWindowOp(e, 'ne')} className="absolute right-0 top-0 z-30 h-3 w-3 cursor-nesw-resize" />
-      <div onPointerDown={(e) => startWindowOp(e, 'sw')} className="absolute bottom-0 left-0 z-30 h-3 w-3 cursor-nesw-resize" />
-      <div onPointerDown={(e) => startWindowOp(e, 'se')} className="absolute bottom-0 right-0 z-30 h-3 w-3 cursor-nwse-resize" />
+      {/* Right-edge resize divider handle (Antigravity split-pane style) */}
+      {open && (
+        <div
+          onPointerDown={startResize}
+          title="Потяните, чтобы изменить ширину чата"
+          className={cn(
+            'group absolute inset-y-0 right-0 z-40 w-1.5 cursor-col-resize transition-colors',
+            isResizing ? 'bg-[#6c8cd5]/60' : 'hover:bg-[#6c8cd5]/40',
+          )}
+        />
+      )}
 
-      {/* Draggable Header */}
-      <div
-        onPointerDown={(e) => {
-          if ((e.target as HTMLElement).closest('button')) return;
-          startWindowOp(e, 'move');
-        }}
-        onDoubleClick={toggleExpandWindow}
-        title="Потяните, чтобы переместить окно (двойной клик — развернуть)"
-        className="flex cursor-grab select-none items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3 active:cursor-grabbing"
-      >
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#6c8cd5]/35 bg-[#6c8cd5]/10">
-            <GeminiStarIcon className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <h2 className="truncate text-sm font-semibold text-white">Gemini AI</h2>
-              {status && !neitherConfigured && (
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="Активен" />
-              )}
+      {/* Inner fixed-width wrapper so content never squishes during open/close animation */}
+      <div style={{ width: paneWidth }} className="flex h-full flex-col">
+        {/* Header */}
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] px-4 select-none">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.09] bg-white/[0.04]">
+              <GeminiStarIcon className="h-4 w-4" />
             </div>
-            <p className="truncate text-[10.5px] text-zinc-500">
-              {status && !neitherConfigured
-                ? provider === 'gemini'
-                  ? activeGeminiOption.label
-                  : `Ollama · ${status.ollamaModel}`
-                : 'Ожидает настройки ключа'}
-            </p>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h2 className="truncate text-sm font-semibold text-white">Gemini AI</h2>
+                {status && !neitherConfigured && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="Активен" />
+                )}
+              </div>
+            </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-1">
-          {messages.length > 0 && (
+          <div className="flex items-center gap-1">
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMessages([]);
+                  setInteractionId(null);
+                }}
+                title="Очистить историю чата"
+                className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => {
-                setMessages([]);
-                setInteractionId(null);
-              }}
-              title="Очистить историю чата"
-              className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
+              onClick={toggleWide}
+              title={isWide ? 'Обычная ширина' : 'Расширить панель'}
+              className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.06] hover:text-white"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              {isWide ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={toggleExpandWindow}
-            title={isExpanded ? 'Восстановить размер окна' : 'Развернуть на весь экран'}
-            className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.06] hover:text-white"
-          >
-            {isExpanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            title="Свернуть чат"
-            className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.06] hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Main Content Area: Activation Gate OR Chat Feed */}
-      {neitherConfigured ? (
-        <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#6c8cd5]/30 bg-[#6c8cd5]/10 text-[#98aee2]">
-            <KeyRound className="h-5 w-5" />
-          </div>
-          <h3 className="mt-4 text-sm font-semibold text-white">AI-ассистент не активирован</h3>
-          <p className="mt-1.5 max-w-xs text-xs leading-5 text-zinc-400">
-            {isAdmin
-              ? 'Вставьте API-ключ Gemini ниже — чат сразу станет доступен на всех досках без перезапуска.'
-              : 'Попросите администратора добавить API-ключ Gemini или Ollama в разделе «Провайдеры».'}
-          </p>
-
-          {isAdmin && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (quickGeminiKey.trim().length < 10 || saveQuickKeyMut.isPending) return;
-                saveQuickKeyMut.mutate();
-              }}
-              className="mt-5 w-full space-y-2.5"
+            <button
+              type="button"
+              onClick={onClose}
+              title="Закрыть панель чата"
+              className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.06] hover:text-white"
             >
-              <input
-                type="password"
-                value={quickGeminiKey}
-                onChange={(e) => setQuickGeminiKey(e.target.value)}
-                placeholder="Вставьте Gemini API Key (AIzaSy…)"
-                className="field w-full py-2 font-mono text-xs"
-              />
-              <Button
-                type="submit"
-                variant="primary"
-                loading={saveQuickKeyMut.isPending}
-                disabled={quickGeminiKey.trim().length < 10}
-                className="w-full justify-center"
-              >
-                <Sparkles className="h-3.5 w-3.5" /> Подключить и открыть чат
-              </Button>
-              {saveQuickKeyMut.isError && <QueryError error={saveQuickKeyMut.error} />}
-            </form>
-          )}
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
-      ) : (
-        <>
-          {/* Chat Messages Feed */}
-          <div ref={feedRef} className="wb-scroll flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
-            {messages.length === 0 ? (
-              <div className="flex h-full flex-col justify-center space-y-4 py-6">
-                <div className="text-center">
-                  <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl border border-[#6c8cd5]/30 bg-[#6c8cd5]/10">
-                    <GeminiStarIcon className="h-5 w-5" />
-                  </div>
-                  <p className="mt-3 text-xs font-medium text-zinc-200">
-                    Закрепите карточку или кластер и задайте вопрос
-                  </p>
-                  <p className="mt-1 text-[11px] leading-4 text-zinc-500">
-                    Ассистент умеет проверять индикаторы, искать скрытые связи и наносить результаты прямо на доску.
-                  </p>
-                </div>
 
-                <div className="space-y-1.5">
-                  {[
-                    {
-                      label: 'Сделать полный разбор текущей доски',
-                      mode: 'analyze' as const,
-                    },
-                    {
-                      label: 'Найди скрытые связи и нанеси их на граф',
-                      mode: 'agent' as const,
-                    },
-                    {
-                      label: 'Проверь неизученные узлы и добавь сводку на доску',
-                      mode: 'agent' as const,
-                    },
-                  ].map((q) => (
-                    <button
-                      key={q.label}
-                      type="button"
-                      disabled={sendMut.isPending}
-                      onClick={() => submitMessage(q.label, q.mode)}
-                      className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 text-left text-xs text-zinc-300 transition hover:border-[#6c8cd5]/40 hover:bg-[#6c8cd5]/10 hover:text-white"
-                    >
-                      <span>{q.label}</span>
-                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={cn(
-                    'flex flex-col gap-1.5',
-                    msg.role === 'user' ? 'items-end' : 'items-start',
-                  )}
+        {/* Main Content Area: Activation Gate OR Chat Feed */}
+        {neitherConfigured ? (
+          <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-white/[0.09] bg-white/[0.04]">
+              <KeyRound className="h-5 w-5 text-[#98aee2]" />
+            </div>
+            <h3 className="mt-4 text-sm font-semibold text-white">AI-ассистент не активирован</h3>
+            <p className="mt-1.5 max-w-xs text-xs leading-5 text-zinc-400">
+              {isAdmin
+                ? 'Вставьте API-ключ Gemini ниже — чат и список моделей сразу станут доступны без перезапуска.'
+                : 'Попросите администратора добавить API-ключ Gemini в разделе «Провайдеры».'}
+            </p>
+
+            {isAdmin && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (quickGeminiKey.trim().length < 10 || saveQuickKeyMut.isPending) return;
+                  saveQuickKeyMut.mutate();
+                }}
+                className="mt-5 w-full space-y-2.5"
+              >
+                <input
+                  type="password"
+                  value={quickGeminiKey}
+                  onChange={(e) => setQuickGeminiKey(e.target.value)}
+                  placeholder="Вставьте Gemini API Key (AIzaSy…)"
+                  className="field w-full py-2 font-mono text-xs"
+                />
+                <Button
+                  type="submit"
+                  variant="primary"
+                  loading={saveQuickKeyMut.isPending}
+                  disabled={quickGeminiKey.trim().length < 10}
+                  className="w-full justify-center"
                 >
-                  {msg.role === 'user' ? (
-                    <div className="max-w-[88%] space-y-1.5 rounded-2xl rounded-tr-sm border border-[#6c8cd5]/30 bg-[#6c8cd5]/15 px-3.5 py-2.5 text-xs text-zinc-100">
-                      {msg.pinned && msg.pinned.length > 0 && (
-                        <div className="flex flex-wrap gap-1 border-b border-white/10 pb-1.5">
-                          {msg.pinned.map((p) => (
-                            <span
-                              key={`${p.kind}-${p.id}`}
-                              className="inline-flex items-center gap-1 rounded-md bg-black/25 px-1.5 py-0.5 font-mono text-[10px] text-[#bacaee]"
-                            >
-                              {p.kind === 'cluster' ? (
-                                <>
-                                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: p.color }} />
-                                  {p.name} ({p.cardIds.length})
-                                </>
-                              ) : (
-                                <>
-                                  <span className="text-zinc-400">{p.entityKind}:</span>
-                                  <span className="max-w-[140px] truncate">{p.label}</span>
-                                </>
-                              )}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      <p className="whitespace-pre-wrap break-words leading-5">{msg.text}</p>
-                    </div>
-                  ) : (
-                    <div className="w-full space-y-2.5 rounded-2xl rounded-tl-sm border border-white/[0.08] bg-[#18181d] p-3.5 text-xs text-zinc-200">
-                      {msg.error ? (
-                        <div className="flex items-start gap-2 text-rose-300">
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                          <span>{msg.error}</span>
-                        </div>
-                      ) : (
-                        <>
-                          {msg.result?.actions && msg.result.actions.length > 0 && (
-                            <div className="space-y-1 rounded-xl border border-white/[0.06] bg-[#121216] p-2">
-                              <div className="flex items-center justify-between text-[10px] text-zinc-400">
-                                <span>Выполнено действий: {msg.result.actions.length}</span>
-                                {msg.result.boardMutated && (
-                                  <span className="text-emerald-400">Доска обновлена</span>
-                                )}
-                              </div>
-                              {msg.result.actions.map((act, idx) => (
-                                <div key={idx} className="flex items-center gap-1.5 text-[10.5px] text-zinc-300">
-                                  <span className={act.ok ? 'text-emerald-400' : 'text-rose-400'}>●</span>
-                                  <span className="truncate">{act.summary}</span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-
-                          <p className="whitespace-pre-wrap break-words leading-5 text-zinc-100">
-                            {msg.text}
-                          </p>
-
-                          {msg.result && msg.result.hypotheses.length > 0 && (
-                            <div className="space-y-1.5 pt-1">
-                              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                                Гипотезы
-                              </span>
-                              {msg.result.hypotheses.map((h, idx) => (
-                                <div
-                                  key={idx}
-                                  className="rounded-lg border border-white/[0.06] bg-[#121216]/80 p-2 space-y-1"
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="font-medium text-white">{h.title}</span>
-                                    <Badge
-                                      value={String(h.confidence)}
-                                      className={confidenceBadgeClass(h.confidence)}
-                                    />
-                                  </div>
-                                  <p className="text-[11px] leading-4 text-zinc-400">{h.reasoning}</p>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-
-                          {msg.result && msg.result.nextSteps.length > 0 && (
-                            <div className="space-y-1 pt-1">
-                              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                                Следующие шаги
-                              </span>
-                              <ul className="space-y-1 text-[11px] text-zinc-300">
-                                {msg.result.nextSteps.map((s, idx) => (
-                                  <li key={idx} className="flex items-start gap-1.5">
-                                    <span className="text-[#98aee2]">→</span>
-                                    <span>{s}</span>
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-
-                          {msg.result && (
-                            <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-2">
-                              <button
-                                type="button"
-                                onClick={() => addReplyAsNote(msg.id, msg.result!)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
-                              >
-                                {notedMsgId === msg.id ? (
-                                  <Check className="h-3 w-3 text-emerald-400" />
-                                ) : (
-                                  <StickyNote className="h-3 w-3 text-[#98aee2]" />
-                                )}
-                                {notedMsgId === msg.id ? 'Добавлено' : 'На доску'}
-                              </button>
-                              {msg.result.reportMarkdown && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => copyMarkdown(msg.id, msg.result!.reportMarkdown)}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
-                                  >
-                                    {copiedMsgId === msg.id ? (
-                                      <Check className="h-3 w-3 text-emerald-400" />
-                                    ) : (
-                                      <Copy className="h-3 w-3 text-zinc-400" />
-                                    )}
-                                    {copiedMsgId === msg.id ? 'Скопировано' : 'Копировать'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExpandedReportId((cur) => (cur === msg.id ? null : msg.id))
-                                    }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
-                                  >
-                                    {expandedReportId === msg.id ? (
-                                      <ChevronDown className="h-3 w-3" />
-                                    ) : (
-                                      <ChevronRight className="h-3 w-3" />
-                                    )}
-                                    Отчёт
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          )}
-
-                          {expandedReportId === msg.id && msg.result?.reportMarkdown && (
-                            <pre className="wb-scroll max-h-56 overflow-auto whitespace-pre-wrap rounded-xl border border-white/[0.06] bg-[#101014] p-2.5 font-mono text-[10.5px] leading-5 text-zinc-300">
-                              {msg.result.reportMarkdown}
-                            </pre>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ))
-            )}
-
-            {sendMut.isPending && (
-              <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-white/[0.07] bg-[#18181d] px-3.5 py-2.5 text-xs text-zinc-300">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />
-                <span>Ассистент анализирует доску и выполняет проверки…</span>
-              </div>
+                  <Sparkles className="h-3.5 w-3.5" /> Подключить и открыть чат
+                </Button>
+                {saveQuickKeyMut.isError && <QueryError error={saveQuickKeyMut.error} />}
+              </form>
             )}
           </div>
-
-          {/* Context Picker Popover (Clusters & Entities) */}
-          {pickerOpen && (
-            <div className="mx-3 mb-2 rounded-xl border border-white/[0.1] bg-[#16161b] p-2.5 shadow-2xl">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-zinc-200">
-                  Закрепить в чате
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setPickerOpen(false)}
-                  className="text-zinc-500 hover:text-white"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="wb-scroll max-h-48 space-y-2 overflow-y-auto">
-                {clusters.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
-                      Кластеры ({clusters.length})
+        ) : (
+          <>
+            {/* Chat Messages Feed */}
+            <div ref={feedRef} className="wb-scroll flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
+              {messages.length === 0 ? (
+                <div className="flex h-full flex-col justify-center space-y-4 py-6">
+                  <div className="text-center">
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-white/[0.09] bg-white/[0.04]">
+                      <GeminiStarIcon className="h-6 w-6" />
                     </div>
-                    {clusters.map((cl) => (
+                    <p className="mt-3 text-xs font-medium text-zinc-200">
+                      Закрепите карточку или кластер и задайте вопрос
+                    </p>
+                    <p className="mt-1 text-[11px] leading-4 text-zinc-500">
+                      Ассистент умеет проверять индикаторы, искать скрытые связи и наносить результаты прямо на доску.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {[
+                      {
+                        label: 'Сделать полный разбор текущей доски',
+                        mode: 'analyze' as const,
+                      },
+                      {
+                        label: 'Найди скрытые связи и нанеси их на граф',
+                        mode: 'agent' as const,
+                      },
+                      {
+                        label: 'Проверь неизученные узлы и добавь сводку на доску',
+                        mode: 'agent' as const,
+                      },
+                    ].map((q) => (
                       <button
-                        key={cl.id}
+                        key={q.label}
                         type="button"
-                        onClick={() => {
-                          onPinItems([
-                            {
-                              kind: 'cluster',
-                              id: cl.id,
-                              name: cl.name,
-                              color: cl.color,
-                              cardIds: cl.cardIds,
-                            },
-                          ]);
-                          setPickerOpen(false);
-                        }}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-white/[0.06]"
+                        disabled={sendMut.isPending}
+                        onClick={() => submitMessage(q.label, q.mode)}
+                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 text-left text-xs text-zinc-300 transition hover:border-[#6c8cd5]/40 hover:bg-[#6c8cd5]/10 hover:text-white"
                       >
-                        <span className="flex items-center gap-2 truncate">
-                          <Boxes className="h-3.5 w-3.5 shrink-0" style={{ color: cl.color }} />
-                          <span className="truncate">{cl.name}</span>
-                        </span>
-                        <span className="font-mono text-[10px] text-zinc-500">
-                          {cl.cardIds.length} шт.
-                        </span>
+                        <span>{q.label}</span>
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />
                       </button>
                     ))}
                   </div>
-                )}
+                </div>
+              ) : (
+                messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={cn(
+                      'flex flex-col gap-1.5',
+                      msg.role === 'user' ? 'items-end' : 'items-start',
+                    )}
+                  >
+                    {msg.role === 'user' ? (
+                      <div className="max-w-[88%] space-y-1.5 rounded-2xl rounded-tr-sm border border-[#6c8cd5]/30 bg-[#6c8cd5]/15 px-3.5 py-2.5 text-xs text-zinc-100">
+                        {msg.pinned && msg.pinned.length > 0 && (
+                          <div className="flex flex-wrap gap-1 border-b border-white/10 pb-1.5">
+                            {msg.pinned.map((p) => (
+                              <span
+                                key={`${p.kind}-${p.id}`}
+                                className="inline-flex items-center gap-1 rounded-md bg-black/25 px-1.5 py-0.5 font-mono text-[10px] text-[#bacaee]"
+                              >
+                                {p.kind === 'cluster' ? (
+                                  <>
+                                    <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: p.color }} />
+                                    {p.name} ({p.cardIds.length})
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="text-zinc-400">{p.entityKind}:</span>
+                                    <span className="max-w-[140px] truncate">{p.label}</span>
+                                  </>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <p className="whitespace-pre-wrap break-words leading-5">{msg.text}</p>
+                      </div>
+                    ) : (
+                      <div className="w-full space-y-2.5 rounded-2xl rounded-tl-sm border border-white/[0.08] bg-[#18181d] p-3.5 text-xs text-zinc-200">
+                        {msg.error ? (
+                          <div className="flex items-start gap-2 text-rose-300">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                            <span>{msg.error}</span>
+                          </div>
+                        ) : (
+                          <>
+                            {msg.result?.actions && msg.result.actions.length > 0 && (
+                              <div className="space-y-1 rounded-xl border border-white/[0.06] bg-[#121216] p-2">
+                                <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                                  <span>Выполнено действий: {msg.result.actions.length}</span>
+                                  {msg.result.boardMutated && (
+                                    <span className="text-emerald-400">Доска обновлена</span>
+                                  )}
+                                </div>
+                                {msg.result.actions.map((act, idx) => (
+                                  <div key={idx} className="flex items-center gap-1.5 text-[10.5px] text-zinc-300">
+                                    <span className={act.ok ? 'text-emerald-400' : 'text-rose-400'}>●</span>
+                                    <span className="truncate">{act.summary}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
 
-                <div className="space-y-1">
-                  <div className="text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
-                    Карточки доски ({nodes.length})
+                            <p className="whitespace-pre-wrap break-words leading-5 text-zinc-100">
+                              {msg.text}
+                            </p>
+
+                            {msg.result && msg.result.hypotheses.length > 0 && (
+                              <div className="space-y-1.5 pt-1">
+                                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                                  Гипотезы
+                                </span>
+                                {msg.result.hypotheses.map((h, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="space-y-1 rounded-lg border border-white/[0.06] bg-[#121216]/80 p-2"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-medium text-white">{h.title}</span>
+                                      <Badge
+                                        value={String(h.confidence)}
+                                        className={confidenceBadgeClass(h.confidence)}
+                                      />
+                                    </div>
+                                    <p className="text-[11px] leading-4 text-zinc-400">{h.reasoning}</p>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {msg.result && msg.result.nextSteps.length > 0 && (
+                              <div className="space-y-1 pt-1">
+                                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                                  Следующие шаги
+                                </span>
+                                <ul className="space-y-1 text-[11px] text-zinc-300">
+                                  {msg.result.nextSteps.map((s, idx) => (
+                                    <li key={idx} className="flex items-start gap-1.5">
+                                      <span className="text-[#98aee2]">→</span>
+                                      <span>{s}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+
+                            {msg.result && (
+                              <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-2">
+                                <button
+                                  type="button"
+                                  onClick={() => addReplyAsNote(msg.id, msg.result!)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
+                                >
+                                  {notedMsgId === msg.id ? (
+                                    <Check className="h-3 w-3 text-emerald-400" />
+                                  ) : (
+                                    <StickyNote className="h-3 w-3 text-[#98aee2]" />
+                                  )}
+                                  {notedMsgId === msg.id ? 'Добавлено' : 'На доску'}
+                                </button>
+                                {msg.result.reportMarkdown && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => copyMarkdown(msg.id, msg.result!.reportMarkdown)}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
+                                    >
+                                      {copiedMsgId === msg.id ? (
+                                        <Check className="h-3 w-3 text-emerald-400" />
+                                      ) : (
+                                        <Copy className="h-3 w-3 text-zinc-400" />
+                                      )}
+                                      {copiedMsgId === msg.id ? 'Скопировано' : 'Копировать'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedReportId((cur) => (cur === msg.id ? null : msg.id))
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
+                                    >
+                                      {expandedReportId === msg.id ? (
+                                        <ChevronDown className="h-3 w-3" />
+                                      ) : (
+                                        <ChevronRight className="h-3 w-3" />
+                                      )}
+                                      Отчёт
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+
+                            {expandedReportId === msg.id && msg.result?.reportMarkdown && (
+                              <pre className="wb-scroll max-h-56 overflow-auto whitespace-pre-wrap rounded-xl border border-white/[0.06] bg-[#101014] p-2.5 font-mono text-[10.5px] leading-5 text-zinc-300">
+                                {msg.result.reportMarkdown}
+                              </pre>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  {nodes.length === 0 ? (
-                    <p className="px-2 py-1 text-[11px] text-zinc-500">На доске пока нет карточек</p>
-                  ) : (
-                    nodes.map((n) => {
-                      const cryptoNet =
-                        n.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(n.label)
-                          ? resolveNodeCryptoNetworks(n.label, n.results).primary
-                          : null;
-                      return (
+                ))
+              )}
+
+              {sendMut.isPending && (
+                <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-white/[0.07] bg-[#18181d] px-3.5 py-2.5 text-xs text-zinc-300">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />
+                  <span>Ассистент анализирует доску и выполняет проверки…</span>
+                </div>
+              )}
+            </div>
+
+            {/* Context Picker Popover (Clusters & Entities) */}
+            {pickerOpen && (
+              <div className="mx-3 mb-2 rounded-xl border border-white/[0.1] bg-[#16161b] p-2.5 shadow-2xl">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-zinc-200">Закрепить в чате</span>
+                  <button
+                    type="button"
+                    onClick={() => setPickerOpen(false)}
+                    className="text-zinc-500 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="wb-scroll max-h-48 space-y-2 overflow-y-auto">
+                  {clusters.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                        Кластеры ({clusters.length})
+                      </div>
+                      {clusters.map((cl) => (
                         <button
-                          key={n.id}
+                          key={cl.id}
                           type="button"
                           onClick={() => {
                             onPinItems([
-                              { kind: 'entity', id: n.id, label: n.label, entityKind: n.kind },
+                              {
+                                kind: 'cluster',
+                                id: cl.id,
+                                name: cl.name,
+                                color: cl.color,
+                                cardIds: cl.cardIds,
+                              },
                             ]);
                             setPickerOpen(false);
                           }}
-                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-white/[0.06]"
+                          className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-white/[0.06]"
                         >
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            {cryptoNet && <CryptoLogo network={cryptoNet.id} size={13} />}
-                            <span className="truncate font-mono text-[11px]">{n.label}</span>
+                          <span className="flex items-center gap-2 truncate">
+                            <Boxes className="h-3.5 w-3.5 shrink-0" style={{ color: cl.color }} />
+                            <span className="truncate">{cl.name}</span>
                           </span>
-                          <span className="shrink-0 font-mono text-[9.5px] text-zinc-500">
-                            {cryptoNet ? cryptoNet.symbol : n.kind}
+                          <span className="font-mono text-[10px] text-zinc-500">
+                            {cl.cardIds.length} шт.
                           </span>
                         </button>
-                      );
-                    })
+                      ))}
+                    </div>
                   )}
-                </div>
-              </div>
-            </div>
-          )}
 
-          {/* Bottom Composer with Pinned Chips */}
-          <div className="border-t border-white/[0.08] bg-[#141418] p-3 space-y-2">
-            {(pinnedItems.length > 0 || unpinnedSelectedNodes.length > 0) && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {pinnedItems.map((p) => (
-                  <span
-                    key={`${p.kind}-${p.id}`}
-                    className="inline-flex items-center gap-1 rounded-full border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 px-2 py-0.5 text-[10.5px] text-[#c7d6f5]"
-                  >
-                    {p.kind === 'cluster' ? (
-                      <>
-                        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: p.color }} />
-                        <span className="max-w-[120px] truncate font-medium">{p.name}</span>
-                        <span className="font-mono text-[9.5px] text-zinc-400">({p.cardIds.length})</span>
-                      </>
+                  <div className="space-y-1">
+                    <div className="text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Карточки доски ({nodes.length})
+                    </div>
+                    {nodes.length === 0 ? (
+                      <p className="px-2 py-1 text-[11px] text-zinc-500">На доске пока нет карточек</p>
                     ) : (
-                      <>
-                        <span className="font-mono text-[9.5px] text-zinc-400">{p.entityKind}</span>
-                        <span className="max-w-[130px] truncate font-mono">{p.label}</span>
-                      </>
+                      nodes.map((n) => {
+                        const cryptoNet =
+                          n.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(n.label)
+                            ? resolveNodeCryptoNetworks(n.label, n.results).primary
+                            : null;
+                        return (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => {
+                              onPinItems([
+                                { kind: 'entity', id: n.id, label: n.label, entityKind: n.kind },
+                              ]);
+                              setPickerOpen(false);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-zinc-200 transition hover:bg-white/[0.06]"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {cryptoNet && <CryptoLogo network={cryptoNet.id} size={13} />}
+                              <span className="truncate font-mono text-[11px]">{n.label}</span>
+                            </span>
+                            <span className="shrink-0 font-mono text-[9.5px] text-zinc-500">
+                              {cryptoNet ? cryptoNet.symbol : n.kind}
+                            </span>
+                          </button>
+                        );
+                      })
                     )}
-                    <button
-                      type="button"
-                      onClick={() => onUnpinItem(p.kind, p.id)}
-                      className="ml-0.5 text-zinc-400 hover:text-white"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </span>
-                ))}
-
-                {unpinnedSelectedNodes.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={pinSelectedFromBoard}
-                    className="inline-flex items-center gap-1 rounded-full border border-dashed border-white/20 px-2 py-0.5 text-[10.5px] text-zinc-300 transition hover:border-[#6c8cd5]/60 hover:text-white"
-                  >
-                    + Выделенные ({unpinnedSelectedNodes.length})
-                  </button>
-                )}
-
-                {pinnedItems.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={onClearPins}
-                    className="text-[10px] text-zinc-500 hover:text-zinc-300"
-                  >
-                    Очистить
-                  </button>
-                )}
+                  </div>
+                </div>
               </div>
             )}
 
-            <div className="relative rounded-xl border border-white/[0.08] bg-[#101013] p-1.5 focus-within:border-[#6c8cd5]/60">
-              {/* Upward Gemini Model Switcher Popover */}
-              {modelMenuOpen && (
-                <div className="absolute bottom-full left-0 z-30 mb-2 w-64 rounded-xl border border-white/[0.1] bg-[#16161b] p-1.5 shadow-[0_16px_48px_rgba(0,0,0,0.85)]">
-                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                    Модель Gemini
-                  </div>
-                  {GEMINI_MODELS.map((opt) => {
-                    const active = provider === 'gemini' && selectedModel === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => selectGeminiModel(opt.id)}
-                        className={cn(
-                          'flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition',
-                          active ? 'bg-[#6c8cd5]/20 text-white' : 'text-zinc-300 hover:bg-white/[0.06]',
-                        )}
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-xs font-medium">
-                            <GeminiStarIcon className="h-3.5 w-3.5 shrink-0" />
-                            <span>{opt.label}</span>
-                            <span className="rounded bg-white/[0.07] px-1.5 py-0.5 text-[9.5px] font-normal text-zinc-400">
-                              {opt.badge}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 text-[10.5px] leading-4 text-zinc-500">{opt.description}</p>
-                        </div>
-                        {active && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#98aee2]" />}
-                      </button>
-                    );
-                  })}
-                  {status?.ollamaConfigured && (
-                    <>
-                      <div className="my-1 border-t border-white/[0.07]" />
+            {/* Bottom Composer with Pinned Chips & Antigravity-style Gemini Model Picker */}
+            <div className="shrink-0 space-y-2 border-t border-white/[0.08] bg-[#141418] p-3">
+              {(pinnedItems.length > 0 || unpinnedSelectedNodes.length > 0) && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {pinnedItems.map((p) => (
+                    <span
+                      key={`${p.kind}-${p.id}`}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 px-2 py-0.5 text-[10.5px] text-[#c7d6f5]"
+                    >
+                      {p.kind === 'cluster' ? (
+                        <>
+                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: p.color }} />
+                          <span className="max-w-[120px] truncate font-medium">{p.name}</span>
+                          <span className="font-mono text-[9.5px] text-zinc-400">({p.cardIds.length})</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="font-mono text-[9.5px] text-zinc-400">{p.entityKind}</span>
+                          <span className="max-w-[130px] truncate font-mono">{p.label}</span>
+                        </>
+                      )}
                       <button
                         type="button"
-                        onClick={() => {
-                          setProvider('ollama');
-                          setInteractionId(null);
-                          setModelMenuOpen(false);
-                        }}
-                        className={cn(
-                          'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition',
-                          provider === 'ollama' ? 'bg-[#6c8cd5]/20 text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200',
-                        )}
+                        onClick={() => onUnpinItem(p.kind, p.id)}
+                        className="ml-0.5 text-zinc-400 hover:text-white"
                       >
-                        <span>Ollama ({status.ollamaModel})</span>
-                        {provider === 'ollama' && <Check className="h-3.5 w-3.5 text-[#98aee2]" />}
+                        <X className="h-2.5 w-2.5" />
                       </button>
-                    </>
+                    </span>
+                  ))}
+
+                  {unpinnedSelectedNodes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={pinSelectedFromBoard}
+                      className="inline-flex items-center gap-1 rounded-full border border-dashed border-white/20 px-2 py-0.5 text-[10.5px] text-zinc-300 transition hover:border-[#6c8cd5]/60 hover:text-white"
+                    >
+                      + Выделенные ({unpinnedSelectedNodes.length})
+                    </button>
+                  )}
+
+                  {pinnedItems.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={onClearPins}
+                      className="text-[10px] text-zinc-500 hover:text-zinc-300"
+                    >
+                      Очистить
+                    </button>
                   )}
                 </div>
               )}
 
-              <textarea
-                ref={inputRef}
-                rows={1}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    submitMessage();
-                  }
-                }}
-                placeholder="Спросите или поставьте задачу… (Enter)"
-                className="max-h-28 min-h-[34px] w-full resize-none bg-transparent px-2 py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
-              />
+              <div className="relative rounded-xl border border-white/[0.08] bg-[#101013] p-1.5 focus-within:border-[#6c8cd5]/60">
+                {/* Upward Searchable & Grouped Live Gemini Models Popover */}
+                {modelMenuOpen && (
+                  <div className="animate-scale-up absolute bottom-full left-0 right-0 z-40 mb-2 overflow-hidden rounded-2xl border border-white/[0.11] bg-[#16161b] shadow-[0_20px_60px_rgba(0,0,0,0.88)]">
+                    {/* Header + Search */}
+                    <div className="border-b border-white/[0.07] p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <GeminiStarIcon className="h-3.5 w-3.5" />
+                          <span className="text-[11px] font-semibold text-white">
+                            Модели Gemini
+                          </span>
+                          <span className="rounded-full bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] text-zinc-400">
+                            {availableModels.length}
+                          </span>
+                          {modelsQuery.data?.source === 'live' && (
+                            <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300">
+                              API
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => modelsQuery.refetch()}
+                          title="Обновить список моделей из Gemini API"
+                          className="rounded-md p-1 text-zinc-400 transition hover:bg-white/[0.07] hover:text-white"
+                        >
+                          <RefreshCw className={cn('h-3 w-3', modelsQuery.isFetching && 'animate-spin')} />
+                        </button>
+                      </div>
 
-              {/* Composer bottom toolbar: Attach + Gemini model pill + Language + Send */}
-              <div className="mt-1 flex items-center justify-between gap-1.5 border-t border-white/[0.06] pt-1.5">
-                <div className="flex items-center gap-1">
+                      {availableModels.length > 4 && (
+                        <>
+                          <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#101014] px-2 py-1">
+                            <Search className="h-3 w-3 shrink-0 text-zinc-500" />
+                            <input
+                              type="text"
+                              value={modelSearch}
+                              onChange={(e) => setModelSearch(e.target.value)}
+                              placeholder="Поиск модели…"
+                              className="w-full bg-transparent text-[11px] text-zinc-100 outline-none placeholder:text-zinc-500"
+                            />
+                            {modelSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setModelSearch('')}
+                                className="text-zinc-500 hover:text-white"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            {(
+                              [
+                                ['all', 'Все'],
+                                ['pro', 'Pro'],
+                                ['flash', 'Flash'],
+                                ['preview', 'Preview'],
+                              ] as const
+                            ).map(([cat, lbl]) => (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() => setModelCatFilter(cat)}
+                                className={cn(
+                                  'rounded-full px-2 py-0.5 text-[10px] font-medium transition',
+                                  modelCatFilter === cat
+                                    ? 'bg-[#6c8cd5]/25 text-white'
+                                    : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200',
+                                )}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Scrollable Grouped Models List */}
+                    <div className="wb-scroll max-h-72 overflow-y-auto p-1.5 space-y-2">
+                      {groupedModels.length === 0 ? (
+                        <p className="px-3 py-4 text-center text-[11px] text-zinc-500">
+                          Модели по запросу не найдены
+                        </p>
+                      ) : (
+                        groupedModels.map((group) => (
+                          <div key={group.category} className="space-y-0.5">
+                            <div className="px-2 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                              {group.label}
+                            </div>
+                            {group.items.map((opt) => {
+                              const active = provider === 'gemini' && selectedModel === opt.id;
+                              const ctx = formatContextLimit(opt.inputTokenLimit);
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => selectGeminiModel(opt.id)}
+                                  className={cn(
+                                    'flex w-full items-start justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition',
+                                    active
+                                      ? 'bg-[#6c8cd5]/20 text-white'
+                                      : 'text-zinc-300 hover:bg-white/[0.06]',
+                                  )}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <GeminiStarIcon className="h-3.5 w-3.5 shrink-0" />
+                                      <span className="truncate text-xs font-medium">{opt.displayName}</span>
+                                      <span className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 text-[9px] font-medium text-zinc-400">
+                                        {opt.badge}
+                                      </span>
+                                      {ctx && (
+                                        <span className="shrink-0 font-mono text-[9px] text-zinc-500">
+                                          {ctx}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="mt-0.5 truncate font-mono text-[10px] text-zinc-500">
+                                      {opt.id}
+                                    </p>
+                                  </div>
+                                  {active && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#98aee2]" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ))
+                      )}
+
+                      {status?.ollamaConfigured && (
+                        <div className="border-t border-white/[0.07] pt-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProvider('ollama');
+                              setInteractionId(null);
+                              setModelMenuOpen(false);
+                            }}
+                            className={cn(
+                              'flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition',
+                              provider === 'ollama'
+                                ? 'bg-[#6c8cd5]/20 text-white'
+                                : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200',
+                            )}
+                          >
+                            <span>Ollama ({status.ollamaModel})</span>
+                            {provider === 'ollama' && <Check className="h-3.5 w-3.5 text-[#98aee2]" />}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <textarea
+                  ref={inputRef}
+                  rows={1}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      submitMessage();
+                    }
+                  }}
+                  placeholder="Спросите или поставьте задачу… (Enter)"
+                  className="max-h-28 min-h-[34px] w-full resize-none bg-transparent px-2 py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
+                />
+
+                {/* Composer bottom toolbar: Attach + Antigravity-style Gemini model pill + Language + Send */}
+                <div className="mt-1 flex items-center justify-between gap-1.5 border-t border-white/[0.06] pt-1.5">
+                  <div className="flex min-w-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPickerOpen((v) => !v);
+                        setModelMenuOpen(false);
+                      }}
+                      title="Прикрепить карточку или кластер"
+                      className={cn(
+                        'flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition',
+                        pickerOpen ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white',
+                      )}
+                    >
+                      <Paperclip className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModelMenuOpen((v) => !v);
+                        setPickerOpen(false);
+                      }}
+                      title="Выбрать модель Gemini"
+                      className={cn(
+                        'inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition',
+                        modelMenuOpen
+                          ? 'border-[#6c8cd5]/50 bg-[#23242b] text-white'
+                          : 'border-white/[0.08] bg-[#1b1c22] text-zinc-200 hover:border-white/[0.16] hover:bg-[#23242b] hover:text-white',
+                      )}
+                    >
+                      <GeminiStarIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span className="max-w-[165px] truncate">
+                        {provider === 'gemini' ? activeModelOption.displayName : 'Ollama'}
+                      </span>
+                      <ChevronUp
+                        className={cn(
+                          'h-3 w-3 shrink-0 text-zinc-400 transition-transform',
+                          modelMenuOpen && 'rotate-180',
+                        )}
+                      />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setLanguage((l) => (l === 'ru' ? 'en' : 'ru'))}
+                      title="Язык ответов (RU / EN)"
+                      className="h-7 shrink-0 rounded-full px-1.5 font-mono text-[10px] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100"
+                    >
+                      {language.toUpperCase()}
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => {
-                      setPickerOpen((v) => !v);
-                      setModelMenuOpen(false);
-                    }}
-                    title="Прикрепить карточку или кластер"
-                    className={cn(
-                      'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
-                      pickerOpen ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white',
+                    disabled={!draft.trim() || sendMut.isPending}
+                    onClick={() => submitMessage()}
+                    title="Отправить (Enter)"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#6c8cd5] text-white transition hover:bg-[#7d9ce0] disabled:opacity-40"
+                  >
+                    {sendMut.isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
                     )}
-                  >
-                    <Paperclip className="h-3.5 w-3.5" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModelMenuOpen((v) => !v);
-                      setPickerOpen(false);
-                    }}
-                    title="Выбрать модель Gemini"
-                    className={cn(
-                      'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition',
-                      modelMenuOpen
-                        ? 'border-[#6c8cd5]/50 bg-[#6c8cd5]/20 text-white'
-                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:border-white/[0.15] hover:bg-white/[0.06] hover:text-white',
-                    )}
-                  >
-                    <GeminiStarIcon className="h-3.5 w-3.5 shrink-0" />
-                    <span className="max-w-[125px] truncate">
-                      {provider === 'gemini' ? activeGeminiOption.label : `Ollama`}
-                    </span>
-                    <ChevronUp className={cn('h-3 w-3 text-zinc-400 transition-transform', modelMenuOpen && 'rotate-180')} />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setLanguage((l) => (l === 'ru' ? 'en' : 'ru'))}
-                    title="Язык ответов (RU / EN)"
-                    className="h-7 rounded-lg px-1.5 font-mono text-[10px] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100"
-                  >
-                    {language.toUpperCase()}
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  disabled={!draft.trim() || sendMut.isPending}
-                  onClick={() => submitMessage()}
-                  title="Отправить (Enter)"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#6c8cd5] text-white transition hover:bg-[#7d9ce0] disabled:opacity-40"
-                >
-                  {sendMut.isPending ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Send className="h-3.5 w-3.5" />
-                  )}
-                </button>
               </div>
             </div>
-          </div>
-        </>
-      )}
+          </>
+        )}
+      </div>
     </aside>
   );
 }
