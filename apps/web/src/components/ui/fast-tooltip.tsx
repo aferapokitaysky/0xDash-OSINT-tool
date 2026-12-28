@@ -1,26 +1,44 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 interface TooltipState {
   text: string;
-  x: number;
-  y: number;
+  anchorRect: { left: number; right: number; top: number; bottom: number; width: number; height: number };
   placement: 'top' | 'bottom' | 'left';
 }
 
 const HOVER_DELAY_MS = 500;
+const SHORTCUT_RE = /^(.+?)\s*\(([A-Za-z0-9+\-/\s]{1,12})\)$/;
+
+function splitLabelAndShortcut(raw: string): { label: string; shortcut: string | null } {
+  const match = SHORTCUT_RE.exec(raw.trim());
+  if (!match) return { label: raw.trim(), shortcut: null };
+  const label = match[1].trim();
+  const shortcut = match[2].trim();
+  // Only treat short hotkey tokens as <kbd> badges (e.g. F, V, Ctrl+K, Ctrl+Z, Space, +, 0)
+  if (/^(Ctrl|Cmd|Alt|Shift|Space|Enter|Esc|[A-Z0-9+\-/]{1,4})([+\-\s][A-Za-z0-9+\-/]{1,6})*$/i.test(shortcut)) {
+    return { label, shortcut };
+  }
+  return { label: raw.trim(), shortcut: null };
+}
 
 /**
- * Global 0.5s dark glassmorphism tooltip layer.
- * Automatically intercepts native `title` attributes across the app so every button,
- * icon, and toolbar control displays a crisp tooltip after 500ms instead of waiting
- * for the slow OS/browser native tooltip (~1.2–1.5s).
+ * Global 0.5s 0xDash obsidian glassmorphism tooltip layer.
+ * Keeps labels cleanly on a single line (no awkward word wraps), renders trailing
+ * keyboard shortcuts as crisp <kbd> pills, and auto-clamps to viewport bounds so
+ * nothing ever clips off-screen.
  */
 export function FastTooltipLayer() {
   const [tip, setTip] = useState<TooltipState | null>(null);
+  const [coords, setCoords] = useState<{ left: number; top: number; ready: boolean }>({
+    left: 0,
+    top: 0,
+    ready: false,
+  });
   const timerRef = useRef<number | null>(null);
   const activeElRef = useRef<HTMLElement | null>(null);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     function clearTimer() {
@@ -34,34 +52,35 @@ export function FastTooltipLayer() {
       clearTimer();
       activeElRef.current = null;
       setTip(null);
+      setCoords((c) => (c.ready ? { ...c, ready: false } : c));
     }
 
-    function computePosition(el: HTMLElement, text: string): TooltipState {
+    function buildState(el: HTMLElement, text: string): TooltipState {
       const rect = el.getBoundingClientRect();
       const vw = window.innerWidth;
-      const vh = window.innerHeight;
-
-      // Buttons near the right edge (e.g. right mini-toolbar) -> show tooltip to the left
-      if (rect.right > vw - 110 && rect.width <= 64) {
-        const cy = Math.max(20, Math.min(vh - 20, rect.top + rect.height / 2));
-        return { text, x: rect.left - 10, y: cy, placement: 'left' };
-      }
-
-      const cx = Math.max(96, Math.min(vw - 96, rect.left + rect.width / 2));
-
-      // Buttons near the top edge (e.g. top header) -> show tooltip below
-      if (rect.top < 56) {
-        return { text, x: cx, y: rect.bottom + 8, placement: 'bottom' };
-      }
-
-      // Default: show tooltip above
-      return { text, x: cx, y: rect.top - 8, placement: 'top' };
+      const placement: TooltipState['placement'] =
+        rect.right > vw - 110 && rect.width <= 68
+          ? 'left'
+          : rect.top < 56
+            ? 'bottom'
+            : 'top';
+      return {
+        text,
+        placement,
+        anchorRect: {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        },
+      };
     }
 
     function findTooltipTarget(node: EventTarget | null): HTMLElement | null {
       if (!(node instanceof Element)) return null;
-      const el = node.closest('[title], [data-ox-tooltip]') as HTMLElement | null;
-      return el;
+      return node.closest('[title], [data-ox-tooltip]') as HTMLElement | null;
     }
 
     function onMouseOver(e: MouseEvent) {
@@ -71,7 +90,6 @@ export function FastTooltipLayer() {
         return;
       }
 
-      // Always promote fresh `title` into `data-ox-tooltip` and suppress native browser tooltip
       const nativeTitle = el.getAttribute('title');
       if (nativeTitle !== null) {
         if (nativeTitle.trim()) {
@@ -96,7 +114,7 @@ export function FastTooltipLayer() {
 
       timerRef.current = window.setTimeout(() => {
         if (activeElRef.current !== el || !document.contains(el)) return;
-        setTip(computePosition(el, text));
+        setTip(buildState(el, text));
       }, HOVER_DELAY_MS);
     }
 
@@ -126,22 +144,60 @@ export function FastTooltipLayer() {
     };
   }, []);
 
+  // Measure actual tooltip dimensions and clamp strictly inside viewport bounds
+  useLayoutEffect(() => {
+    if (!tip || !tooltipRef.current) return;
+    const el = tooltipRef.current;
+    const tw = el.offsetWidth;
+    const th = el.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pad = 12;
+    const gap = 10;
+    const { anchorRect, placement } = tip;
+
+    let left = 0;
+    let top = 0;
+
+    if (placement === 'left') {
+      left = anchorRect.left - tw - gap;
+      top = anchorRect.top + anchorRect.height / 2 - th / 2;
+    } else if (placement === 'bottom') {
+      left = anchorRect.left + anchorRect.width / 2 - tw / 2;
+      top = anchorRect.bottom + gap;
+    } else {
+      left = anchorRect.left + anchorRect.width / 2 - tw / 2;
+      top = anchorRect.top - th - gap;
+    }
+
+    left = Math.max(pad, Math.min(vw - tw - pad, left));
+    top = Math.max(pad, Math.min(vh - th - pad, top));
+
+    setCoords({ left: Math.round(left), top: Math.round(top), ready: true });
+  }, [tip]);
+
   if (!tip) return null;
 
-  const transform =
-    tip.placement === 'left'
-      ? 'translate(-100%, -50%)'
-      : tip.placement === 'bottom'
-        ? 'translate(-50%, 0)'
-        : 'translate(-50%, -100%)';
+  const { label, shortcut } = splitLabelAndShortcut(tip.text);
 
   return (
     <div
+      ref={tooltipRef}
       role="tooltip"
-      style={{ left: tip.x, top: tip.y, transform }}
-      className="pointer-events-none fixed z-[9999] max-w-[260px] animate-fade-in rounded-lg border border-white/[0.12] bg-[#16161c]/95 px-2.5 py-1 text-[11px] font-medium leading-4 text-zinc-100 shadow-[0_10px_30px_rgba(0,0,0,0.75)] backdrop-blur-md"
+      style={{
+        left: coords.left,
+        top: coords.top,
+        opacity: coords.ready ? 1 : 0,
+        transform: coords.ready ? 'scale(1)' : 'scale(0.96)',
+      }}
+      className="pointer-events-none fixed z-[9999] inline-flex max-w-[min(420px,calc(100vw-24px))] items-center gap-2 rounded-xl border border-white/[0.11] bg-[#14141a]/95 px-3 py-1.5 text-[11.5px] font-medium tracking-[-0.01em] text-zinc-100 shadow-[0_14px_38px_-8px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl transition-[opacity,transform] duration-150 ease-out"
     >
-      {tip.text}
+      <span className="whitespace-nowrap truncate">{label}</span>
+      {shortcut && (
+        <kbd className="shrink-0 rounded-md border border-white/[0.12] bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[#98aee2]">
+          {shortcut}
+        </kbd>
+      )}
     </div>
   );
 }
