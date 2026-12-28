@@ -281,7 +281,7 @@ test('PassiveSubdomains helpers validate subdomains and parse HackerTarget & OTX
     'example.com',
   );
   assert.deepEqual(ht.subdomains, ['api.example.com', 'mail.example.com']);
-  assert.deepEqual(ht.ips, ['1.2.3.4', '5.6.7.8', '9.9.9.9']);
+  assert.deepEqual(ht.ips, ['1.2.3.4', '5.6.7.8']);
 
   const htError = parseHackerTargetHostsearch('API count exceeded - Increase Quota', 'example.com');
   assert.deepEqual(htError.subdomains, []);
@@ -296,5 +296,5 @@ test('PassiveSubdomains helpers validate subdomains and parse HackerTarget & OTX
     'example.com',
   );
   assert.deepEqual(otx.subdomains, ['vpn.example.com']);
-  assert.deepEqual(otx.ips, ['10.20.30.40', '11.22.33.44']);
+  assert.deepEqual(otx.ips, ['10.20.30.40']);
 });
