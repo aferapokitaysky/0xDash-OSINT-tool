@@ -1,8 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowRight,
   Bell,
   Check,
   Copy,
@@ -20,6 +22,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { Badge } from '@/components/ui/primitives';
+import { groupProvidersIntoBlocks } from '@/lib/provider-blocks';
 
 export type SettingsTab = 'profile' | 'appearance' | 'notifications' | 'security' | 'integrations' | 'help';
 
@@ -67,6 +70,7 @@ export function SettingsModal({
   initialTab?: SettingsTab;
   onClose: () => void;
 }) {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
@@ -618,19 +622,65 @@ export function SettingsModal({
             {/* TAB 5: ИНТЕГРАЦИИ И КЛЮЧИ */}
             {tab === 'integrations' && (
               <div className="space-y-4">
-                <p className="text-xs text-zinc-400">
-                  API-ключи провайдеров настраиваются на сервере в <code className="text-zinc-200">.env</code> и никогда не передаются в браузер.
-                </p>
-                <div className="divide-y divide-white/[0.06] rounded-2xl border border-white/[0.08] bg-[#141416]">
-                  {(providers.data ?? []).map((p) => (
-                    <div key={p.name} className="flex items-center justify-between gap-3 px-4 py-3">
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-zinc-200">{p.displayName}</p>
-                        <p className="mt-0.5 truncate text-[11px] text-zinc-500">
-                          {p.freeTier || 'Публичный источник'} · {p.supports.join(', ')}
-                        </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#141416] px-3.5 py-2.5">
+                  <p className="text-xs text-zinc-400">
+                    Все API-ключи шифруются в PostgreSQL (AES-256-GCM) и сохраняются после перезагрузок.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      router.push('/settings');
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#6c8cd5]/20 px-2.5 py-1.5 text-[11px] font-medium text-[#b8cdf8] transition hover:bg-[#6c8cd5]/35 hover:text-white"
+                  >
+                    <span>Все провайдеры</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="space-y-3">
+                  {groupProvidersIntoBlocks(providers.data ?? []).map((block) => (
+                    <div
+                      key={block.meta.id}
+                      className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#141416]"
+                    >
+                      <div className="flex items-center justify-between border-b border-white/[0.06] bg-white/[0.02] px-4 py-2">
+                        <div className="flex items-center gap-2">
+                          <span className={`h-2 w-2 rounded-full ${block.meta.dotClass}`} />
+                          <span className="text-[11.5px] font-semibold text-zinc-200">{block.meta.title}</span>
+                        </div>
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          {block.enabledCount}/{block.providers.length} активны
+                        </span>
                       </div>
-                      <Badge value={p.enabled ? p.status || 'READY' : 'DISABLED'} />
+                      <div className="divide-y divide-white/[0.05]">
+                        {block.providers.map((p) => (
+                          <div key={p.name} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-medium text-zinc-200">{p.displayName}</p>
+                              <p className="mt-0.5 truncate text-[11px] text-zinc-500">
+                                {p.freeTier || 'Публичный источник'} · {p.supports.join(', ')}
+                              </p>
+                            </div>
+                            {p.enabled ? (
+                              <Badge value={p.status || 'READY'} />
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onClose();
+                                  router.push(`/settings?provider=${encodeURIComponent(p.name)}`);
+                                }}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#6c8cd5]/40 bg-[#6c8cd5]/15 px-2.5 py-1 text-[11px] font-medium text-[#c3d5fa] transition hover:bg-[#6c8cd5]/30 hover:text-white"
+                              >
+                                <span>Подключить</span>
+                                <ArrowRight className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   ))}
                 </div>
