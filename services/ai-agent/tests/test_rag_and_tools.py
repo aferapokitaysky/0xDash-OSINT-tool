@@ -247,6 +247,7 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             "get_case_timeline_and_correlations",
             "web_search_osint",
             "fetch_webpage_osint",
+            "cleanup_board",
         }
         names = {t["name"] for t in GEMINI_TOOL_DECLARATIONS}
         self.assertEqual(names, expected_names)

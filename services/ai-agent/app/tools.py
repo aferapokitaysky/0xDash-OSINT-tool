@@ -62,6 +62,7 @@ MUTATING_TOOLS = {
     "trace_crypto_wallet",
     "run_osint_playbook",
     "run_pivot_scan",
+    "cleanup_board",
 }
 
 VALID_CARD_COLORS = {"none", "red", "amber", "emerald", "blue", "violet"}
@@ -155,7 +156,12 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 "providers": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional list of specific provider names to run. Omit to run all matching providers.",
+                    "description": (
+                        "Optional list of specific provider names to run (e.g. 'email-intel', 'xposedornot-breach', "
+                        "'hudsonrock-stealer', 'social-profiles-deep', 'phone-intel', 'person-public-intel', "
+                        "'crtsh-history', 'wayback-urls', 'crypto-blockchain', 'shodan', 'nvd-cisa-kev'). "
+                        "Omit to run all matching providers."
+                    ),
                 },
                 "force_refresh": {
                     "type": "boolean",
@@ -464,6 +470,36 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 "max_chars": {"type": "integer", "description": "Max characters of extracted text (default 3500, max 8000)."},
             },
             "required": ["url"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "cleanup_board",
+        "description": (
+            "Audit (dry_run=true) or safely clean duplicate/failed provider results and stale ghost coordinates "
+            "on the active investigation board. Never deletes active cards, notes, clusters, or global DB orphans."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dry_run": {
+                    "type": "boolean",
+                    "description": "If true (default), only preview junk counts without deleting anything.",
+                },
+                "deduplicate_results": {
+                    "type": "boolean",
+                    "description": "Remove older duplicate OK provider results (keep newest per provider). Default true.",
+                },
+                "remove_failed_results": {
+                    "type": "boolean",
+                    "description": "Remove ERROR / NOT_FOUND / RATE_LIMITED provider results. Default true.",
+                },
+                "prune_graph_ghosts": {
+                    "type": "boolean",
+                    "description": "Prune stale ghost coordinates and broken manual edges. Default true.",
+                },
+            },
+            "required": [],
         },
     },
 ]
@@ -1394,6 +1430,28 @@ class OxDashToolkit:
                 **extracted,
             }
 
+    async def cleanup_board(
+        self,
+        dry_run: bool = True,
+        deduplicate_results: bool = True,
+        remove_failed_results: bool = True,
+        prune_graph_ghosts: bool = True,
+    ) -> dict[str, Any]:
+        payload = {
+            "dryRun": bool(dry_run),
+            "deduplicateResults": bool(deduplicate_results),
+            "removeFailedResults": bool(remove_failed_results),
+            "pruneGraphGhosts": bool(prune_graph_ghosts),
+            # Safety boundary: AI agent never deletes global DB orphan entities
+            "pruneOrphans": False,
+        }
+        res = await self._request(
+            "POST",
+            f"/investigations/{self.investigation_id}/cleanup",
+            json=payload,
+        )
+        return {"ok": True, "dryRun": bool(dry_run), "cleanup": res}
+
     # ------------------------------------------------------------------
     # Dispatcher & action trace recorder
     # ------------------------------------------------------------------
@@ -1453,6 +1511,13 @@ class OxDashToolkit:
             return f"Web search '{arguments.get('query', '')}' returned {result.get('count', 0)} results"
         if name == "fetch_webpage_osint":
             return f"Read webpage {arguments.get('url', '')} (HTTP {result.get('statusCode', '?')})"
+        if name == "cleanup_board":
+            c = result.get("cleanup") or {}
+            mode = "Previewed" if result.get("dryRun", True) else "Cleaned"
+            return (
+                f"{mode} board junk: {c.get('deduplicatedResults', 0)} dupes, "
+                f"{c.get('removedFailedResults', 0)} failed, {c.get('prunedGraphKeys', 0)} ghosts"
+            )
         return f"Executed {name}"
 
     async def execute_tool(
@@ -1483,6 +1548,7 @@ class OxDashToolkit:
             "get_case_timeline_and_correlations": self.get_case_timeline_and_correlations,
             "web_search_osint": self.web_search_osint,
             "fetch_webpage_osint": self.fetch_webpage_osint,
+            "cleanup_board": self.cleanup_board,
         }
 
         handler = dispatch.get(name)
