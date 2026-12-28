@@ -2,17 +2,17 @@
 
 import React, { useMemo, useState } from 'react';
 import { ClipboardList, Copy, Check, Sparkles, X } from 'lucide-react';
-import type { BoardCluster, BoardMapCard, GraphNode, Investigation } from '@/lib/api';
+import type { BoardCluster, BoardMapCard, GraphEdge, GraphNode, Investigation } from '@/lib/api';
 import { buildCaseBriefing } from './whiteboard-briefing';
 
 interface Props {
   investigation: Investigation;
   nodes: GraphNode[];
-  edgesCount: number;
+  edges: GraphEdge[];
   maps: BoardMapCard[];
   clusters: BoardCluster[];
   hubs: Array<{ id: string; label: string; degree: number }>;
-  correlationsCount: number;
+  correlations: Record<string, Array<{ id: string; title: string }>>;
   onFocusCard: (cardId: string) => void;
   onClose: () => void;
 }
@@ -20,11 +20,11 @@ interface Props {
 export function CaseBriefingModal({
   investigation,
   nodes,
-  edgesCount,
+  edges,
   maps,
   clusters,
   hubs,
-  correlationsCount,
+  correlations,
   onFocusCard,
   onClose,
 }: Props) {
@@ -33,20 +33,15 @@ export function CaseBriefingModal({
   const briefing = useMemo(() => {
     const degrees: Record<string, number> = {};
     for (const h of hubs) degrees[h.id] = h.degree;
-    const correlations: Record<string, Array<{ id: string; title: string }>> = {};
-    for (let i = 0; i < correlationsCount; i++) {
-      correlations[`corr-${i}`] = [{ id: `c-${i}`, title: 'Related' }];
-    }
-    const base = buildCaseBriefing({
+    return buildCaseBriefing({
       investigation,
-      graph: { nodes, edges: Array.from({ length: edgesCount }, (_, i) => ({ id: `e-${i}`, source: '', target: '', relation: '' })) },
+      graph: { nodes, edges },
       maps,
       clusters,
       correlations,
       degrees,
     });
-    return base;
-  }, [investigation, nodes, edgesCount, maps, clusters, hubs, correlationsCount]);
+  }, [investigation, nodes, edges, maps, clusters, hubs, correlations]);
 
   function copyMd() {
     void navigator.clipboard?.writeText(briefing.markdown);
