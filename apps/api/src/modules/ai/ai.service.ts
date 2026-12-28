@@ -12,6 +12,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { SessionUser } from '@osint/types';
 import { AccessControlService } from '../../common/access-control.service';
+import { SystemSettingsService } from '../../common/system-settings.service';
 import { PrismaService } from '../prisma/prisma.service';
 
 export type AiProviderName = 'gemini' | 'ollama';
@@ -139,41 +140,61 @@ export class AiService implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly accessControl: AccessControlService,
     private readonly configService: ConfigService,
+    private readonly systemSettings: SystemSettingsService,
   ) {}
 
-  onModuleInit() {
-    this.loadUiConfigFromDisk();
+  async onModuleInit() {
+    await this.loadUiConfig();
   }
 
-  private loadUiConfigFromDisk() {
+  private normalizeUiConfig(parsed: Record<string, unknown> | null | undefined) {
+    if (!parsed || typeof parsed !== 'object') return {};
+    return {
+      ...(typeof parsed.geminiApiKey === 'string' && parsed.geminiApiKey.trim()
+        ? { geminiApiKey: parsed.geminiApiKey.trim() }
+        : {}),
+      ...(typeof parsed.geminiModel === 'string' && parsed.geminiModel.trim()
+        ? { geminiModel: parsed.geminiModel.trim() }
+        : {}),
+      ...(typeof parsed.ollamaUrl === 'string' && parsed.ollamaUrl.trim()
+        ? { ollamaUrl: parsed.ollamaUrl.trim() }
+        : {}),
+      ...(typeof parsed.ollamaModel === 'string' && parsed.ollamaModel.trim()
+        ? { ollamaModel: parsed.ollamaModel.trim() }
+        : {}),
+    };
+  }
+
+  private async loadUiConfig() {
+    const fromDb = await this.systemSettings.getJson<Record<string, unknown>>('ai.config');
+    if (fromDb && Object.keys(fromDb).length > 0) {
+      this.uiConfig = this.normalizeUiConfig(fromDb);
+      return;
+    }
+
     try {
       if (fs.existsSync(this.configFile)) {
         const parsed = JSON.parse(fs.readFileSync(this.configFile, 'utf8')) as Record<string, unknown>;
-        this.uiConfig = {
-          ...(typeof parsed.geminiApiKey === 'string' && parsed.geminiApiKey.trim()
-            ? { geminiApiKey: parsed.geminiApiKey.trim() }
-            : {}),
-          ...(typeof parsed.geminiModel === 'string' && parsed.geminiModel.trim()
-            ? { geminiModel: parsed.geminiModel.trim() }
-            : {}),
-          ...(typeof parsed.ollamaUrl === 'string' && parsed.ollamaUrl.trim()
-            ? { ollamaUrl: parsed.ollamaUrl.trim() }
-            : {}),
-          ...(typeof parsed.ollamaModel === 'string' && parsed.ollamaModel.trim()
-            ? { ollamaModel: parsed.ollamaModel.trim() }
-            : {}),
-        };
+        this.uiConfig = this.normalizeUiConfig(parsed);
+        if (Object.keys(this.uiConfig).length > 0) {
+          await this.systemSettings.setJson('ai.config', this.uiConfig).catch(() => undefined);
+        }
       }
     } catch (err) {
       this.logger.warn(`Failed to load saved AI config: ${(err as Error).message}`);
     }
   }
 
-  private saveUiConfigToDisk() {
+  private async persistUiConfig() {
+    try {
+      await this.systemSettings.setJson('ai.config', this.uiConfig);
+    } catch (err) {
+      this.logger.warn(`Failed to persist AI config to DB: ${(err as Error).message}`);
+    }
     try {
       fs.writeFileSync(this.configFile, JSON.stringify(this.uiConfig, null, 2), { mode: 0o600 });
-    } catch (err) {
-      this.logger.warn(`Failed to persist AI config: ${(err as Error).message}`);
+    } catch {
+      // ignore read-only container fs errors; Postgres is the source of truth
     }
   }
 
@@ -206,12 +227,12 @@ export class AiService implements OnModuleInit {
     };
   }
 
-  setUiConfig(dto: {
+  async setUiConfig(dto: {
     geminiApiKey?: string;
     geminiModel?: string;
     ollamaUrl?: string;
     ollamaModel?: string;
-  }): AiStatusResponse {
+  }): Promise<AiStatusResponse> {
     if (dto.geminiApiKey !== undefined) {
       const clean = dto.geminiApiKey.trim();
       if (clean) {
@@ -248,14 +269,15 @@ export class AiService implements OnModuleInit {
       if (clean) this.uiConfig.ollamaModel = clean;
       else delete this.uiConfig.ollamaModel;
     }
-    this.saveUiConfigToDisk();
+    await this.persistUiConfig();
     this.modelsCache = null;
     return this.getStatus();
   }
 
-  clearUiConfig(): AiStatusResponse {
+  async clearUiConfig(): Promise<AiStatusResponse> {
     this.uiConfig = {};
     this.modelsCache = null;
+    await this.systemSettings.delete('ai.config');
     try {
       if (fs.existsSync(this.configFile)) fs.unlinkSync(this.configFile);
     } catch {
