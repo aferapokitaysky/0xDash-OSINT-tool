@@ -63,7 +63,7 @@ import {
   Radar,
   Filter,
 } from 'lucide-react';
-import { suggestBoardLinks } from './board-link-suggestions';
+import { findRepeatedResultFields, suggestBoardLinks } from './board-link-suggestions';
 import { Whiteboard3DModal } from './whiteboard-3d';
 import { GeoMapCard } from './geo-map-card';
 import { GlobalGeoMapModal } from './global-geo-map';
@@ -142,6 +142,8 @@ interface BoardSnapshot {
   cardConfidence: Record<string, number>;
   clusters: BoardCluster[];
   strokes: BoardStroke[];
+  pinnedIds?: string[];
+  dismissedLinkKeys?: string[];
 }
 
 interface ContextMenuState {
@@ -233,8 +235,10 @@ export function OsintWhiteboard({
   const [cardConfidence, setCardConfidence] = useState<Record<string, number>>(() => graph.cardConfidence ?? {});
   const [clusters, setClusters] = useState<BoardCluster[]>(() => graph.clusters ?? []);
   const [strokes, setStrokes] = useState<BoardStroke[]>(() => graph.strokes ?? []);
+  const boardSettings = graph as InvestigationGraph & { pinnedIds?: string[]; dismissedLinkKeys?: string[] };
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() => boardSettings.pinnedIds ?? []);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
-  const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>([]);
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>(() => boardSettings.dismissedLinkKeys ?? []);
   const [ctxConfidenceOpen, setCtxConfidenceOpen] = useState(false);
   const [ctxClusterOpen, setCtxClusterOpen] = useState(false);
   const [ctxQueriesOpen, setCtxQueriesOpen] = useState(false);
@@ -455,7 +459,9 @@ export function OsintWhiteboard({
     cardConfidence,
     clusters,
     strokes,
-  }), [positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes]);
+    pinnedIds,
+    dismissedLinkKeys: dismissedSuggestions,
+  }), [positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, pinnedIds, dismissedSuggestions]);
 
   const pushHistory = useCallback(() => {
     setPast((prev) => [...prev.slice(-39), currentSnapshot()]);
@@ -478,6 +484,8 @@ export function OsintWhiteboard({
             cardConfidence: next.cardConfidence ?? cardConfidence,
             clusters: next.clusters ?? clusters,
             strokes: next.strokes ?? strokes,
+            pinnedIds: next.pinnedIds ?? pinnedIds,
+            dismissedLinkKeys: next.dismissedLinkKeys ?? dismissedSuggestions,
             snapshots: next.snapshots ?? savedSnapshots,
             zoom: next.zoom ?? zoom,
             pan: next.pan ?? pan,
@@ -489,7 +497,7 @@ export function OsintWhiteboard({
         }
       }, 650);
     },
-    [investigation.id, positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, savedSnapshots, zoom, pan],
+    [investigation.id, positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, pinnedIds, dismissedSuggestions, savedSnapshots, zoom, pan],
   );
 
   const saveImmediately = useCallback(
@@ -507,6 +515,8 @@ export function OsintWhiteboard({
           cardConfidence: next.cardConfidence ?? cardConfidence,
           clusters: next.clusters ?? clusters,
           strokes: next.strokes ?? strokes,
+          pinnedIds: next.pinnedIds ?? pinnedIds,
+          dismissedLinkKeys: next.dismissedLinkKeys ?? dismissedSuggestions,
           snapshots: next.snapshots ?? savedSnapshots,
           zoom: next.zoom ?? zoom,
           pan: next.pan ?? pan,
@@ -517,7 +527,7 @@ export function OsintWhiteboard({
         setSaveStatus('idle');
       }
     },
-    [investigation.id, positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, savedSnapshots, zoom, pan],
+    [investigation.id, positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes, pinnedIds, dismissedSuggestions, savedSnapshots, zoom, pan],
   );
 
   const applySnapshot = useCallback((snap: BoardSnapshot) => {
@@ -530,6 +540,8 @@ export function OsintWhiteboard({
     setCardConfidence(snap.cardConfidence ?? {});
     setClusters(snap.clusters ?? []);
     setStrokes(snap.strokes);
+    setPinnedIds(snap.pinnedIds ?? []);
+    setDismissedSuggestions(snap.dismissedLinkKeys ?? []);
     scheduleSave(snap);
   }, [scheduleSave]);
 
@@ -593,18 +605,26 @@ export function OsintWhiteboard({
 
   const allMaps = useMemo(() => [...autoMaps, ...maps.filter((m) => !hiddenIds.includes(m.id))], [autoMaps, maps, hiddenIds]);
 
+  const repeatedFieldsByEntity = useMemo(() => {
+    const repeated = new Map<string, ReturnType<typeof findRepeatedResultFields>>();
+    for (const node of graph.nodes) {
+      repeated.set(node.id, findRepeatedResultFields((node.results ?? []).filter((result) => result.status === 'OK').map((result) => ({ provider: result.provider, fields: flattenEntries(result.data) }))));
+    }
+    return repeated;
+  }, [graph.nodes]);
+
   // Collision-free layout resolver: preserves user-placed/tidied cards & places new blocks cleanly
   const resolvedPositions = useMemo(() => {
     return resolvePositionsWithoutOverlap({
       savedPositions: positions,
       nodes: graph.nodes,
-      edges: graph.edges,
+      edges: [...graph.edges, ...manualEdges],
       resultCards,
       allMaps,
       notes,
       hiddenIds,
     });
-  }, [positions, graph.nodes, graph.edges, hiddenIds, resultCards, allMaps, notes]);
+  }, [positions, graph.nodes, graph.edges, manualEdges, hiddenIds, resultCards, allMaps, notes]);
 
   // Geometry map for Bezier anchors, hit-testing & marquee (exact CARD_DIMS matching DOM heights)
   const geometries = useMemo(() => {
@@ -1849,11 +1869,29 @@ export function OsintWhiteboard({
       allMaps,
       notes,
       hiddenIds,
+      fixedPositions: Object.fromEntries([
+        ...notes.map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
+        ...pinnedIds.filter((id) => resolvedPositions[id]).map((id) => [id, resolvedPositions[id]] as const),
+      ]),
+      dimensions: Object.fromEntries(Array.from(containerRef.current?.querySelectorAll<HTMLElement>('[data-board-card-id]') ?? []).map((element) => [element.dataset.boardCardId!, { w: element.offsetWidth, h: element.offsetHeight }])),
     });
     const mergedPositions = { ...positions, ...nextPos };
     setPositions(mergedPositions);
-    void saveImmediately({ positions: mergedPositions });
-    setTimeout(() => fitToView(false), 60);
+    const rect = containerRef.current?.getBoundingClientRect();
+    const arranged = Object.entries(nextPos).map(([id, position]) => ({ ...geometries[id], ...position })).filter((card) => card.w && card.h);
+    if (rect && arranged.length) {
+      const minX = Math.min(...arranged.map((card) => card.x));
+      const minY = Math.min(...arranged.map((card) => card.y));
+      const maxX = Math.max(...arranged.map((card) => card.x + card.w));
+      const maxY = Math.max(...arranged.map((card) => card.y + card.h));
+      const nextZoom = Math.max(0.25, Math.min(1.15, rect.width / (maxX - minX + 180), rect.height / (maxY - minY + 180)));
+      const nextPan = { x: rect.width / 2 - (minX + maxX) / 2 * nextZoom, y: rect.height / 2 - (minY + maxY) / 2 * nextZoom };
+      setZoom(nextZoom);
+      setPan(nextPan);
+      void saveImmediately({ positions: mergedPositions, zoom: nextZoom, pan: nextPan });
+    } else {
+      void saveImmediately({ positions: mergedPositions });
+    }
     if (linkSuggestions.length) setSuggestionsOpen(true);
     const total = Object.keys(nextPos).length;
     pushNotification(`Доска приведена в порядок: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}`, 'success', 3000);
@@ -1893,7 +1931,7 @@ export function OsintWhiteboard({
       createdAt: new Date().toISOString(),
       nodeCount: Object.keys(geometries).length,
       edgeCount: graph.edges.length + manualEdges.length,
-      state: { positions, notes, maps, manualEdges, hiddenIds, cardColors, cardConfidence, clusters, strokes },
+      state: currentSnapshot(),
     };
     const next = [snap, ...savedSnapshots].slice(0, 20);
     setSavedSnapshots(next);
@@ -1942,19 +1980,10 @@ export function OsintWhiteboard({
     [...graph.edges, ...manualEdges],
   ).filter((suggestion) => !dismissedSuggestions.includes(suggestion.key)), [graph.nodes, graph.edges, hiddenIds, manualEdges, dismissedSuggestions]);
 
-  useEffect(() => {
-    try {
-      const saved: unknown = JSON.parse(localStorage.getItem(`board-dismissed-links:${investigation.id}`) || '[]');
-      setDismissedSuggestions(Array.isArray(saved) ? saved.filter((value): value is string => typeof value === 'string') : []);
-    } catch { setDismissedSuggestions([]); }
-  }, [investigation.id]);
-
   function dismissSuggestion(key: string) {
-    setDismissedSuggestions((previous) => {
-      const next = [...previous, key];
-      try { localStorage.setItem(`board-dismissed-links:${investigation.id}`, JSON.stringify(next)); } catch { /* Хранение может быть недоступно. */ }
-      return next;
-    });
+    const next = [...dismissedSuggestions, key];
+    setDismissedSuggestions(next);
+    void saveImmediately({ dismissedLinkKeys: next });
   }
 
   const accentBorder = (id: string) => ACCENT_COLORS.find((c) => c.id === cardColors[id])?.border ?? '';
@@ -2007,7 +2036,9 @@ export function OsintWhiteboard({
               <div className="mt-2 flex gap-2"><button type="button" className="rounded-lg bg-[#6c8cd5] px-2 py-1 text-xs text-white" onClick={() => {
                 const candidate = addUniqueEdge(manualEdges, item.source, item.target, 'совпадение значения');
                 const next = candidate.map((edge, index) => index === candidate.length - 1 && candidate.length > manualEdges.length ? { ...edge, sourceName: `${item.provider} · ${item.field} · ${item.fetchedAt}` } : edge);
-                pushHistory(); setManualEdges(next); void saveImmediately({ manualEdges: next }); dismissSuggestion(item.key);
+                pushHistory();
+                setManualEdges(next);
+                void saveImmediately({ manualEdges: next });
               }}>Добавить связь</button><button type="button" className="rounded-lg bg-white/10 px-2 py-1 text-xs" onClick={() => dismissSuggestion(item.key)}>Отклонить</button></div>
             </div>
           ))}
@@ -2033,6 +2064,8 @@ export function OsintWhiteboard({
             </button>
           )}
         </div>
+
+        {linkSuggestions.length > 0 && <button type="button" onClick={() => setSuggestionsOpen(true)} className="pointer-events-auto rounded-full border border-[#6c8cd5]/30 bg-[#222a3c] px-3 py-1.5 text-xs text-[#c7d6f5]">Возможные связи · {linkSuggestions.length}</button>}
 
         <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/[0.07] bg-[#141418]/80 px-4 py-1.5 backdrop-blur-xl">
           <span className="text-[11px] text-zinc-500">Доска:</span>
@@ -2405,6 +2438,7 @@ export function OsintWhiteboard({
               return (
                 <div
                   key={node.id}
+                  data-board-card-id={node.id}
                   onPointerDown={(e) => startCardDrag(e, node.id)}
                   onContextMenu={(e) => onCardContextMenu(e, node.id)}
                   style={{ left: pos.x, top: pos.y, width: 244 }}
@@ -2589,10 +2623,12 @@ export function OsintWhiteboard({
             const pos = resolvedPositions[rc.id] ?? { x: 400, y: 100 };
             const selected = selectedSet.has(rc.id);
             const rows = flattenEntries(rc.result.data);
+            const repeatedFields = repeatedFieldsByEntity.get(rc.entityId) ?? [];
             const showRaw = Boolean(rawJsonCards[rc.id]);
             return (
               <div
                 key={rc.id}
+                data-board-card-id={rc.id}
                 onPointerDown={(e) => startCardDrag(e, rc.id)}
                 onContextMenu={(e) => onCardContextMenu(e, rc.id)}
                 style={{ left: pos.x, top: pos.y, width: 320 }}
@@ -2685,7 +2721,12 @@ export function OsintWhiteboard({
                           className="group/row flex items-start justify-between gap-2 border-b border-white/[0.04] pb-1 last:border-0"
                         >
                           <div className="min-w-0 flex-1">
-                            <dt className="truncate font-mono text-[9.5px] text-zinc-500" title={k}>{k}</dt>
+                            <dt className="truncate font-mono text-[9.5px] text-zinc-500" title={k}>{k}
+                              {(() => {
+                                const match = repeatedFields.find((entry) => entry.field.toLowerCase() === k.toLowerCase() && entry.value.trim().toLowerCase() === v.trim().toLowerCase());
+                                return match ? <span className="ml-1 text-[#98aee2]" title={`То же значение: ${match.providers.join(', ')}`}>· {match.providers.length} источника</span> : null;
+                              })()}
+                            </dt>
                             <dd className="mt-0.5 break-all font-mono text-[10.5px] text-zinc-200">
                               {/^https?:\/\/\S+$/i.test(v) ? (
                                 <a
@@ -2734,6 +2775,7 @@ export function OsintWhiteboard({
             return (
               <div
                 key={m.id}
+                data-board-card-id={m.id}
                 onPointerDown={(e) => startCardDrag(e, m.id)}
                 onContextMenu={(e) => onCardContextMenu(e, m.id)}
                 style={{ left: pos.x, top: pos.y, width: 300 }}
@@ -2769,6 +2811,7 @@ export function OsintWhiteboard({
             return (
               <div
                 key={note.id}
+                data-board-card-id={note.id}
                 onPointerDown={(e) => startCardDrag(e, note.id)}
                 onContextMenu={(e) => onCardContextMenu(e, note.id)}
                 style={{ left: pos.x, top: pos.y, width: 256 }}
@@ -2987,6 +3030,17 @@ export function OsintWhiteboard({
             }
             return (
               <div className="w-[264px]">
+                <button type="button" onClick={() => {
+                  const id = contextMenu.targetId!;
+                  const next = pinnedIds.includes(id) ? pinnedIds.filter((entry) => entry !== id) : [...pinnedIds, id];
+                  pushHistory();
+                  setPinnedIds(next);
+                  void saveImmediately({ pinnedIds: next, positions: { ...positions, [id]: resolvedPositions[id] } });
+                  setContextMenu(null);
+                  showToast(next.includes(id) ? 'Карточка закреплена' : 'Карточка откреплена');
+                }} className="mb-1 flex w-full rounded-lg px-2.5 py-2 text-left text-xs text-zinc-200 hover:bg-white/10">
+                  {pinnedIds.includes(contextMenu.targetId!) ? 'Открепить карточку' : 'Закрепить карточку при расстановке'}
+                </button>
                 {targetNode && (
                   <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#141418] px-2.5 py-1.5">
                     <div className="flex min-w-0 items-center gap-1.5">
@@ -3713,12 +3767,12 @@ export function OsintWhiteboard({
               showToast(next ? `Показаны все отчёты провайдеров (${totalResultCount})` : 'Отчёты провайдеров свёрнуты в карточки');
             }}
             title={showAllReports ? 'Свернуть громоздкие отчёты провайдеров' : 'Развернуть все отчёты провайдеров на доске'}
-            className={`liquid-glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 transition ${
+            className={`liquid-glass-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 transition ${
               showAllReports ? 'bg-[#6c8cd5]/25 text-white font-medium' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
             }`}
           >
             <Database className="h-3 w-3 text-[#98aee2]" />
-            <span>{showAllReports ? 'Отчёты: Все' : 'Отчёты: Компактно'}</span>
+            <span className="hidden xl:inline">{showAllReports ? 'Все отчёты' : 'Отчёты'}</span>
             <span className="font-mono text-[9.5px] text-zinc-400">{totalResultCount}</span>
           </button>
         )}

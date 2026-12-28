@@ -225,6 +225,19 @@ export function AiAnalystModal({
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const modelPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  // Close model popover on outside click
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    function handleOutside(e: MouseEvent) {
+      if (modelPopoverRef.current && !modelPopoverRef.current.contains(e.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [modelMenuOpen]);
 
   useEffect(() => {
     function onMove(e: PointerEvent) {
@@ -604,22 +617,26 @@ export function AiAnalystModal({
       {/* Inner fixed-width wrapper so content never squishes during open/close animation */}
       <div style={{ width: paneWidth }} className="flex h-full flex-col">
         {/* Header */}
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] px-4 select-none">
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[#121216]/90 px-3.5 backdrop-blur-md select-none">
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.09] bg-white/[0.04]">
+            <div className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-white/[0.09] bg-gradient-to-br from-white/[0.07] to-white/[0.02] shadow-inner">
               <GeminiStarIcon className="h-4 w-4" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <h2 className="truncate text-sm font-semibold text-white">Gemini AI</h2>
+                <h2 className="truncate text-[13px] font-semibold tracking-tight text-white">Gemini AI</h2>
                 {status && !neitherConfigured && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="Активен" />
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    Онлайн
+                  </span>
                 )}
               </div>
+              <p className="truncate text-[10px] text-zinc-500">{investigationTitle}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5">
             {messages.length > 0 && (
               <button
                 type="button"
@@ -627,7 +644,7 @@ export function AiAnalystModal({
                   setMessages([]);
                   setInteractionId(null);
                 }}
-                title="Очистить историю чата"
+                title="Новый диалог"
                 className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -747,78 +764,34 @@ export function AiAnalystModal({
             {/* Chat Messages Feed */}
             <div ref={feedRef} className="wb-scroll flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
               {messages.length === 0 ? (
-                <div className="flex h-full flex-col justify-center space-y-4 py-6">
+                <div className="flex h-full flex-col justify-center space-y-5 py-6">
                   <div className="text-center">
-                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-white/[0.09] bg-white/[0.04]">
+                    <div className="relative mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-white/[0.09] bg-gradient-to-br from-[#4285F4]/15 via-[#18181f] to-[#34A853]/12 shadow-[0_12px_32px_rgba(66,133,244,0.12)]">
                       <GeminiStarIcon className="h-6 w-6" />
                     </div>
-                    <p className="mt-3 text-xs font-medium text-zinc-200">
-                      Закрепите карточку или кластер и задайте вопрос
-                    </p>
-                    <p className="mt-1 text-[11px] leading-4 text-zinc-500">
-                      Ассистент умеет проверять индикаторы, искать скрытые связи и наносить результаты прямо на доску.
+                    <h3 className="mt-3.5 text-sm font-semibold tracking-tight text-white">
+                      Чем помочь с доской?
+                    </h3>
+                    <p className="mx-auto mt-1 max-w-[260px] text-[11px] leading-4 text-zinc-500">
+                      Закрепите карточку или кластер снизу — ассистент проверит связи и нанесёт выводы прямо на граф.
                     </p>
                   </div>
-
-                  {/* Live Available Models Showcase for the connected API Key */}
-                  {provider === 'gemini' && availableModels.length > 0 && (
-                    <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[10.5px] font-medium text-zinc-300">
-                          <GeminiStarIcon className="h-3 w-3" />
-                          Доступные модели ({availableModels.length})
-                          {modelsQuery.data?.source === 'live' && (
-                            <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] text-emerald-300">
-                              Live API
-                            </span>
-                          )}
-                        </span>
-                        {availableModels.length > 6 && (
-                          <button
-                            type="button"
-                            onClick={() => setModelMenuOpen(true)}
-                            className="text-[10px] text-[#98aee2] hover:text-white"
-                          >
-                            Все ({availableModels.length}) →
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {availableModels.slice(0, 6).map((m) => {
-                          const active = selectedModel === m.id;
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() => selectGeminiModel(m.id)}
-                              className={cn(
-                                'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] transition',
-                                active
-                                  ? 'border-[#6c8cd5]/60 bg-[#6c8cd5]/20 text-white'
-                                  : 'border-white/[0.08] bg-[#16161b] text-zinc-300 hover:border-white/20 hover:text-white',
-                              )}
-                            >
-                              <span className="max-w-[130px] truncate">{m.displayName}</span>
-                              <span className="font-mono text-[9px] text-zinc-500">{m.badge}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
 
                   <div className="space-y-1.5">
                     {[
                       {
-                        label: 'Сделать полный разбор текущей доски',
+                        label: 'Полный разбор текущей доски',
+                        sub: 'Гипотезы, риски и следующие шаги',
                         mode: 'analyze' as const,
                       },
                       {
-                        label: 'Найди скрытые связи и нанеси их на граф',
+                        label: 'Найти скрытые связи и нанести на граф',
+                        sub: 'Корреляции между индикаторами и кластерами',
                         mode: 'agent' as const,
                       },
                       {
-                        label: 'Проверь неизученные узлы и добавь сводку на доску',
+                        label: 'Проверить неизученные узлы',
+                        sub: 'Обогатить карточки и добавить сводку',
                         mode: 'agent' as const,
                       },
                     ].map((q) => (
@@ -827,10 +800,15 @@ export function AiAnalystModal({
                         type="button"
                         disabled={sendMut.isPending}
                         onClick={() => submitMessage(q.label, q.mode)}
-                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 text-left text-xs text-zinc-300 transition hover:border-[#6c8cd5]/40 hover:bg-[#6c8cd5]/10 hover:text-white"
+                        className="group flex w-full items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2.5 text-left transition-all hover:border-[#6c8cd5]/35 hover:bg-[#6c8cd5]/[0.07]"
                       >
-                        <span>{q.label}</span>
-                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-zinc-200 transition group-hover:text-white">
+                            {q.label}
+                          </div>
+                          <div className="mt-0.5 text-[10.5px] text-zinc-500">{q.sub}</div>
+                        </div>
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition group-hover:text-[#98aee2]" />
                       </button>
                     ))}
                   </div>
@@ -1149,23 +1127,24 @@ export function AiAnalystModal({
                 </div>
               )}
 
-              <div className="relative rounded-xl border border-white/[0.08] bg-[#101013] p-1.5 focus-within:border-[#6c8cd5]/60">
-                {/* Upward Searchable & Grouped Live Gemini Models Popover */}
+              <div
+                ref={modelPopoverRef}
+                className="relative rounded-2xl border border-white/[0.09] bg-[#16161b] p-2 shadow-[0_8px_28px_rgba(0,0,0,0.4)] transition-all focus-within:border-[#6c8cd5]/50 focus-within:shadow-[0_0_0_3px_rgba(108,140,213,0.12)]"
+              >
+                {/* Compact Antigravity-style Gemini Model Picker Popover (anchored cleanly above pill, NOT full width) */}
                 {modelMenuOpen && (
-                  <div className="animate-scale-up absolute bottom-full left-0 right-0 z-40 mb-2 overflow-hidden rounded-2xl border border-white/[0.11] bg-[#16161b] shadow-[0_20px_60px_rgba(0,0,0,0.88)]">
-                    {/* Header + Search */}
-                    <div className="border-b border-white/[0.07] p-2.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
+                  <div className="animate-scale-up absolute bottom-full left-0 z-40 mb-2 w-[268px] max-w-[calc(100%-4px)] overflow-hidden rounded-2xl border border-white/[0.11] bg-[#18181f]/98 shadow-[0_18px_48px_rgba(0,0,0,0.85)] backdrop-blur-xl">
+                    {/* Compact Header + Search */}
+                    <div className="border-b border-white/[0.07] p-2 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 px-1">
                         <div className="flex items-center gap-1.5">
                           <GeminiStarIcon className="h-3.5 w-3.5" />
-                          <span className="text-[11px] font-semibold text-white">
-                            Модели Gemini
-                          </span>
-                          <span className="rounded-full bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] text-zinc-400">
+                          <span className="text-[11px] font-semibold text-white">Модель</span>
+                          <span className="rounded-full bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9px] text-zinc-400">
                             {availableModels.length}
                           </span>
                           {modelsQuery.data?.source === 'live' && (
-                            <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300">
+                            <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[8.5px] font-medium text-emerald-300">
                               API
                             </span>
                           )}
@@ -1173,7 +1152,7 @@ export function AiAnalystModal({
                         <button
                           type="button"
                           onClick={() => modelsQuery.refetch()}
-                          title="Обновить список моделей из Gemini API"
+                          title="Обновить список моделей"
                           className="rounded-md p-1 text-zinc-400 transition hover:bg-white/[0.07] hover:text-white"
                         >
                           <RefreshCw className={cn('h-3 w-3', modelsQuery.isFetching && 'animate-spin')} />
@@ -1182,13 +1161,13 @@ export function AiAnalystModal({
 
                       {availableModels.length > 4 && (
                         <>
-                          <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#101014] px-2 py-1">
+                          <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[#111116] px-2 py-1">
                             <Search className="h-3 w-3 shrink-0 text-zinc-500" />
                             <input
                               type="text"
                               value={modelSearch}
                               onChange={(e) => setModelSearch(e.target.value)}
-                              placeholder="Поиск модели…"
+                              placeholder="Поиск…"
                               className="w-full bg-transparent text-[11px] text-zinc-100 outline-none placeholder:text-zinc-500"
                             />
                             {modelSearch && (
@@ -1202,7 +1181,7 @@ export function AiAnalystModal({
                             )}
                           </div>
 
-                          <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-0.5">
                             {(
                               [
                                 ['all', 'Все'],
@@ -1216,7 +1195,7 @@ export function AiAnalystModal({
                                 type="button"
                                 onClick={() => setModelCatFilter(cat)}
                                 className={cn(
-                                  'rounded-full px-2 py-0.5 text-[10px] font-medium transition',
+                                  'rounded-full px-2 py-0.5 text-[9.5px] font-medium transition',
                                   modelCatFilter === cat
                                     ? 'bg-[#6c8cd5]/25 text-white'
                                     : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200',
@@ -1230,16 +1209,16 @@ export function AiAnalystModal({
                       )}
                     </div>
 
-                    {/* Scrollable Grouped Models List */}
-                    <div className="wb-scroll max-h-72 overflow-y-auto p-1.5 space-y-2">
+                    {/* Compact Scrollable Models List */}
+                    <div className="wb-scroll max-h-56 overflow-y-auto p-1 space-y-1.5">
                       {groupedModels.length === 0 ? (
-                        <p className="px-3 py-4 text-center text-[11px] text-zinc-500">
-                          Модели по запросу не найдены
+                        <p className="px-2 py-3 text-center text-[11px] text-zinc-500">
+                          Ничего не найдено
                         </p>
                       ) : (
                         groupedModels.map((group) => (
                           <div key={group.category} className="space-y-0.5">
-                            <div className="px-2 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                            <div className="px-2 pt-1 text-[9px] font-semibold uppercase tracking-wider text-zinc-500">
                               {group.label}
                             </div>
                             {group.items.map((opt) => {
@@ -1250,31 +1229,27 @@ export function AiAnalystModal({
                                   key={opt.id}
                                   type="button"
                                   onClick={() => selectGeminiModel(opt.id)}
+                                  title={opt.id}
                                   className={cn(
-                                    'flex w-full items-start justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition',
+                                    'flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-left transition',
                                     active
                                       ? 'bg-[#6c8cd5]/20 text-white'
                                       : 'text-zinc-300 hover:bg-white/[0.06]',
                                   )}
                                 >
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5">
-                                      <GeminiStarIcon className="h-3.5 w-3.5 shrink-0" />
-                                      <span className="truncate text-xs font-medium">{opt.displayName}</span>
-                                      <span className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 text-[9px] font-medium text-zinc-400">
-                                        {opt.badge}
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    <GeminiStarIcon className="h-3 w-3 shrink-0" />
+                                    <span className="truncate text-[11.5px] font-medium">{opt.displayName}</span>
+                                    <span className="shrink-0 rounded bg-white/[0.07] px-1 py-0.5 text-[8.5px] font-medium text-zinc-400">
+                                      {opt.badge}
+                                    </span>
+                                    {ctx && (
+                                      <span className="shrink-0 font-mono text-[8.5px] text-zinc-500">
+                                        {ctx}
                                       </span>
-                                      {ctx && (
-                                        <span className="shrink-0 font-mono text-[9px] text-zinc-500">
-                                          {ctx}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <p className="mt-0.5 truncate font-mono text-[10px] text-zinc-500">
-                                      {opt.id}
-                                    </p>
+                                    )}
                                   </div>
-                                  {active && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#98aee2]" />}
+                                  {active && <Check className="h-3 w-3 shrink-0 text-[#98aee2]" />}
                                 </button>
                               );
                             })}
@@ -1283,7 +1258,7 @@ export function AiAnalystModal({
                       )}
 
                       {status?.ollamaConfigured && (
-                        <div className="border-t border-white/[0.07] pt-1.5">
+                        <div className="border-t border-white/[0.07] pt-1">
                           <button
                             type="button"
                             onClick={() => {
@@ -1292,14 +1267,14 @@ export function AiAnalystModal({
                               setModelMenuOpen(false);
                             }}
                             className={cn(
-                              'flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition',
+                              'flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11.5px] transition',
                               provider === 'ollama'
                                 ? 'bg-[#6c8cd5]/20 text-white'
                                 : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200',
                             )}
                           >
-                            <span>Ollama ({status.ollamaModel})</span>
-                            {provider === 'ollama' && <Check className="h-3.5 w-3.5 text-[#98aee2]" />}
+                            <span className="truncate">Ollama ({status.ollamaModel})</span>
+                            {provider === 'ollama' && <Check className="h-3 w-3 text-[#98aee2]" />}
                           </button>
                         </div>
                       )}
@@ -1319,11 +1294,11 @@ export function AiAnalystModal({
                     }
                   }}
                   placeholder="Спросите или поставьте задачу… (Enter)"
-                  className="max-h-28 min-h-[34px] w-full resize-none bg-transparent px-2 py-1.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
+                  className="max-h-28 min-h-[34px] w-full resize-none bg-transparent px-1.5 py-1 text-xs leading-5 text-zinc-100 outline-none placeholder:text-zinc-500"
                 />
 
                 {/* Composer bottom toolbar: Attach + Antigravity-style Gemini model pill + Language + Send */}
-                <div className="mt-1 flex items-center justify-between gap-1.5 border-t border-white/[0.06] pt-1.5">
+                <div className="mt-1.5 flex items-center justify-between gap-1.5 border-t border-white/[0.06] pt-1.5">
                   <div className="flex min-w-0 items-center gap-1">
                     <button
                       type="button"
@@ -1343,24 +1318,28 @@ export function AiAnalystModal({
                     <button
                       type="button"
                       onClick={() => {
-                        setModelMenuOpen((v) => !v);
+                        const next = !modelMenuOpen;
+                        setModelMenuOpen(next);
                         setPickerOpen(false);
+                        if (next && status?.geminiConfigured && modelsQuery.data?.source !== 'live') {
+                          void modelsQuery.refetch();
+                        }
                       }}
                       title="Выбрать модель Gemini"
                       className={cn(
                         'inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition',
                         modelMenuOpen
-                          ? 'border-[#6c8cd5]/50 bg-[#23242b] text-white'
-                          : 'border-white/[0.08] bg-[#1b1c22] text-zinc-200 hover:border-white/[0.16] hover:bg-[#23242b] hover:text-white',
+                          ? 'border-[#6c8cd5]/50 bg-[#252630] text-white'
+                          : 'border-white/[0.08] bg-[#1e1f26] text-zinc-200 hover:border-white/[0.16] hover:bg-[#252630] hover:text-white',
                       )}
                     >
                       <GeminiStarIcon className="h-3.5 w-3.5 shrink-0" />
-                      <span className="max-w-[165px] truncate">
+                      <span className="max-w-[160px] truncate">
                         {provider === 'gemini' ? activeModelOption.displayName : 'Ollama'}
                       </span>
                       <ChevronUp
                         className={cn(
-                          'h-3 w-3 shrink-0 text-zinc-400 transition-transform',
+                          'h-3 w-3 shrink-0 text-zinc-400 transition-transform duration-200',
                           modelMenuOpen && 'rotate-180',
                         )}
                       />
@@ -1381,7 +1360,7 @@ export function AiAnalystModal({
                     disabled={!draft.trim() || sendMut.isPending}
                     onClick={() => submitMessage()}
                     title="Отправить (Enter)"
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#6c8cd5] text-white transition hover:bg-[#7d9ce0] disabled:opacity-40"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#6c8cd5] text-white shadow-sm transition hover:bg-[#7d9ce0] active:scale-95 disabled:opacity-35"
                   >
                     {sendMut.isPending ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
