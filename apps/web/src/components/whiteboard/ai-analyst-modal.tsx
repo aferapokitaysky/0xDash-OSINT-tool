@@ -883,21 +883,29 @@ export function AiAnalystModal({
                                 <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                                   Гипотезы
                                 </span>
-                                {msg.result.hypotheses.map((h, idx) => (
-                                  <div
-                                    key={idx}
-                                    className="space-y-1 rounded-lg border border-white/[0.06] bg-[#121216]/80 p-2"
-                                  >
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="font-medium text-white">{h.title}</span>
-                                      <Badge
-                                        value={String(h.confidence)}
-                                        className={confidenceBadgeClass(h.confidence)}
-                                      />
+                                {msg.result.hypotheses.map((h, idx) => {
+                                  const rawH = h as unknown;
+                                  const title = typeof rawH === 'string' ? rawH : (h.title || h.reasoning || 'Гипотеза');
+                                  const conf = typeof rawH === 'string' ? 'medium' : (h.confidence ?? 'medium');
+                                  const reasoning = typeof rawH === 'string' ? '' : (h.reasoning || '');
+                                  return (
+                                    <div
+                                      key={idx}
+                                      className="space-y-1 rounded-lg border border-white/[0.06] bg-[#121216]/80 p-2"
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="font-medium text-white">{title}</span>
+                                        <Badge
+                                          value={String(conf)}
+                                          className={confidenceBadgeClass(conf)}
+                                        />
+                                      </div>
+                                      {reasoning && (
+                                        <p className="text-[11px] leading-4 text-zinc-400">{reasoning}</p>
+                                      )}
                                     </div>
-                                    <p className="text-[11px] leading-4 text-zinc-400">{h.reasoning}</p>
-                                  </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             )}
 

@@ -196,7 +196,7 @@ class TestAgentParsingAndModels(unittest.TestCase):
         )
         res = extract_structured_json(direct)
         self.assertEqual(res["summary"], "Found C2 link")
-        self.assertEqual(res["hypotheses"], ["Shared operator"])
+        self.assertEqual(res["hypotheses"], [{"title": "Shared operator", "confidence": "medium", "reasoning": "Shared operator"}])
 
         # 2. Fenced JSON block
         fenced = "Here is the analysis:\n```json\n" + direct + "\n```"

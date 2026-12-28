@@ -288,6 +288,7 @@ export function OsintWhiteboard({
   const [focusMode, setFocusMode] = useState(false);
   const [kindFilter, setKindFilter] = useState<'ALL' | 'IP' | 'DOMAIN' | 'USERNAME' | 'CRYPTO_WALLET' | 'EMAIL' | 'RISK'>('ALL');
   const [filterBarOpen, setFilterBarOpen] = useState(false);
+  const [hiddenMenuOpen, setHiddenMenuOpen] = useState(false);
   // Keep dense provider JSON cards folded when an entity has >= 3 reports so the graph stays compact and readable
   const [showAllReports, setShowAllReports] = useState(false);
   const [showAllEdgeLabels, setShowAllEdgeLabels] = useState(false);
@@ -2132,14 +2133,93 @@ export function OsintWhiteboard({
               <Redo2 className="h-3.5 w-3.5" />
             </button>
           </div>
-          {hiddenIds.length > 0 && (
-            <button
-              onClick={() => { pushHistory(); setHiddenIds([]); scheduleSave({ hiddenIds: [] }); }}
-              className="liquid-glass rounded-full px-2.5 py-1 text-[11px] text-zinc-300 transition hover:text-white"
-            >
-              Показать скрытые ({hiddenIds.length})
-            </button>
-          )}
+          {(() => {
+            const hiddenItems = hiddenIds
+              .map((hid) => {
+                const node = graph.nodes.find((n) => n.id === hid);
+                if (node) return { id: hid, badge: node.kind, label: node.label };
+                if (hid.startsWith('res-')) {
+                  const rawId = hid.slice(4);
+                  for (const n of graph.nodes) {
+                    const r = (n.results ?? []).find((res) => res.id === rawId);
+                    if (r) return { id: hid, badge: 'Отчёт', label: `${r.provider} · ${n.label}` };
+                  }
+                }
+                if (hid.startsWith('map-')) {
+                  return { id: hid, badge: 'Карта', label: 'Карта геолокации' };
+                }
+                return null;
+              })
+              .filter((x): x is { id: string; badge: string; label: string } => Boolean(x));
+
+            if (hiddenItems.length === 0) return null;
+            return (
+              <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => setHiddenMenuOpen((v) => !v)}
+                  title="Управление скрытыми элементами доски"
+                  className={`liquid-glass inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] transition ${
+                    hiddenMenuOpen ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  <span>Скрытые ({hiddenItems.length})</span>
+                  <ChevronDown className={`h-3 w-3 transition-transform ${hiddenMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {hiddenMenuOpen && (
+                  <div className="liquid-glass-pill animate-scale-up absolute left-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-white/[0.1] bg-[#16161c]/98 p-2 shadow-2xl">
+                    <div className="mb-1.5 flex items-center justify-between px-1.5">
+                      <span className="text-[10.5px] font-semibold text-zinc-200">
+                        Скрытые элементы ({hiddenItems.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          pushHistory();
+                          setHiddenIds([]);
+                          setHiddenMenuOpen(false);
+                          scheduleSave({ hiddenIds: [] });
+                          showToast('Все скрытые элементы возвращены на доску');
+                        }}
+                        className="text-[10.5px] font-medium text-[#98aee2] hover:text-white"
+                      >
+                        Вернуть все
+                      </button>
+                    </div>
+                    <div className="wb-scroll max-h-52 space-y-1 overflow-y-auto">
+                      {hiddenItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="mr-1.5 rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[9px] text-zinc-400">
+                              {item.badge}
+                            </span>
+                            <span className="truncate font-mono text-zinc-200">{item.label}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              pushHistory();
+                              const next = hiddenIds.filter((x) => x !== item.id);
+                              setHiddenIds(next);
+                              if (next.length === 0) setHiddenMenuOpen(false);
+                              scheduleSave({ hiddenIds: next });
+                              showToast(`Возвращено: ${item.label}`);
+                            }}
+                            className="shrink-0 rounded-md bg-[#6c8cd5]/20 px-2 py-0.5 text-[10px] font-medium text-[#c7d6f5] transition hover:bg-[#6c8cd5]/35 hover:text-white"
+                          >
+                            Вернуть
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {(linkSuggestions.length > 0 || potentialDuplicates.length > 0) && <button type="button" onClick={() => setSuggestionsOpen(true)} className="pointer-events-auto rounded-full border border-[#6c8cd5]/30 bg-[#222a3c] px-3 py-1.5 text-xs text-[#c7d6f5]">Совпадения · {linkSuggestions.length + potentialDuplicates.length}</button>}
@@ -3277,32 +3357,72 @@ export function OsintWhiteboard({
                   </div>
                 )}
 
-                {targetNode && compatibleProviders.length > 0 && (
-                  <div className="mt-1.5 rounded-lg border border-white/[0.06] bg-[#141418]/90 p-1">
-                    <div className="px-2 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
-                      Инструменты для {cryptoNet ? cryptoNet.symbol : targetNode.kind}
+                {targetNode && compatibleProviders.length > 0 && (() => {
+                  const groupDefs: Array<{ id: string; label: string; match: (cat: string, name: string) => boolean }> = [
+                    { id: 'passive', label: 'Пассивный рекон и архивы', match: (c, n) => /passive|archive|history|wayback|crtsh|subdomain|ct/i.test(`${c} ${n}`) },
+                    { id: 'infra', label: 'Инфраструктура и DNS', match: (c, n) => /infra|dns|network|geo|bgp|rdap|whois|ssl|shodan|port/i.test(`${c} ${n}`) },
+                    { id: 'web', label: 'Веб и технологии', match: (c, n) => /web|http|tech|favicon|screenshot|urlscan/i.test(`${c} ${n}`) },
+                    { id: 'crypto', label: 'Крипто и блокчейн', match: (c, n) => /crypto|blockchain|ens|wallet|chain/i.test(`${c} ${n}`) },
+                    { id: 'threat', label: 'Угрозы и санкции', match: (c, n) => /threat|malware|reputation|sanction|kev|nvd|abuse|vt|otx/i.test(`${c} ${n}`) },
+                    { id: 'other', label: 'Профили и прочее', match: () => true },
+                  ];
+                  const buckets = new Map<string, { label: string; items: typeof compatibleProviders }>();
+                  for (const p of compatibleProviders) {
+                    const def = groupDefs.find((g) => g.match(p.displayName || '', p.name || '')) ?? groupDefs[groupDefs.length - 1];
+                    const b = buckets.get(def.id) ?? { label: def.label, items: [] };
+                    b.items.push(p);
+                    buckets.set(def.id, b);
+                  }
+                  const orderedBuckets = groupDefs.map((g) => buckets.get(g.id)).filter((b): b is { label: string; items: typeof compatibleProviders } => Boolean(b && b.items.length > 0));
+
+                  return (
+                    <div className="mt-1.5 rounded-lg border border-white/[0.06] bg-[#141418]/90 p-1">
+                      <div className="wb-scroll max-h-52 space-y-1.5 overflow-y-auto">
+                        {orderedBuckets.map((bucket) => {
+                          const enabledNames = bucket.items.filter((p) => p.enabled).map((p) => p.name);
+                          return (
+                            <div key={bucket.label} className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-2 px-2 pt-1">
+                                <span className="text-[9px] font-semibold uppercase tracking-wider text-zinc-500">
+                                  {bucket.label}
+                                </span>
+                                {enabledNames.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void triggerEnrich([targetNode.id], enabledNames);
+                                      setContextMenu(null);
+                                    }}
+                                    className="rounded px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-[#98aee2] transition hover:bg-[#6c8cd5]/20 hover:text-white"
+                                  >
+                                    Весь блок ({enabledNames.length})
+                                  </button>
+                                )}
+                              </div>
+                              {bucket.items.map((p) => (
+                                <button
+                                  key={p.name}
+                                  type="button"
+                                  disabled={!p.enabled}
+                                  onClick={() => {
+                                    void triggerEnrich([targetNode.id], [p.name]);
+                                    setContextMenu(null);
+                                  }}
+                                  className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] text-zinc-200 transition hover:bg-[#27272c] disabled:opacity-40"
+                                >
+                                  <span className="truncate">{p.displayName}</span>
+                                  <span className={`shrink-0 font-mono text-[9px] ${p.enabled ? 'text-emerald-400' : 'text-zinc-500'}`}>
+                                    {p.enabled ? 'RUN' : 'KEY'}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div className="wb-scroll max-h-36 space-y-0.5 overflow-y-auto">
-                      {compatibleProviders.map((p) => (
-                        <button
-                          key={p.name}
-                          type="button"
-                          disabled={!p.enabled}
-                          onClick={() => {
-                            void triggerEnrich([targetNode.id], [p.name]);
-                            setContextMenu(null);
-                          }}
-                          className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] text-zinc-200 transition hover:bg-[#27272c] disabled:opacity-40"
-                        >
-                          <span className="truncate">{p.displayName}</span>
-                          <span className={`shrink-0 font-mono text-[9px] ${p.enabled ? 'text-emerald-400' : 'text-zinc-500'}`}>
-                            {p.enabled ? 'RUN' : 'KEY'}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {cryptoExplorers.length > 0 && (
                   <div className="mt-1.5 flex flex-wrap gap-1 px-0.5">

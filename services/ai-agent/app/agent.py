@@ -71,6 +71,30 @@ def resolve_gemini_model(requested: str | None = None) -> str:
     return candidate
 
 
+def _normalize_hypotheses(value: Any) -> list[dict[str, Any]]:
+    """Normalize hypotheses into structured {title, confidence, reasoning} dicts."""
+    if not isinstance(value, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in value:
+        if isinstance(item, dict):
+            title = str(item.get("title") or item.get("name") or item.get("hypothesis") or "").strip()
+            reasoning = str(item.get("reasoning") or item.get("detail") or item.get("evidence") or "").strip()
+            conf = item.get("confidence")
+            if conf is None or str(conf).strip() == "":
+                conf = "medium"
+            if title or reasoning:
+                out.append({
+                    "title": title or reasoning[:80],
+                    "confidence": conf,
+                    "reasoning": reasoning or title,
+                })
+        elif isinstance(item, str) and item.strip():
+            text = item.strip()
+            out.append({"title": text[:100], "confidence": "medium", "reasoning": text})
+    return out
+
+
 def _normalize_string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
@@ -163,7 +187,7 @@ def extract_structured_json(raw_text: str) -> dict[str, Any]:
         }
 
     summary = str(parsed.get("summary") or "").strip()
-    hypotheses = _normalize_string_list(parsed.get("hypotheses"))
+    hypotheses = _normalize_hypotheses(parsed.get("hypotheses"))
     contradictions = _normalize_string_list(parsed.get("contradictions"))
     next_steps = _normalize_string_list(parsed.get("nextSteps") or parsed.get("next_steps"))
     report_md = str(parsed.get("reportMarkdown") or parsed.get("report_markdown") or "").strip()
