@@ -53,6 +53,65 @@ export interface AiAnalysisResponse {
   reportMarkdown: string;
 }
 
+export interface AiModelOption {
+  id: string;
+  displayName: string;
+  description: string;
+  category: 'pro' | 'flash' | 'preview' | 'other';
+  badge: string;
+  inputTokenLimit?: number;
+  outputTokenLimit?: number;
+}
+
+export interface AiModelsResponse {
+  source: 'live' | 'fallback';
+  fetchedAt: string;
+  models: AiModelOption[];
+}
+
+const FALLBACK_GEMINI_MODELS: AiModelOption[] = [
+  {
+    id: 'gemini-helium',
+    displayName: 'Gemini Helium',
+    description: 'Молниеносные ответы и быстрый разбор доски',
+    category: 'flash',
+    badge: 'Fast',
+    inputTokenLimit: 1_048_576,
+  },
+  {
+    id: 'gemini-4-neon',
+    displayName: 'Gemini 4 Neon',
+    description: 'Сбалансированное рассуждение и многошаговые проверки',
+    category: 'pro',
+    badge: 'Balanced',
+    inputTokenLimit: 1_048_576,
+  },
+  {
+    id: 'gemini-4-carbon',
+    displayName: 'Gemini 4 Carbon',
+    description: 'Максимальная глубина анализа для сложных расследований',
+    category: 'pro',
+    badge: 'Pro',
+    inputTokenLimit: 1_048_576,
+  },
+];
+
+const EXCLUDED_MODEL_SUBSTRINGS = [
+  'embedding',
+  'aqa',
+  'imagen',
+  'veo',
+  'tts',
+  'lyria',
+  'audio',
+  'image-generation',
+  'robotics',
+  'computer-use',
+  'bisection',
+  'gemini-1.0',
+  'gemini-1.5',
+];
+
 const SEVERITY_RANK: Record<string, number> = {
   CRITICAL: 5,
   HIGH: 4,
@@ -74,6 +133,7 @@ export class AiService implements OnModuleInit {
     ollamaUrl?: string;
     ollamaModel?: string;
   } = {};
+  private modelsCache: { keyHash: string; expiresAt: number; payload: AiModelsResponse } | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -189,17 +249,144 @@ export class AiService implements OnModuleInit {
       else delete this.uiConfig.ollamaModel;
     }
     this.saveUiConfigToDisk();
+    this.modelsCache = null;
     return this.getStatus();
   }
 
   clearUiConfig(): AiStatusResponse {
     this.uiConfig = {};
+    this.modelsCache = null;
     try {
       if (fs.existsSync(this.configFile)) fs.unlinkSync(this.configFile);
     } catch {
       // ignore
     }
     return this.getStatus();
+  }
+
+  private async fetchLiveGeminiModels(apiKey: string): Promise<AiModelOption[]> {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+      headers: { 'x-goog-api-key': apiKey },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const errJson = (await res.json()) as { error?: { message?: string } };
+        if (errJson?.error?.message) detail = errJson.error.message;
+      } catch {
+        // ignore parse errors
+      }
+      throw new BadRequestException(`Gemini API отклонил ключ: ${detail}`);
+    }
+    const data = (await res.json()) as {
+      models?: Array<{
+        name?: string;
+        displayName?: string;
+        description?: string;
+        supportedGenerationMethods?: string[];
+        inputTokenLimit?: number;
+        outputTokenLimit?: number;
+      }>;
+    };
+
+    const parsed: AiModelOption[] = [];
+    for (const raw of data.models ?? []) {
+      const methods = raw.supportedGenerationMethods ?? [];
+      if (!methods.includes('generateContent')) continue;
+      const id = (raw.name ?? '').replace(/^models\//, '').trim();
+      if (!id) continue;
+      const lower = id.toLowerCase();
+      if (!lower.startsWith('gemini')) continue;
+      if (EXCLUDED_MODEL_SUBSTRINGS.some((bad) => lower.includes(bad))) continue;
+
+      let category: AiModelOption['category'] = 'other';
+      let badge = 'Gemini';
+      if (lower.includes('preview') || lower.includes('exp') || lower.includes('thinking')) {
+        category = 'preview';
+        badge = lower.includes('thinking') ? 'Thinking' : lower.includes('exp') ? 'Exp' : 'Preview';
+      } else if (lower.includes('pro') || lower.includes('carbon') || lower.includes('neon') || lower.includes('ultra')) {
+        category = 'pro';
+        badge = lower.includes('ultra') ? 'Ultra' : 'Pro';
+      } else if (lower.includes('flash') || lower.includes('lite') || lower.includes('helium')) {
+        category = 'flash';
+        badge = lower.includes('lite') ? 'Lite' : 'Flash';
+      }
+
+      parsed.push({
+        id,
+        displayName: (raw.displayName || id).trim(),
+        description: (raw.description || '').trim(),
+        category,
+        badge,
+        inputTokenLimit: typeof raw.inputTokenLimit === 'number' ? raw.inputTokenLimit : undefined,
+        outputTokenLimit: typeof raw.outputTokenLimit === 'number' ? raw.outputTokenLimit : undefined,
+      });
+    }
+
+    const categoryRank: Record<AiModelOption['category'], number> = {
+      pro: 0,
+      flash: 1,
+      preview: 2,
+      other: 3,
+    };
+    parsed.sort((a, b) => {
+      const cDiff = categoryRank[a.category] - categoryRank[b.category];
+      if (cDiff !== 0) return cDiff;
+      return b.id.localeCompare(a.id);
+    });
+    return parsed;
+  }
+
+  async probeGeminiModels(geminiApiKey: string): Promise<AiModelsResponse> {
+    const clean = geminiApiKey.trim();
+    if (clean.length < 10) {
+      throw new BadRequestException('Введите корректный Gemini API Key');
+    }
+    const models = await this.fetchLiveGeminiModels(clean);
+    return {
+      source: 'live',
+      fetchedAt: new Date().toISOString(),
+      models,
+    };
+  }
+
+  async listGeminiModels(): Promise<AiModelsResponse> {
+    const { geminiApiKey } = this.resolveSecrets();
+    if (!geminiApiKey) {
+      return {
+        source: 'fallback',
+        fetchedAt: new Date().toISOString(),
+        models: FALLBACK_GEMINI_MODELS,
+      };
+    }
+
+    const keyHash = `${geminiApiKey.slice(0, 6)}:${geminiApiKey.slice(-4)}:${geminiApiKey.length}`;
+    if (this.modelsCache && this.modelsCache.keyHash === keyHash && Date.now() < this.modelsCache.expiresAt) {
+      return this.modelsCache.payload;
+    }
+
+    try {
+      const parsed = await this.fetchLiveGeminiModels(geminiApiKey);
+      const payload: AiModelsResponse = {
+        source: parsed.length > 0 ? 'live' : 'fallback',
+        fetchedAt: new Date().toISOString(),
+        models: parsed.length > 0 ? parsed : FALLBACK_GEMINI_MODELS,
+      };
+      this.modelsCache = {
+        keyHash,
+        expiresAt: Date.now() + 10 * 60_000,
+        payload,
+      };
+      return payload;
+    } catch (err) {
+      this.logger.warn(`Failed to fetch live Gemini models: ${(err as Error).message}`);
+      return {
+        source: 'fallback',
+        fetchedAt: new Date().toISOString(),
+        models: FALLBACK_GEMINI_MODELS,
+      };
+    }
   }
 
   getStatus(): AiStatusResponse {

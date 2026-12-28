@@ -23,8 +23,10 @@ except ImportError:  # pragma: no cover - allows unit tests without httpx instal
 
 try:
     from google import genai
+    from google.genai import types as genai_types
 except ImportError:  # pragma: no cover - allows unit tests without google-genai
     genai = None  # type: ignore[assignment]
+    genai_types = None  # type: ignore[assignment]
 
 from app.rag import HybridRagEngine
 from app.tools import GEMINI_TOOL_DECLARATIONS, OxDashToolkit
@@ -33,7 +35,7 @@ logger = logging.getLogger("oxdash.agent")
 
 DEFAULT_GEMINI_MODEL = "gemini-helium"
 RECOMMENDED_GEMINI_MODELS = ("gemini-helium", "gemini-4-neon", "gemini-4-carbon")
-_DEPRECATED_MODEL_PREFIXES = ("gemini-2.5", "gemini-2.0", "gemini-1.5", "gemini-1.0")
+_DEPRECATED_MODEL_PREFIXES = ("gemini-1.5", "gemini-1.0")
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 
 
@@ -67,6 +69,30 @@ def resolve_gemini_model(requested: str | None = None) -> str:
         logger.warning("Deprecated Gemini model '%s' requested; falling back to '%s'", candidate, DEFAULT_GEMINI_MODEL)
         return DEFAULT_GEMINI_MODEL
     return candidate
+
+
+def _normalize_hypotheses(value: Any) -> list[dict[str, Any]]:
+    """Normalize hypotheses into structured {title, confidence, reasoning} dicts."""
+    if not isinstance(value, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in value:
+        if isinstance(item, dict):
+            title = str(item.get("title") or item.get("name") or item.get("hypothesis") or "").strip()
+            reasoning = str(item.get("reasoning") or item.get("detail") or item.get("evidence") or "").strip()
+            conf = item.get("confidence")
+            if conf is None or str(conf).strip() == "":
+                conf = "medium"
+            if title or reasoning:
+                out.append({
+                    "title": title or reasoning[:80],
+                    "confidence": conf,
+                    "reasoning": reasoning or title,
+                })
+        elif isinstance(item, str) and item.strip():
+            text = item.strip()
+            out.append({"title": text[:100], "confidence": "medium", "reasoning": text})
+    return out
 
 
 def _normalize_string_list(value: Any) -> list[str]:
@@ -161,7 +187,7 @@ def extract_structured_json(raw_text: str) -> dict[str, Any]:
         }
 
     summary = str(parsed.get("summary") or "").strip()
-    hypotheses = _normalize_string_list(parsed.get("hypotheses"))
+    hypotheses = _normalize_hypotheses(parsed.get("hypotheses"))
     contradictions = _normalize_string_list(parsed.get("contradictions"))
     next_steps = _normalize_string_list(parsed.get("nextSteps") or parsed.get("next_steps"))
     report_md = str(parsed.get("reportMarkdown") or parsed.get("report_markdown") or "").strip()
@@ -214,6 +240,92 @@ def _build_system_instruction(language: str, investigation_id: str) -> str:
         "You are 0xDash Autonomous OSINT Copilot, a senior cyber-threat intelligence & OSINT analyst.\n"
         f"{header}"
     )
+
+
+async def _run_generate_content_tool_loop(
+    *,
+    gemini_api_key: str,
+    model: str,
+    user_input: str,
+    system_instruction: str,
+    capped_iterations: int,
+    toolkit: OxDashToolkit,
+) -> str:
+    """Multi-step 20-tool autonomous loop via `client.models.generate_content` on v1beta."""
+    v1beta_client = genai.Client(
+        api_key=gemini_api_key,
+        http_options=genai_types.HttpOptions(api_version="v1beta"),
+    )
+    declarations = [
+        genai_types.FunctionDeclaration(
+            name=t["name"],
+            description=t["description"],
+            parameters_json_schema=t["parameters"],
+        )
+        for t in GEMINI_TOOL_DECLARATIONS
+    ]
+    tool_cfg = genai_types.GenerateContentConfig(
+        system_instruction=system_instruction,
+        tools=[genai_types.Tool(function_declarations=declarations)],
+        temperature=0.2,
+    )
+    contents: list[Any] = [
+        genai_types.Content(role="user", parts=[genai_types.Part.from_text(text=str(user_input))])
+    ]
+
+    final_text = ""
+    exhausted_with_calls = False
+
+    for iteration in range(1, capped_iterations + 1):
+        response = await asyncio.to_thread(
+            v1beta_client.models.generate_content,
+            model=model,
+            contents=contents,
+            config=tool_cfg,
+        )
+        fn_calls = list(getattr(response, "function_calls", None) or [])
+        if not fn_calls:
+            final_text = getattr(response, "text", "") or ""
+            exhausted_with_calls = False
+            break
+
+        exhausted_with_calls = True
+        candidates = getattr(response, "candidates", None) or []
+        if candidates and getattr(candidates[0], "content", None) is not None:
+            contents.append(candidates[0].content)
+
+        response_parts: list[Any] = []
+        for fc in fn_calls:
+            call_name = getattr(fc, "name", "") or ""
+            raw_args = getattr(fc, "args", None)
+            call_args = dict(raw_args) if isinstance(raw_args, dict) else {}
+            result = await toolkit.execute_tool(iteration, call_name, call_args)
+            response_parts.append(
+                genai_types.Part.from_function_response(
+                    name=call_name,
+                    response={"result": result},
+                )
+            )
+        contents.append(genai_types.Content(role="user", parts=response_parts))
+
+    if exhausted_with_calls:
+        synth_cfg = genai_types.GenerateContentConfig(
+            system_instruction=(
+                system_instruction
+                + "\n\nTool budget reached. Do NOT call any more tools. "
+                "Synthesize all gathered evidence into the final JSON response now."
+            ),
+            temperature=0.2,
+        )
+        final_resp = await asyncio.to_thread(
+            v1beta_client.models.generate_content,
+            model=model,
+            contents=contents,
+            config=synth_cfg,
+        )
+        final_text = getattr(final_resp, "text", "") or ""
+
+    return final_text
 
 
 async def run_gemini_agent(
@@ -299,7 +411,33 @@ async def run_gemini_agent(
             if last_interaction_id:
                 create_kwargs["previous_interaction_id"] = last_interaction_id
 
-            interaction = await asyncio.to_thread(client.interactions.create, **create_kwargs)
+            try:
+                interaction = await asyncio.to_thread(client.interactions.create, **create_kwargs)
+            except Exception as exc:  # noqa: BLE001
+                err_str = str(exc).lower()
+                if iteration == 1 and genai_types is not None and (
+                    "not_found" in err_str
+                    or "not found" in err_str
+                    or "404" in err_str
+                    or "v1beta" in err_str
+                    or "not supported" in err_str
+                ):
+                    logger.info(
+                        "Model '%s' unavailable on Interactions API; seamlessly running full 20-tool generate_content loop",
+                        resolved_model,
+                    )
+                    final_text = await _run_generate_content_tool_loop(
+                        gemini_api_key=gemini_api_key,
+                        model=resolved_model,
+                        user_input=str(user_input),
+                        system_instruction=system_instruction,
+                        capped_iterations=capped_iterations,
+                        toolkit=toolkit,
+                    )
+                    last_interaction_id = None
+                    exhausted_with_calls = False
+                    break
+                raise
             last_interaction_id = getattr(interaction, "id", None) or last_interaction_id
 
             steps = getattr(interaction, "steps", None) or []

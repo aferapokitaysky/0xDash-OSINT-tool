@@ -3,6 +3,8 @@ import { BadRequestException, Injectable, ForbiddenException, NotFoundException 
 import { PrismaService } from '../prisma/prisma.service';
 import { AccessControlService } from '../../common/access-control.service';
 import { ProvidersService } from '../providers/providers.service';
+import { ProviderRegistry } from '../providers/provider.registry';
+import { GraphService } from './graph.service';
 import { AttachEntityDto, CreateInvestigationDto, SessionUser } from '@osint/types';
 
 @Injectable()
@@ -11,6 +13,8 @@ export class InvestigationsService {
     private readonly prisma: PrismaService,
     private readonly accessControl: AccessControlService,
     private readonly providersService: ProvidersService,
+    private readonly providerRegistry: ProviderRegistry,
+    private readonly graphService: GraphService,
   ) {}
 
   async create(dto: CreateInvestigationDto, user: SessionUser) {
@@ -354,31 +358,43 @@ export class InvestigationsService {
       throw new ForbiddenException('Access denied to this investigation');
     }
 
-    const rootEntity = await this.prisma.entity.findUnique({
-      where: { id: entityId },
-      include: {
-        outRelations: { include: { to: true }, take: 8 },
-        inRelations: { include: { from: true }, take: 8 },
-      },
+    const graph = await this.graphService.getState(investigationId, user);
+    if (!graph.nodes.some((node) => node.id === entityId)) {
+      throw new NotFoundException('Entity is not part of this investigation');
+    }
+    const neighbors = graph.edges
+      .filter((edge) => edge.source === entityId || edge.target === entityId)
+      .map((edge) => edge.source === entityId ? edge.target : edge.source)
+      .filter((id) => id !== entityId)
+      .sort();
+    const targetIds = [...new Set([entityId, ...neighbors])].slice(0, 5);
+    const entities = await this.prisma.entity.findMany({ where: { id: { in: targetIds } } });
+    const results = await this.prisma.providerResult.findMany({
+      where: { entityId: { in: targetIds }, fetchedAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
+      orderBy: { fetchedAt: 'desc' },
+      distinct: ['entityId', 'provider'],
+      select: { entityId: true, provider: true, status: true, fetchedAt: true },
     });
-    if (!rootEntity) throw new NotFoundException(`Entity ${entityId} not found`);
-
-    // Queue root + up to 4 directly connected neighbors (capped at 5 total)
-    const targetIds = new Set<string>([rootEntity.id]);
-    for (const rel of rootEntity.outRelations) {
-      if (targetIds.size < 5) targetIds.add(rel.toId);
-    }
-    for (const rel of rootEntity.inRelations) {
-      if (targetIds.size < 5) targetIds.add(rel.fromId);
-    }
-
     const queued: string[] = [];
-    for (const tid of targetIds) {
+    const jobs: Array<{ entityId: string; jobId: string }> = [];
+    const failedEntityIds: string[] = [];
+    for (const targetId of targetIds) {
+      const entity = entities.find((candidate) => candidate.id === targetId);
+      if (!entity) continue;
+      const providers = this.providerRegistry.getProvidersForEntity(entity.kind).filter((provider) => {
+        const recent = results.find((result) => result.entityId === targetId && result.provider === provider.meta.name);
+        if (!recent) return true;
+        const age = Date.now() - recent.fetchedAt.getTime();
+        return age >= (recent.status === 'OK' || recent.status === 'NOT_FOUND' ? 24 * 60 * 60 * 1000 : 15 * 60 * 1000);
+      }).map((provider) => provider.meta.name);
+      if (!providers.length) continue;
       try {
-        await this.providersService.requestEnrichment(tid, {}, user);
-        queued.push(tid);
+        const job = await this.providersService.requestEnrichment(targetId, { providers }, user);
+        if (!job.jobId) throw new Error('Enrichment job has no id');
+        queued.push(targetId);
+        jobs.push({ entityId: targetId, jobId: job.jobId });
       } catch {
-        // Skip entities with no matching providers
+        failedEntityIds.push(targetId);
       }
     }
 
@@ -392,6 +408,6 @@ export class InvestigationsService {
       },
     });
 
-    return { rootEntityId: entityId, queuedCount: queued.length, entityIds: queued };
+    return { rootEntityId: entityId, queuedCount: queued.length, entityIds: queued, jobs, failedEntityIds, skippedCount: targetIds.length - queued.length - failedEntityIds.length };
   }
 }

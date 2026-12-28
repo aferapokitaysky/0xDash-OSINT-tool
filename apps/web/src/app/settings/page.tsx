@@ -144,9 +144,9 @@ export default function SettingsPage() {
               <Bot className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white">AI-помощник 0xDash (Gemini RAG + Ollama)</h2>
+              <h2 className="text-sm font-semibold text-white">AI-ассистент 0xDash</h2>
               <p className="text-[11px] text-zinc-400">
-                Проект полностью работает и без AI. Задайте API-ключ Gemini или URL Ollama, чтобы активировать автономного OSINT-ассистента на доске.
+                Платформа полностью работает и без AI. Задайте API-ключ Gemini или URL Ollama, чтобы включить помощника на доске.
               </p>
             </div>
           </div>
@@ -403,7 +403,7 @@ export default function SettingsPage() {
             <ShieldCheck className="h-4 w-4 text-emerald-400" />
             <h2 className="mt-3 text-sm font-semibold text-white">Карты без API-ключей</h2>
             <p className="mt-1.5 text-xs leading-5 text-zinc-400">
-              2D/3D гео-карты и общая карта расследования используют бесплатные тайлы OpenStreetMap в тёмном оформлении — без ограничений и платных ключей.
+              Геокарты используют OpenFreeMap и данные OpenStreetMap. API-ключ не требуется; карта загружается через интернет.
             </p>
           </section>
         </aside>

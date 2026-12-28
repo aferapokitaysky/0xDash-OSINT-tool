@@ -124,8 +124,7 @@ test('computeAutoLayout spreads primary entities, results, and related nodes wit
     hiddenIds: [],
   });
 
-  assert.ok(pos.e1.x < pos['res-r1'].x);
-  assert.ok(pos['res-r1'].x < pos.e2.x);
+  assert.ok(pos['res-r1'].y >= Math.max(pos.e1.y, pos.e2.y) + CARD_DIMS.entity.h);
   assert.notDeepEqual(pos.e1, pos.e2);
   assert.ok(pos.n1.y > pos.e1.y);
 });
@@ -225,7 +224,7 @@ test('haversineKm and estimateTravelTimes calculate Berlin-London distance accur
   assert.ok(times.driveHours > 10 && times.driveHours < 13);
 });
 
-test('computeTidyLayout aligns roots, results, maps, and notes sequentially with zero overlaps', () => {
+test('computeTidyLayout keeps reports and maps below connected entities without overlaps', () => {
   const nodes = [
     { id: 'd1', kind: 'DOMAIN' },
     { id: 'ip1', kind: 'IP' },
@@ -257,12 +256,10 @@ test('computeTidyLayout aligns roots, results, maps, and notes sequentially with
     notes,
     hiddenIds: [],
   });
-  assert.ok(pos.d1.x < pos.r1.x);
-  assert.ok(pos.r1.x < pos.m1.x);
-  assert.ok(pos.r2.y >= pos.r1.y + CARD_DIMS.result.h + 36, 'vertical gap between stacked result cards must be >= 36px');
-  assert.ok(pos.ip1.x > pos.m1.x, 'child IP placed cleanly to the right of parent results & maps');
-  assert.ok(pos.r7.x > pos.ip1.x, 'child IP results placed cleanly to the right of child IP');
-  assert.ok(pos.n1.y > pos.r3.y);
+  const entityBottom = Math.max(...nodes.map((node) => pos[node.id].y + CARD_DIMS.entity.h));
+  for (const card of [...resultCards, ...allMaps]) {
+    assert.ok(pos[card.id].y > entityBottom, `${card.id} obstructs the entity graph`);
+  }
 
   // Strict pairwise zero-overlap check across EVERY card using exact CARD_DIMS
   const boxes = [
@@ -331,4 +328,86 @@ test('findFreeSpot and resolvePositionsWithoutOverlap stack newly generated resu
       assert.equal(overlaps, false, `Overlap detected between ${a.id} and ${b.id}`);
     }
   }
+});
+
+test('computeTidyLayout places shared descendants once in cyclic graphs', () => {
+  const nodes = ['root', 'left', 'right', 'shared'].map((id) => ({ id, kind: 'DOMAIN' }));
+  const positions = computeTidyLayout({
+    nodes,
+    edges: [
+      { source: 'root', target: 'left' },
+      { source: 'root', target: 'right' },
+      { source: 'left', target: 'shared' },
+      { source: 'right', target: 'shared' },
+      { source: 'shared', target: 'root' },
+    ],
+    resultCards: [], allMaps: [], notes: [], hiddenIds: [],
+  });
+  assert.deepEqual(Object.keys(positions).sort(), nodes.map((node) => node.id).sort());
+  for (const [index, a] of nodes.entries()) {
+    for (const b of nodes.slice(index + 1)) {
+      const first = positions[a.id];
+      const second = positions[b.id];
+      assert.ok(first.x + CARD_DIMS.entity.w <= second.x || second.x + CARD_DIMS.entity.w <= first.x || first.y + CARD_DIMS.entity.h <= second.y || second.y + CARD_DIMS.entity.h <= first.y, `${a.id} overlaps ${b.id}`);
+    }
+  }
+});
+
+test('расставляет глубокие циклические и отдельные части с результатами и закреплёнными заметками', () => {
+  const nodes = Array.from({ length: 18 }, (_, i) => ({ id: `n${i}`, kind: 'DOMAIN' }));
+  const edges = Array.from({ length: 13 }, (_, i) => ({ source: `n${i}`, target: `n${i + 1}` }));
+  edges.push({ source: 'n13', target: 'n0' }, { source: 'n14', target: 'n15' }, { source: 'n15', target: 'n16' }, { source: 'n16', target: 'n14' });
+  const resultCards = nodes.map((node, i) => ({ id: `r${i}`, entityId: node.id }));
+  const notes = [{ id: 'note' }];
+  const fixedPositions = { note: { x: 80, y: 80 }, n3: { x: 1200, y: 400 } };
+  const dimensions = { r0: { w: 330, h: 470 } };
+  const positions = computeTidyLayout({ nodes, edges, resultCards, allMaps: [], notes, hiddenIds: [], fixedPositions, dimensions });
+  assert.deepEqual(positions.note, fixedPositions.note);
+  assert.deepEqual(positions.n3, fixedPositions.n3);
+  const boxes = [...nodes.map((node) => ({ id: node.id, ...positions[node.id], ...CARD_DIMS.entity })), ...resultCards.map((card) => ({ id: card.id, ...positions[card.id], ...(dimensions[card.id] ?? CARD_DIMS.result) })), { id: 'note', ...positions.note, ...CARD_DIMS.note }];
+  for (let i = 0; i < boxes.length; i++) for (const b of boxes.slice(i + 1)) {
+    const a = boxes[i];
+    assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.id} overlaps ${b.id}`);
+  }
+});
+
+test('плотное заполнение не возвращает занятую позицию', () => {
+  const occupied = Array.from({ length: 16 * 4 }, (_, i) => ({ x: Math.floor(i / 4) * 144, y: (i % 4) * 136, w: 100, h: 100 }));
+  const pos = findFreeSpot({ x: 0, y: 0 }, 100, 100, occupied, 36, 4, 'vertical');
+  assert.ok(occupied.every((b) => pos.x + 100 <= b.x || b.x + b.w <= pos.x || pos.y + 100 <= b.y || b.y + b.h <= pos.y));
+});
+
+test('длинная цепочка размещается компактно в нескольких рядах и столбцах', () => {
+  const nodes = Array.from({ length: 24 }, (_, i) => ({ id: `n${String(i).padStart(2, '0')}`, kind: 'DOMAIN' }));
+  const edges = nodes.slice(1).map((node, i) => ({ source: nodes[i].id, target: node.id }));
+  const positions = computeTidyLayout({ nodes, edges, resultCards: [], allMaps: [], notes: [], hiddenIds: [] });
+  const xs = new Set(Object.values(positions).map((position) => position.x));
+  const ys = new Set(Object.values(positions).map((position) => position.y));
+  assert.ok(xs.size > 1 && ys.size > 1, 'граф не должен превращаться в одну линию');
+  const width = Math.max(...xs) - Math.min(...xs) + CARD_DIMS.entity.w;
+  const height = Math.max(...ys) - Math.min(...ys) + CARD_DIMS.entity.h;
+  assert.ok(width / height < 8 && height / width < 8, `слишком вытянутая область ${width}x${height}`);
+});
+
+test('радиальная и групповая раскладки учитывают размеры и все карточки', () => {
+  const ids = Array.from({ length: 14 }, (_, i) => `n${i}`);
+  const edges = ids.slice(1).map((id) => ({ source: 'n0', target: id }));
+  const dimensions = Object.fromEntries(ids.map((id, i) => [id, i % 2 ? { w: 320, h: 292 } : { w: 244, h: 72 }]));
+  const layouts = [computeRadialLayout(ids, edges, 'n0', dimensions), computeClusterLayout(ids, [], edges, dimensions)];
+  for (const positions of layouts) {
+    assert.equal(Object.keys(positions).length, ids.length);
+    for (const [i, first] of ids.entries()) for (const second of ids.slice(i + 1)) {
+      const a = { ...positions[first], ...dimensions[first] }, b = { ...positions[second], ...dimensions[second] };
+      assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${first} overlaps ${second}`);
+    }
+  }
+});
+
+test('соседи общего хаба распределяются по нескольким колонкам', () => {
+  const nodes = Array.from({ length: 13 }, (_, i) => ({ id: `n${i}`, kind: 'DOMAIN' }));
+  const edges = nodes.slice(1).map((node) => ({ source: 'n0', target: node.id }));
+  const positions = computeTidyLayout({ nodes, edges, resultCards: [], allMaps: [], notes: [], hiddenIds: [] });
+  const children = nodes.slice(1).map((node) => positions[node.id]);
+  assert.ok(new Set(children.map((position) => position.x)).size >= 3);
+  assert.ok(new Set(children.map((position) => position.y)).size >= 3);
 });

@@ -27,6 +27,7 @@ import {
   Pencil,
 } from 'lucide-react';
 import { SettingsModal, applyUiPrefs, loadUiPrefs, type SettingsTab } from '@/components/dashboard/settings-modal';
+import { UI_COPY } from '@/lib/i18n';
 import { GlobalSearchModal } from '@/components/dashboard/global-search-modal';
 import { useGlobalAlerts } from '@/lib/realtime';
 import { cn } from '@/lib/utils';
@@ -47,14 +48,14 @@ import {
 } from '@/lib/folders';
 
 const navItems = [
-  { icon: LayoutGrid, label: 'Главная', href: '/' },
-  { icon: Layers, label: 'Мои доски', href: '/investigations' },
-  { icon: Search, label: 'Поиск / OSINT', href: '/intelligence' },
-  { icon: Database, label: 'Реестр сущностей', href: '/entities' },
-  { icon: Bell, label: 'Алерты и Watchlist', href: '/watchlists' },
-  { icon: Upload, label: 'Импорт', href: '/import' },
-  { icon: History, label: 'Журнал аудита', href: '/logs' },
-  { icon: Settings, label: 'Провайдеры', href: '/settings' },
+  { icon: LayoutGrid, key: 'navHome' as const, href: '/' },
+  { icon: Layers, key: 'navBoards' as const, href: '/investigations' },
+  { icon: Search, key: 'navSearch' as const, href: '/intelligence' },
+  { icon: Database, key: 'navEntities' as const, href: '/entities' },
+  { icon: Bell, key: 'navAlerts' as const, href: '/watchlists' },
+  { icon: Upload, key: 'navImport' as const, href: '/import' },
+  { icon: History, key: 'navLogs' as const, href: '/logs' },
+  { icon: Settings, key: 'navProviders' as const, href: '/settings' },
 ];
 
 function DashboardShell({ children }: { children: React.ReactNode }) {
@@ -83,6 +84,14 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [uiLang, setUiLang] = useState<'RU' | 'UA' | 'EN'>(() => loadUiPrefs().lang);
+
+  function switchUiLang(nextLang: 'RU' | 'UA' | 'EN') {
+    const prefs = { ...loadUiPrefs(), lang: nextLang };
+    applyUiPrefs(prefs);
+    setUiLang(nextLang);
+    window.dispatchEvent(new Event('osint:prefs-changed'));
+  }
 
   const newAlertsQuery = useQuery({
     queryKey: ['alerts', 'new'],
@@ -249,12 +258,13 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
         <nav className="px-2 py-2.5 space-y-0.5">
           {navItems.map((item) => {
             const active = pathname === item.href && !activeFolder;
+            const label = UI_COPY[uiLang][item.key];
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 onClick={() => setMobileOpen(false)}
-                title={collapsed ? item.label : undefined}
+                title={collapsed ? label : undefined}
                 className={cn(
                   'flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors',
                   active
@@ -264,7 +274,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 <item.icon className={cn('h-4 w-4 shrink-0', active ? 'text-[#98aee2]' : 'text-zinc-500')} />
-                {!collapsed && <span className="truncate">{item.label}</span>}
+                {!collapsed && <span className="truncate">{label}</span>}
               </Link>
             );
           })}
@@ -573,7 +583,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
         {/* User profile footer + Popover Menu (matches Screenshot 1) */}
         <div className="relative mt-auto border-t border-white/[0.06] p-2.5">
           {profileMenuOpen && (
-            <div className="wb-select-pop absolute bottom-[calc(100%+8px)] left-2 right-2 z-50 rounded-2xl border border-white/[0.09] bg-[#1c1c20] p-2 text-xs text-zinc-200 shadow-[0_20px_50px_-12px_rgba(0,0,0,0.85)]">
+            <div className={cn('wb-select-pop absolute bottom-[calc(100%+8px)] z-50 max-h-[calc(100vh-24px)] overflow-y-auto rounded-2xl border border-white/[0.09] bg-[#1c1c20] p-2 text-xs text-zinc-200 shadow-[0_20px_50px_-12px_rgba(0,0,0,0.85)]', collapsed ? 'left-full ml-2 w-56' : 'left-2 right-2')}>
               <button
                 type="button"
                 onClick={() => { setProfileMenuOpen(false); setSettingsTab('profile'); setSettingsOpen(true); }}
@@ -657,6 +667,8 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={() => setProfileMenuOpen((v) => !v)}
+            aria-label="Профиль и настройки"
+            aria-expanded={profileMenuOpen}
             className={cn(
               'flex w-full items-center gap-2.5 rounded-lg p-1.5 text-left transition hover:bg-[#202024]',
               collapsed && 'justify-center',
@@ -736,6 +748,26 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
             </div>
 
             <div className="flex items-center gap-2">
+              <div
+                title="Язык интерфейса"
+                className="hidden sm:inline-flex items-center rounded-lg border border-white/[0.07] bg-[#1c1c20] p-0.5 text-[10.5px] font-medium"
+              >
+                {(['RU', 'UA', 'EN'] as const).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => switchUiLang(code)}
+                    className={cn(
+                      'rounded-md px-1.5 py-0.5 transition',
+                      uiLang === code
+                        ? 'bg-[#6c8cd5]/25 text-white'
+                        : 'text-zinc-400 hover:text-zinc-200',
+                    )}
+                  >
+                    {code}
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 onClick={() => setGlobalSearchOpen(true)}

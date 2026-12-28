@@ -43,6 +43,8 @@ import { BgpViewPeeringDbProvider } from './integrations/bgpview-peeringdb.provi
 import { NvdCisaKevProvider } from './integrations/nvd-cisa-kev.provider';
 import { OpenSanctionsCorpProvider } from './integrations/opensanctions-corp.provider';
 import { WaybackDiffProvider } from './integrations/wayback-diff.provider';
+import { CrtshHistoryProvider } from './integrations/crtsh-history.provider';
+import { WaybackUrlsProvider } from './integrations/wayback-urls.provider';
 import { SecEdgarProvider } from './integrations/sec-edgar.provider';
 import { PassiveSubdomainsProvider } from './integrations/passive-subdomains.provider';
 import { EntityKind } from '@osint/types';
@@ -108,6 +110,8 @@ export class ProviderRegistry implements OnModuleInit {
     this.register(new NvdCisaKevProvider());
     this.register(new OpenSanctionsCorpProvider());
     this.register(new WaybackDiffProvider());
+    this.register(new CrtshHistoryProvider());
+    this.register(new WaybackUrlsProvider());
     this.register(new SecEdgarProvider());
     this.register(new PassiveSubdomainsProvider());
   }

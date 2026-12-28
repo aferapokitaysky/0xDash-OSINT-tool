@@ -3,7 +3,9 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { InvestigationsService } from './investigations.service';
 import { GraphService } from './graph.service';
 import { GraphCorrelatorService } from './graph-correlator.service';
+import { CryptoTraceService, CryptoTraceOptions } from './crypto-trace.service';
 import { SearchService } from '../search/search.service';
+import { z } from 'zod';
 import { AuthGuard } from '@nestjs/passport';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -26,6 +28,7 @@ export class InvestigationsController {
     private readonly investigationsService: InvestigationsService,
     private readonly graphService: GraphService,
     private readonly graphCorrelatorService: GraphCorrelatorService,
+    private readonly cryptoTraceService: CryptoTraceService,
     private readonly searchService: SearchService,
   ) {}
 
@@ -155,5 +158,31 @@ export class InvestigationsController {
     @Req() req: Request,
   ) {
     return this.investigationsService.runPivotPlaybook(id, entityId, req.user as any);
+  }
+
+  @Post(':id/crypto/trace')
+  @Roles(Role.ADMIN, Role.ANALYST)
+  @ApiOperation({ summary: 'Trace multi-chain crypto transfers (1-3 hops) and add counterparties & flow edges to the board' })
+  traceCryptoWallet(
+    @Param('id') id: string,
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          entityId: z.string().min(1).max(80),
+          chain: z
+            .enum(['auto', 'ETH', 'BNB', 'POL', 'ARB', 'OP', 'BASE', 'AVAX', 'BTC', 'TRX', 'SOL', 'TON'])
+            .optional(),
+          direction: z.enum(['both', 'out', 'in']).optional(),
+          depth: z.number().int().min(1).max(3).optional(),
+          limit: z.number().int().min(1).max(25).optional(),
+          minAmount: z.number().min(0).optional(),
+          stopOnKnownExchanges: z.boolean().optional(),
+        }),
+      ),
+    )
+    dto: CryptoTraceOptions,
+    @Req() req: Request,
+  ) {
+    return this.cryptoTraceService.traceWallet(id, dto, req.user as any);
   }
 }

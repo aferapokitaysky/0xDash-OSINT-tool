@@ -165,7 +165,7 @@ export function flattenEntries(data: unknown, prefix = '', depth = 0): Array<[st
 export const CARD_DIMS = {
   entity: { w: 244, h: 72 },
   result: { w: 320, h: 292 },
-  map: { w: 300, h: 218 },
+  map: { w: 300, h: 225 },
   note: { w: 256, h: 168 },
 } as const;
 
@@ -371,105 +371,114 @@ export function computeDegreeCentrality(
   return { degrees, maxDegree, hubs };
 }
 
-/**
- * Radial concentric rings layout centered on a focus node (or top hub).
- */
+/** Радиальные кольца по расстоянию в графе с учётом габаритов карточек. */
 export function computeRadialLayout(
   nodeIds: string[],
   edges: Array<{ source: string; target: string }>,
   centerId?: string,
+  dimensions: Record<string, { w: number; h: number }> = {},
 ): Record<string, { x: number; y: number }> {
   const out: Record<string, { x: number; y: number }> = {};
-  if (nodeIds.length === 0) return out;
-
-  const centrality = computeDegreeCentrality(nodeIds, edges);
-  const root = centerId && nodeIds.includes(centerId) ? centerId : centrality.hubs[0] ?? nodeIds[0];
-
-  const adj = new Map<string, string[]>();
-  for (const e of edges) {
-    if (!adj.has(e.source)) adj.set(e.source, []);
-    if (!adj.has(e.target)) adj.set(e.target, []);
-    adj.get(e.source)!.push(e.target);
-    adj.get(e.target)!.push(e.source);
+  if (!nodeIds.length) return out;
+  const idSet = new Set(nodeIds);
+  const relevant = edges.filter((edge) => idSet.has(edge.source) && idSet.has(edge.target) && edge.source !== edge.target);
+  const centrality = computeDegreeCentrality(nodeIds, relevant);
+  const root = centerId && idSet.has(centerId) ? centerId : centrality.hubs[0] ?? nodeIds[0];
+  const adjacency = new Map(nodeIds.map((id) => [id, new Set<string>()]));
+  for (const edge of relevant) {
+    adjacency.get(edge.source)!.add(edge.target);
+    adjacency.get(edge.target)!.add(edge.source);
   }
-
   const depth = new Map<string, number>([[root, 0]]);
   const queue = [root];
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    const d = depth.get(cur)!;
-    for (const n of adj.get(cur) ?? []) {
-      if (!depth.has(n)) {
-        depth.set(n, d + 1);
-        queue.push(n);
-      }
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i];
+    for (const neighbor of Array.from(adjacency.get(id) ?? []).sort()) {
+      if (!depth.has(neighbor)) { depth.set(neighbor, depth.get(id)! + 1); queue.push(neighbor); }
     }
   }
-
-  let maxD = 0;
-  depth.forEach((d) => { if (d > maxD) maxD = d; });
-  for (const id of nodeIds) {
-    if (!depth.has(id)) depth.set(id, maxD + 1);
-  }
-
+  const maxDepth = Math.max(...Array.from(depth.values()));
+  for (const id of nodeIds) if (!depth.has(id)) depth.set(id, maxDepth + 1);
   const rings = new Map<number, string[]>();
   for (const id of nodeIds) {
-    const r = depth.get(id) ?? 1;
-    if (!rings.has(r)) rings.set(r, []);
-    rings.get(r)!.push(id);
+    const level = depth.get(id)!;
+    rings.set(level, [...(rings.get(level) ?? []), id]);
   }
-
-  const cx = 640;
-  const cy = 420;
-  rings.forEach((ids, ringIdx) => {
-    if (ringIdx === 0) {
-      out[ids[0]] = { x: cx, y: cy };
-      return;
-    }
-    const radius = ringIdx * 340;
-    const step = (Math.PI * 2) / Math.max(1, ids.length);
-    ids.forEach((id, i) => {
-      const angle = i * step - Math.PI / 2;
-      out[id] = {
-        x: Math.round(cx + Math.cos(angle) * radius),
-        y: Math.round(cy + Math.sin(angle) * radius),
-      };
+  const size = (id: string) => dimensions[id] ?? CARD_DIMS.entity;
+  const center = { x: 640, y: 520 };
+  let previousRadius = 0;
+  let previousHalfDiagonal = Math.hypot(size(root).w, size(root).h) / 2;
+  out[root] = { x: Math.round(center.x - size(root).w / 2), y: Math.round(center.y - size(root).h / 2) };
+  for (const [level, unsorted] of Array.from(rings.entries()).sort((a, b) => a[0] - b[0])) {
+    if (level === 0) continue;
+    const ids = unsorted.slice().sort();
+    const halfDiagonal = Math.max(...ids.map((id) => Math.hypot(size(id).w, size(id).h) / 2));
+    const minimumCircumference = ids.length > 1 ? (halfDiagonal * 2 + 36) / (2 * Math.sin(Math.PI / ids.length)) : 0;
+    const radius = Math.max(previousRadius + previousHalfDiagonal + halfDiagonal + 54, minimumCircumference);
+    ids.forEach((id, index) => {
+      const angle = -Math.PI / 2 + index * Math.PI * 2 / ids.length;
+      out[id] = { x: Math.round(center.x + Math.cos(angle) * radius - size(id).w / 2), y: Math.round(center.y + Math.sin(angle) * radius - size(id).h / 2) };
     });
-  });
-
+    previousRadius = radius;
+    previousHalfDiagonal = halfDiagonal;
+  }
   return out;
 }
 
-/**
- * Groups nodes into neat columns by cluster membership + unclustered column.
- */
+/** Компактные сетки кластеров и отдельных связных частей. */
 export function computeClusterLayout(
   nodeIds: string[],
   clusters: Array<{ id: string; cardIds: string[] }>,
+  edges: Array<{ source: string; target: string }> = [],
+  dimensions: Record<string, { w: number; h: number }> = {},
 ): Record<string, { x: number; y: number }> {
   const out: Record<string, { x: number; y: number }> = {};
-  const placed = new Set<string>();
-  let colX = 80;
-  const colStep = CARD_DIMS.result.w + 64;
-  const rowStep = CARD_DIMS.result.h + 40;
-
-  for (const cl of clusters) {
-    const members = cl.cardIds.filter((id) => nodeIds.includes(id) && !placed.has(id));
-    if (members.length === 0) continue;
-    members.forEach((id, idx) => {
-      out[id] = { x: colX, y: 80 + idx * rowStep };
-      placed.add(id);
-    });
-    colX += colStep;
+  const remaining = new Set(nodeIds);
+  const groups: string[][] = [];
+  for (const cluster of clusters) {
+    const members = cluster.cardIds.filter((id) => remaining.delete(id));
+    if (members.length) groups.push(members);
   }
-
-  const remaining = nodeIds.filter((id) => !placed.has(id));
-  remaining.forEach((id, idx) => {
-    const col = Math.floor(idx / 4);
-    const row = idx % 4;
-    out[id] = { x: colX + col * colStep, y: 80 + row * rowStep };
+  const adjacency = new Map(Array.from(remaining).map((id) => [id, new Set<string>()]));
+  for (const edge of edges) {
+    if (adjacency.has(edge.source) && adjacency.has(edge.target) && edge.source !== edge.target) {
+      adjacency.get(edge.source)!.add(edge.target);
+      adjacency.get(edge.target)!.add(edge.source);
+    }
+  }
+  const isolated: string[] = [];
+  while (remaining.size) {
+    const seed = remaining.values().next().value as string;
+    remaining.delete(seed);
+    const members = [seed];
+    for (let i = 0; i < members.length; i++) {
+      for (const neighbor of Array.from(adjacency.get(members[i]) ?? []).sort()) {
+        if (remaining.delete(neighbor)) members.push(neighbor);
+      }
+    }
+    if (members.length === 1) isolated.push(seed);
+    else groups.push(members);
+  }
+  if (isolated.length) groups.push(isolated);
+  let groupX = 80;
+  let groupY = 80;
+  let rowHeight = 0;
+  groups.forEach((members, groupIndex) => {
+    if (groupIndex > 0 && groupIndex % 2 === 0) {
+      groupX = 80;
+      groupY += rowHeight + 100;
+      rowHeight = 0;
+    }
+    const columns = members.length <= 2 ? 1 : Math.ceil(Math.sqrt(members.length));
+    const size = (id: string) => dimensions[id] ?? CARD_DIMS.entity;
+    const cellWidth = Math.max(...members.map((id) => size(id).w)) + 48;
+    const cellHeight = Math.max(...members.map((id) => size(id).h)) + 48;
+    members.forEach((id, index) => {
+      out[id] = { x: groupX + index % columns * cellWidth, y: groupY + Math.floor(index / columns) * cellHeight };
+    });
+    rowHeight = Math.max(rowHeight, Math.ceil(members.length / columns) * cellHeight);
+    groupX += columns * cellWidth + 100;
   });
-
   return out;
 }
 
@@ -495,13 +504,7 @@ export function estimateTravelTimes(km: number): { flightHours: number; driveHou
   return { flightHours, driveHours };
 }
 
-/**
- * Clean, recursive left-to-right tree/mindmap "Привести в порядок" (Tidy) layout:
- * Uses exact rendered card heights (CARD_DIMS) and generous breathing room so cards
- * NEVER overlap. Stacks 1..4 results cleanly vertically ("друг над другом"), wraps to
- * 2-3 columns for larger result sets, vertically centers each parent entity against its
- * results, and places maps & discovered child entities cleanly to the right.
- */
+/** Раскладка связных частей с учётом размеров и закреплённых карточек. */
 export function computeTidyLayout(params: {
   nodes: Array<{ id: string; kind: string }>;
   edges: Array<{ source: string; target: string }>;
@@ -509,156 +512,160 @@ export function computeTidyLayout(params: {
   allMaps: Array<{ id: string; sourceNodeId?: string }>;
   notes: Array<{ id: string }>;
   hiddenIds: string[];
+  fixedPositions?: Record<string, { x: number; y: number }>;
+  dimensions?: Record<string, { w: number; h: number }>;
 }): Record<string, { x: number; y: number }> {
   const hidden = new Set(params.hiddenIds);
-  const visibleNodes = params.nodes.filter((n) => !hidden.has(n.id));
-  const visibleNodeSet = new Set(visibleNodes.map((n) => n.id));
-  const incomingCount = new Map<string, number>();
-  for (const n of visibleNodes) incomingCount.set(n.id, 0);
-  for (const e of params.edges) {
-    if (visibleNodeSet.has(e.source) && visibleNodeSet.has(e.target) && e.source !== e.target) {
-      incomingCount.set(e.target, (incomingCount.get(e.target) ?? 0) + 1);
+  const nodes = params.nodes.filter((node) => !hidden.has(node.id));
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const adjacency = new Map(nodes.map((node) => [node.id, new Set<string>()]));
+  for (const edge of params.edges) {
+    if (!byId.has(edge.source) || !byId.has(edge.target) || edge.source === edge.target) continue;
+    if (!adjacency.get(edge.source)!.has(edge.target)) {
+      adjacency.get(edge.source)!.add(edge.target);
+      adjacency.get(edge.target)!.add(edge.source);
     }
   }
-
-  let roots = visibleNodes.filter((n) => (incomingCount.get(n.id) ?? 0) === 0);
-  if (roots.length === 0) roots = visibleNodes;
-
-  const ENTITY_TO_RES_X = CARD_DIMS.entity.w + 116; // 360px
-  const RES_COL_STEP = CARD_DIMS.result.w + 52;     // 372px
-  const RES_ROW_STEP = CARD_DIMS.result.h + 40;     // 332px
-  const MAP_ROW_STEP = CARD_DIMS.map.h + 38;        // 256px
-  const MAP_COL_W = CARD_DIMS.map.w + 56;           // 356px
-  const CHILD_GAP_X = 96;
-  const CHILD_GAP_Y = 56;
-  const ROOT_GAP_Y = 96;
-
-  const out: Record<string, { x: number; y: number }> = {};
-  const placed = new Set<string>();
-  const visitedTree = new Set<string>();
-
-  interface BranchInfo {
-    id: string;
-    ownResults: Array<{ id: string; entityId: string }>;
-    ownMaps: Array<{ id: string; sourceNodeId?: string }>;
-    children: BranchInfo[];
-    resCols: number;
-    resRows: number;
-    ownWidth: number;
-    ownHeight: number;
-    totalHeight: number;
+  const results = new Map<string, typeof params.resultCards>();
+  for (const card of params.resultCards) {
+    if (hidden.has(card.id) || !byId.has(card.entityId)) continue;
+    results.set(card.entityId, [...(results.get(card.entityId) ?? []), card]);
   }
-
-  const buildBranch = (nodeId: string, depth: number): BranchInfo => {
-    visitedTree.add(nodeId);
-    const ownResults = params.resultCards.filter((r) => r.entityId === nodeId && !hidden.has(r.id));
-    const ownResIds = new Set(ownResults.map((r) => r.id));
-    const ownMaps = params.allMaps.filter(
-      (m) => !hidden.has(m.id) && (m.sourceNodeId === nodeId || (m.sourceNodeId && ownResIds.has(m.sourceNodeId))),
-    );
-    const childIds =
-      depth < 5
-        ? params.edges
-            .filter((e) => e.source === nodeId && visibleNodeSet.has(e.target) && !visitedTree.has(e.target) && e.target !== nodeId)
-            .map((e) => e.target)
-            .filter((tid, idx, arr) => arr.indexOf(tid) === idx)
-        : [];
-    const children = childIds.map((cid) => buildBranch(cid, depth + 1));
-
-    // Stack 1..4 results cleanly vertically in 1 column; 5..8 in 2 columns; 9+ in 3 columns
-    const resCols = ownResults.length >= 9 ? 3 : ownResults.length >= 5 ? 2 : ownResults.length > 0 ? 1 : 0;
-    const resRows = resCols > 0 ? Math.ceil(ownResults.length / resCols) : 0;
-    const resultsW = resCols > 0 ? resCols * RES_COL_STEP : 0;
-    const mapsW = ownMaps.length > 0 ? MAP_COL_W : 0;
-    const ownWidth =
-      ownResults.length > 0 || ownMaps.length > 0
-        ? ENTITY_TO_RES_X + resultsW + mapsW
-        : CARD_DIMS.entity.w + CHILD_GAP_X;
-
-    const resultsH = resRows > 0 ? resRows * CARD_DIMS.result.h + (resRows - 1) * 40 : 0;
-    const mapsH = ownMaps.length > 0 ? ownMaps.length * CARD_DIMS.map.h + (ownMaps.length - 1) * 38 : 0;
-    const ownHeight = Math.max(CARD_DIMS.entity.h + 16, resultsH, mapsH);
-
-    const childrenHeight =
-      children.length > 0
-        ? children.reduce((sum, c) => sum + c.totalHeight, 0) + (children.length - 1) * CHILD_GAP_Y
-        : 0;
-    const totalHeight = Math.max(ownHeight, childrenHeight);
-
-    return { id: nodeId, ownResults, ownMaps, children, resCols, resRows, ownWidth, ownHeight, totalHeight };
+  const resultOwner = new Map(params.resultCards.map((card) => [card.id, card.entityId]));
+  const maps = new Map<string, typeof params.allMaps>();
+  for (const map of params.allMaps) {
+    if (hidden.has(map.id)) continue;
+    const owner = map.sourceNodeId && (byId.has(map.sourceNodeId) ? map.sourceNodeId : resultOwner.get(map.sourceNodeId));
+    if (owner && byId.has(owner)) maps.set(owner, [...(maps.get(owner) ?? []), map]);
+  }
+  const dimensions = (id: string, kind: keyof typeof CARD_DIMS) => {
+    const measured = params.dimensions?.[id];
+    return measured && measured.w > 0 && measured.h > 0 ? measured : CARD_DIMS[kind];
   };
-
-  const placeBranch = (b: BranchInfo, startX: number, startY: number) => {
-    // Vertically center the entity card against its results/children block (just like Screenshot 2)
-    out[b.id] = {
-      x: Math.round(startX),
-      y: Math.round(startY + Math.max(0, (b.ownHeight - CARD_DIMS.entity.h) / 2)),
+  const output: Record<string, { x: number; y: number }> = {};
+  const occupied: RectBox[] = [];
+  const fixed = params.fixedPositions ?? {};
+  const kinds = new Map<string, keyof typeof CARD_DIMS>();
+  nodes.forEach((node) => kinds.set(node.id, 'entity'));
+  params.resultCards.filter((card) => !hidden.has(card.id)).forEach((card) => kinds.set(card.id, 'result'));
+  params.allMaps.filter((map) => !hidden.has(map.id)).forEach((map) => kinds.set(map.id, 'map'));
+  params.notes.filter((note) => !hidden.has(note.id)).forEach((note) => kinds.set(note.id, 'note'));
+  for (const [id, position] of Object.entries(fixed)) {
+    const kind = kinds.get(id);
+    if (!kind || !Number.isFinite(position.x) || !Number.isFinite(position.y)) continue;
+    const size = dimensions(id, kind);
+    output[id] = { x: position.x, y: position.y };
+    occupied.push({ ...position, ...size });
+  }
+  function place(id: string, x: number, y: number) {
+    if (output[id]) return;
+    const kind = kinds.get(id);
+    if (!kind) return;
+    const size = dimensions(id, kind);
+    const position = findFreeSpot({ x, y }, size.w, size.h, occupied, 36, 8, 'vertical');
+    output[id] = position;
+    occupied.push({ ...position, ...size });
+  }
+  type Block = { id: string; width: number; height: number; cards: Array<{ id: string; x: number; y: number }> };
+  function blockFor(id: string): Block {
+    const entity = dimensions(id, 'entity');
+    return { id, width: entity.w, height: entity.h, cards: [{ id, x: 0, y: 0 }] };
+  }
+  const unseen = new Set(nodes.map((node) => node.id));
+  let componentY = 80;
+  while (unseen.size) {
+    const seed = unseen.values().next().value as string;
+    const component: string[] = [];
+    const queue = [seed];
+    unseen.delete(seed);
+    for (let i = 0; i < queue.length; i++) {
+      const id = queue[i];
+      component.push(id);
+      for (const neighbor of Array.from(adjacency.get(id) ?? [])) if (unseen.delete(neighbor)) queue.push(neighbor);
+    }
+    const maxDegree = Math.max(...component.map((id) => adjacency.get(id)?.size ?? 0));
+    const candidates = component.filter((id) => (adjacency.get(id)?.size ?? 0) === maxDegree).sort();
+    // Среди одинаковых хабов выбираем ближайший к остальным узлам.
+    const distanceTotal = (start: string) => {
+      const distances = new Map<string, number>([[start, 0]]);
+      const pending = [start];
+      for (let i = 0; i < pending.length; i++) {
+        for (const neighbor of Array.from(adjacency.get(pending[i]) ?? [])) {
+          if (!distances.has(neighbor)) {
+            distances.set(neighbor, distances.get(pending[i])! + 1);
+            pending.push(neighbor);
+          }
+        }
+      }
+      return Array.from(distances.values()).reduce((sum, distance) => sum + distance, 0);
     };
-    placed.add(b.id);
-
-    const resStartX = startX + ENTITY_TO_RES_X;
-    // Column-major placement so results fill top-to-bottom cleanly ("друг над другом")
-    b.ownResults.forEach((r, idx) => {
-      const col = Math.floor(idx / Math.max(1, b.resRows));
-      const row = idx % Math.max(1, b.resRows);
-      out[r.id] = {
-        x: Math.round(resStartX + col * RES_COL_STEP),
-        y: Math.round(startY + row * RES_ROW_STEP),
-      };
-      placed.add(r.id);
-    });
-
-    const mapStartX = resStartX + (b.resCols > 0 ? b.resCols * RES_COL_STEP + 12 : 0);
-    b.ownMaps.forEach((m, idx) => {
-      out[m.id] = {
-        x: Math.round(mapStartX),
-        y: Math.round(startY + idx * MAP_ROW_STEP),
-      };
-      placed.add(m.id);
-    });
-
-    const childStartX = startX + b.ownWidth + (b.ownResults.length > 0 || b.ownMaps.length > 0 ? 48 : 0);
-    let childY = startY;
-    for (const child of b.children) {
-      placeBranch(child, childStartX, childY);
-      childY += child.totalHeight + CHILD_GAP_Y;
+    const root = candidates.slice(0, 120).reduce((best, id) => distanceTotal(id) < distanceTotal(best) ? id : best, candidates[0]);
+    const levels: string[][] = [[root]];
+    const visited = new Set([root]);
+    for (let level = 0; level < levels.length; level++) {
+      const next: string[] = [];
+      for (const id of levels[level]) {
+        const neighbors = Array.from(adjacency.get(id) ?? []).sort();
+        for (const neighbor of neighbors) if (!visited.has(neighbor)) { visited.add(neighbor); next.push(neighbor); }
+      }
+      if (next.length) levels.push(next);
     }
-  };
-
-  const rootBranches = roots.filter((r) => !visitedTree.has(r.id)).map((r) => buildBranch(r.id, 0));
-  let cursorY = 80;
-  for (const branch of rootBranches) {
-    placeBranch(branch, 80, cursorY);
-    cursorY += branch.totalHeight + ROOT_GAP_Y;
+    let x = 80;
+    let bandY = componentY;
+    let bandBottom = componentY;
+    let componentBottom = componentY;
+    const maxColumns = Math.max(3, Math.ceil(Math.sqrt(component.length * 1.5)));
+    for (let levelIndex = 0; levelIndex < levels.length; levelIndex++) {
+      if (levelIndex > 0 && levelIndex % maxColumns === 0) {
+        x = 80;
+        bandY = bandBottom + 80;
+      }
+      const blocks = levels[levelIndex].map(blockFor);
+      const columnCount = Math.ceil(Math.sqrt(blocks.length / 1.5));
+      const columns = Array.from({ length: columnCount }, () => ({ blocks: [] as Block[], width: 0, height: 0 }));
+      // Распределяем соседей по колонкам, чтобы ветка не вытягивалась вниз.
+      for (const block of blocks.slice().sort((a, b) => b.height - a.height || a.id.localeCompare(b.id))) {
+        const column = columns.reduce((best, candidate) => candidate.height < best.height ? candidate : best);
+        column.blocks.push(block);
+        column.width = Math.max(column.width, block.width);
+        column.height += block.height + 64;
+      }
+      let columnX = x;
+      for (const column of columns) {
+        let y = bandY;
+        for (const block of column.blocks) {
+          for (const card of block.cards) place(card.id, columnX + card.x, y + card.y);
+          y += block.height + 64;
+        }
+        bandBottom = Math.max(bandBottom, y);
+        componentBottom = Math.max(componentBottom, y);
+        columnX += column.width + 100;
+      }
+      x = columnX;
+    }
+    // Отчёты и карты не должны перекрывать пути между основными сущностями.
+    const detailsY = Math.max(componentBottom, ...component.map((id) => output[id].y + dimensions(id, 'entity').h)) + 48;
+    const owners = component.slice().sort((a, b) => output[a].x - output[b].x || output[a].y - output[b].y || a.localeCompare(b));
+    for (const owner of owners) {
+      const details = [
+        ...(results.get(owner) ?? []).map((card) => ({ id: card.id, kind: 'result' as const })),
+        ...(maps.get(owner) ?? []).map((card) => ({ id: card.id, kind: 'map' as const })),
+      ];
+      for (const detail of details) {
+        place(detail.id, output[owner].x, detailsY);
+        componentBottom = Math.max(componentBottom, output[detail.id].y + dimensions(detail.id, detail.kind).h);
+      }
+    }
+    componentY = componentBottom + 80;
   }
-
-  // Place any remaining unplaced nodes cleanly in a row
-  const remainingNodes = visibleNodes.filter((n) => !placed.has(n.id));
-  remainingNodes.forEach((n, idx) => {
-    out[n.id] = { x: 80 + (idx % 4) * (CARD_DIMS.entity.w + 48), y: cursorY + Math.floor(idx / 4) * (CARD_DIMS.entity.h + 40) };
-    placed.add(n.id);
-  });
-  if (remainingNodes.length > 0) {
-    cursorY += Math.ceil(remainingNodes.length / 4) * (CARD_DIMS.entity.h + 40) + 56;
+  for (const [id, kind] of Array.from(kinds.entries())) {
+    if (!output[id]) {
+      place(id, 80, componentY);
+      const position = output[id] as { x: number; y: number };
+      componentY = Math.max(componentY, position.y + dimensions(id, kind).h + 48);
+    }
   }
-
-  // Place standalone maps & notes in neat horizontal grids below
-  const remainingMaps = params.allMaps.filter((m) => !hidden.has(m.id) && !placed.has(m.id));
-  remainingMaps.forEach((m, idx) => {
-    out[m.id] = { x: 80 + (idx % 3) * (CARD_DIMS.map.w + 48), y: cursorY + Math.floor(idx / 3) * MAP_ROW_STEP };
-    placed.add(m.id);
-  });
-  if (remainingMaps.length > 0) {
-    cursorY += Math.ceil(remainingMaps.length / 3) * MAP_ROW_STEP + 56;
-  }
-
-  const visibleNotes = params.notes.filter((n) => !hidden.has(n.id) && !placed.has(n.id));
-  visibleNotes.forEach((n, idx) => {
-    out[n.id] = { x: 80 + (idx % 4) * (CARD_DIMS.note.w + 44), y: cursorY + Math.floor(idx / 4) * (CARD_DIMS.note.h + 40) };
-    placed.add(n.id);
-  });
-
-  return out;
+  return output;
 }
 
 export interface RectBox {
@@ -725,7 +732,9 @@ export function findFreeSpot(
       }
     }
   }
-  return { x: Math.round(desired.x), y: Math.round(desired.y) };
+  // При плотной доске продолжаем ниже всех существующих карточек.
+  const bottom = occupied.reduce((max, box) => Math.max(max, box.y + box.h), desired.y);
+  return { x: Math.round(desired.x), y: Math.round(bottom + gapY) };
 }
 
 /**
@@ -782,48 +791,56 @@ export function resolvePositionsWithoutOverlap(params: {
     if (saved) register(note.id, saved, CARD_DIMS.note.w, CARD_DIMS.note.h);
   }
 
-  // 2. Place NEW result cards FIRST stacked cleanly vertically ("друг над другом") beside their parent entity
-  for (const r of params.resultCards) {
-    if (hidden.has(r.id) || out[r.id]) continue;
-    // Align with sibling results of the same entity if any already exist
-    const existingSibling = params.resultCards.find((other) => other.entityId === r.entityId && out[other.id]);
-    const parentPos = out[r.entityId];
-    const desired = existingSibling
-      ? { x: out[existingSibling.id].x, y: out[existingSibling.id].y }
-      : parentPos
-        ? { x: parentPos.x + CARD_DIMS.entity.w + 116, y: Math.max(40, parentPos.y - 110) }
-        : (fallback[r.id] ?? { x: 440, y: 80 });
-    const spot = findFreeSpot(desired, CARD_DIMS.result.w, CARD_DIMS.result.h, occupied, 40, 4, 'vertical');
-    register(r.id, spot, CARD_DIMS.result.w, CARD_DIMS.result.h);
-  }
-
-  // 3. Place NEW entity nodes cleanly to the right of their parent (past any result column) stacked vertically
+  // 2. Place NEW child entity nodes FIRST directly beside their parent (compact vertical stack, never pushed far away!)
   for (const n of params.nodes) {
     if (hidden.has(n.id) || out[n.id]) continue;
     const parentEdge = params.edges.find((e) => e.target === n.id && out[e.source]);
     let desired = fallback[n.id] ?? { x: 80, y: 80 };
     if (parentEdge) {
       const parentId = parentEdge.source;
-      const parentResults = params.resultCards.filter((r) => r.entityId === parentId && out[r.id]);
-      const rightEdgeX =
-        parentResults.length > 0
-          ? Math.max(...parentResults.map((r) => out[r.id].x + CARD_DIMS.result.w)) + 96
-          : out[parentId].x + CARD_DIMS.entity.w + 116;
-      desired = { x: rightEdgeX, y: out[parentId].y };
+      desired = {
+        x: out[parentId].x + CARD_DIMS.entity.w + 88,
+        y: out[parentId].y,
+      };
     }
-    const spot = findFreeSpot(desired, CARD_DIMS.entity.w, CARD_DIMS.entity.h, occupied, 36, 6, 'vertical');
+    const spot = findFreeSpot(desired, CARD_DIMS.entity.w, CARD_DIMS.entity.h, occupied, 24, 8, 'vertical');
     register(n.id, spot, CARD_DIMS.entity.w, CARD_DIMS.entity.h);
   }
 
-  // 4. Place NEW map cards cleanly to the right of their source card stacked vertically
+  // 3. Place NEW result cards stacked cleanly vertically beside/below their parent entity
+  for (const r of params.resultCards) {
+    if (hidden.has(r.id) || out[r.id]) continue;
+    const existingSibling = params.resultCards.find((other) => other.entityId === r.entityId && out[other.id]);
+    const parentPos = out[r.entityId];
+    const hasChildEntities = params.edges.some((e) => e.source === r.entityId && out[e.target]);
+    const desired = existingSibling
+      ? { x: out[existingSibling.id].x, y: out[existingSibling.id].y }
+      : parentPos
+        ? hasChildEntities
+          ? { x: parentPos.x, y: parentPos.y + CARD_DIMS.entity.h + 52 }
+          : { x: parentPos.x + CARD_DIMS.entity.w + 88, y: Math.max(40, parentPos.y - 60) }
+        : (fallback[r.id] ?? { x: 440, y: 80 });
+    const spot = findFreeSpot(
+      desired,
+      CARD_DIMS.result.w,
+      CARD_DIMS.result.h,
+      occupied,
+      hasChildEntities ? 28 : 40,
+      hasChildEntities ? 3 : 4,
+      hasChildEntities ? 'horizontal' : 'vertical',
+    );
+    register(r.id, spot, CARD_DIMS.result.w, CARD_DIMS.result.h);
+  }
+
+  // 4. Place NEW map cards cleanly right beside their source card
   for (const m of params.allMaps) {
     if (hidden.has(m.id) || out[m.id]) continue;
     const parentPos = m.sourceNodeId ? out[m.sourceNodeId] : undefined;
     const parentW = m.sourceNodeId?.startsWith('res-') ? CARD_DIMS.result.w : CARD_DIMS.entity.w;
     const desired = parentPos
-      ? { x: parentPos.x + parentW + 64, y: parentPos.y }
+      ? { x: parentPos.x + parentW + 48, y: parentPos.y }
       : (fallback[m.id] ?? { x: m.x ?? 820, y: m.y ?? 120 });
-    const spot = findFreeSpot(desired, CARD_DIMS.map.w, CARD_DIMS.map.h, occupied, 38, 4, 'vertical');
+    const spot = findFreeSpot(desired, CARD_DIMS.map.w, CARD_DIMS.map.h, occupied, 28, 4, 'vertical');
     register(m.id, spot, CARD_DIMS.map.w, CARD_DIMS.map.h);
   }
 
