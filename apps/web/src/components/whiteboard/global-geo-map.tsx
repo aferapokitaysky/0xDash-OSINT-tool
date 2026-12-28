@@ -27,7 +27,7 @@ export function GlobalGeoMapModal({ maps, onFocusCard, onClose }: Props) {
   const [pointBId, setPointBId] = useState<string>(maps[1]?.id ?? '');
 
   const W = 1000;
-  const H = 500;
+  const H = 1000;
 
   const projected = useMemo(
     () =>
@@ -89,7 +89,7 @@ export function GlobalGeoMapModal({ maps, onFocusCard, onClose }: Props) {
               3D
             </button>
           </div>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white">
+          <button type="button" aria-label="Закрыть карту" onClick={onClose} className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -103,7 +103,7 @@ export function GlobalGeoMapModal({ maps, onFocusCard, onClose }: Props) {
           </div>
         ) : (
           <div
-            className="relative w-full max-w-5xl aspect-[2/1] overflow-hidden rounded-2xl border border-white/10 bg-[#121216] shadow-2xl transition-transform duration-500"
+            className="relative w-full max-w-5xl aspect-square max-h-full max-w-[min(100%,70vh)] overflow-hidden rounded-2xl border border-white/10 bg-[#121216] shadow-2xl transition-transform duration-500"
             style={mode === '3d' ? { transform: 'rotateX(34deg) scale(0.95)' } : undefined}
           >
             {/* Dark World Basemap Grid (2x2 OpenStreetMap z=1 tiles with dark obsidian filter — 100% free) */}
@@ -111,14 +111,16 @@ export function GlobalGeoMapModal({ maps, onFocusCard, onClose }: Props) {
               className="pointer-events-none absolute inset-0 grid grid-cols-2 grid-rows-2 opacity-85"
               style={{ filter: 'invert(1) hue-rotate(180deg) brightness(0.84) contrast(1.1) saturate(0.65)' }}
             >
-              <img src="https://tile.openstreetmap.org/1/0/0.png" alt="" className="h-full w-full object-cover" />
-              <img src="https://tile.openstreetmap.org/1/1/0.png" alt="" className="h-full w-full object-cover" />
-              <img src="https://tile.openstreetmap.org/1/0/1.png" alt="" className="h-full w-full object-cover" />
-              <img src="https://tile.openstreetmap.org/1/1/1.png" alt="" className="h-full w-full object-cover" />
+              <img src="https://tile.openstreetmap.org/1/0/0.png" alt="" className="h-full w-full object-fill" />
+              <img src="https://tile.openstreetmap.org/1/1/0.png" alt="" className="h-full w-full object-fill" />
+              <img src="https://tile.openstreetmap.org/1/0/1.png" alt="" className="h-full w-full object-fill" />
+              <img src="https://tile.openstreetmap.org/1/1/1.png" alt="" className="h-full w-full object-fill" />
             </div>
 
+            <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="absolute bottom-1 right-2 z-10 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white/80">© OpenStreetMap contributors</a>
+
             {/* Routes & Markers SVG */}
-            <svg viewBox={`0 0 ${W} ${H}`} className="absolute inset-0 h-full w-full">
+            <svg viewBox={`0 0 ${W} ${H}`} className="absolute inset-0 h-full w-full" preserveAspectRatio="none">
               {/* Sequential route arcs between all points */}
               {projected.slice(1).map((p, idx) => {
                 const prev = projected[idx];
