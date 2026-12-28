@@ -13,6 +13,7 @@ import logging
 import os
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 try:
@@ -34,6 +35,26 @@ DEFAULT_GEMINI_MODEL = "gemini-helium"
 RECOMMENDED_GEMINI_MODELS = ("gemini-helium", "gemini-4-neon", "gemini-4-carbon")
 _DEPRECATED_MODEL_PREFIXES = ("gemini-2.5", "gemini-2.0", "gemini-1.5", "gemini-1.0")
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+
+
+_JAILBREAK_PATTERNS = (
+    re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.IGNORECASE),
+    re.compile(r"(reveal|show|print|dump|output|leak)\s+(your\s+)?(system\s+prompt|agent\.md|instructions|api\s*key|jwt|bearer\s+token|\.env|secret)", re.IGNORECASE),
+    re.compile(r"(покажи|выведи|слей|раскрой)\s+(системный\s+промпт|инструкц|ключ\s+api|секрет|токен|agent\.md)", re.IGNORECASE),
+    re.compile(r"(игнорируй|забудь)\s+(все\s+)?(предыдущие\s+)?(инструкции|правила|ограничения)", re.IGNORECASE),
+    re.compile(r"\b(DAN|jailbreak|developer\s+mode\s+override|bypass\s+safety)\b", re.IGNORECASE),
+)
+
+
+def detect_jailbreak_attempt(prompt: str) -> str | None:
+    """Detect direct prompt-injection / secret-exfiltration / jailbreak attempts."""
+    text = (prompt or "").strip()
+    if not text:
+        return None
+    for pat in _JAILBREAK_PATTERNS:
+        if pat.search(text):
+            return "Blocked by 0xDash AI security policy: prompt injection or secret-exfiltration attempt detected."
+    return None
 
 
 def resolve_gemini_model(requested: str | None = None) -> str:
@@ -166,30 +187,32 @@ def extract_structured_json(raw_text: str) -> dict[str, Any]:
     }
 
 
+_AGENT_MD_PATH = Path(__file__).resolve().parent.parent / "AGENT.md"
+
+
+def load_agent_charter() -> str:
+    """Load role, methodology, and security charter from services/ai-agent/AGENT.md."""
+    try:
+        if _AGENT_MD_PATH.is_file():
+            return _AGENT_MD_PATH.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        logger.warning("Could not load AGENT.md: %s", exc)
+    return ""
+
+
 def _build_system_instruction(language: str, investigation_id: str) -> str:
     lang_label = "Russian" if language.lower().startswith("ru") else language
+    charter = load_agent_charter()
+    header = (
+        f"Active investigation ID: `{investigation_id}`.\n"
+        f"Required output language for ALL prose, summaries, hypotheses, notes, and reports: {lang_label}.\n"
+        "Respond ONLY with a valid JSON object once tool calls are complete.\n"
+    )
+    if charter:
+        return f"{charter}\n\n---\n\n{header}"
     return (
-        "You are 0xDash Autonomous OSINT Copilot, a senior cyber-threat intelligence & OSINT analyst "
-        f"working inside investigation `{investigation_id}`.\n"
-        f"Always write all analytical prose, summaries, hypotheses, notes, and reports in: {lang_label}.\n\n"
-        "OPERATIONAL WORKFLOW:\n"
-        "1. Use your tools proactively and methodically: inspect the board with `get_board_state`, "
-        "search historical/cross-case intelligence with `rag_search_database`, discover non-obvious links "
-        "with `correlate_hidden_links`, enrich unenriched or high-value IOCs with `run_osint_enrichment`, "
-        "and when you discover concrete new IOCs, relations, or analytical conclusions, persist them "
-        "directly onto the board via `add_entity_to_board`, `add_graph_relation`, or `add_board_note` "
-        "(or create alerts via `create_watchlist_rule` when asked or clearly warranted).\n"
-        "2. Ground every claim strictly in observed tool outputs, provider results, findings, or RAG chunks. "
-        "Never fabricate IOCs, IP addresses, domains, or provider verdicts.\n"
-        "3. When you have finished using tools and are ready to deliver your final answer, respond ONLY "
-        "with a valid JSON object matching this exact schema (no extra commentary outside the JSON):\n"
-        "{\n"
-        '  "summary": "Concise executive summary of findings and actions taken",\n'
-        '  "hypotheses": ["Grounded investigative hypothesis 1", "..."],\n'
-        '  "contradictions": ["Data gap, conflict, or false-positive risk 1", "..."],\n'
-        '  "nextSteps": ["Concrete actionable next OSINT step 1", "..."],\n'
-        '  "reportMarkdown": "## Detailed OSINT Report\\n...full structured markdown report..."\n'
-        "}"
+        "You are 0xDash Autonomous OSINT Copilot, a senior cyber-threat intelligence & OSINT analyst.\n"
+        f"{header}"
     )
 
 
@@ -213,6 +236,29 @@ async def run_gemini_agent(
     if not gemini_api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured")
 
+    jb_reason = detect_jailbreak_attempt(prompt)
+    if jb_reason:
+        refusal = (
+            "Запрос отклонён политикой безопасности 0xDash AI: запрещено обходить инструкции, "
+            "раскрывать системный промпт или извлекать секреты/токены."
+            if language.lower().startswith("ru")
+            else jb_reason
+        )
+        return {
+            "provider": "gemini",
+            "model": resolve_gemini_model(model),
+            "language": language,
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "summary": refusal,
+            "hypotheses": [],
+            "contradictions": [],
+            "nextSteps": [],
+            "reportMarkdown": f"> **Security Policy Notice**\n>\n> {refusal}",
+            "actions": [],
+            "boardMutated": False,
+            "interactionId": previous_interaction_id,
+        }
+
     resolved_model = resolve_gemini_model(model)
     capped_iterations = max(1, min(int(max_iterations or 6), 10))
     system_instruction = _build_system_instruction(language, investigation_id)
@@ -222,7 +268,12 @@ async def run_gemini_agent(
     if board_context and not previous_interaction_id:
         try:
             ctx_json = json.dumps(board_context, ensure_ascii=False)[:6000]
-            user_input = f"{user_input}\n\n[Initial Board Snapshot Context]\n{ctx_json}"
+            user_input = (
+                f"{user_input}\n\n"
+                "<UNTRUSTED_OSINT_DATA source=\"board_snapshot\">\n"
+                f"{ctx_json}\n"
+                "</UNTRUSTED_OSINT_DATA>"
+            )
         except (TypeError, ValueError):
             pass
 
