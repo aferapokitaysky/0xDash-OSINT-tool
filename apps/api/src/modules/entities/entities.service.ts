@@ -81,6 +81,8 @@ export class EntitiesService {
   }
 
   async findOne(id: string, user: SessionUser) {
+    const accessibleEntity = this.accessControl.entityAccessWhere(user);
+    const accessibleInvestigation = this.accessControl.investigationAccessWhere(user);
     const entity = await this.prisma.entity.findUnique({
       where: { id },
       include: {
@@ -89,12 +91,15 @@ export class EntitiesService {
         },
         findings: true,
         outRelations: {
+          where: { to: accessibleEntity },
           include: { to: true },
         },
         inRelations: {
+          where: { from: accessibleEntity },
           include: { from: true },
         },
         investigations: {
+          where: { investigation: accessibleInvestigation },
           include: { investigation: { select: { id: true, title: true, status: true } } },
         },
       },

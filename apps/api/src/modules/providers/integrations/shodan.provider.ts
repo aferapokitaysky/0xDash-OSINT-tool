@@ -1,6 +1,8 @@
 import { 
   BaseProvider, 
+  ProviderAuthError,
   ProviderMetadata, 
+  ProviderRateLimitError,
   ProviderRunContext, 
   ProviderRunResult,
 } from '@osint/plugin-sdk';
@@ -11,48 +13,57 @@ export class ShodanProvider extends BaseProvider {
   readonly meta: ProviderMetadata = {
     name: 'shodan',
     displayName: 'Shodan InternetDB',
-    description: 'Quick lookup for open ports, vulnerabilities, and hostnames',
+    description: 'Quick lookup for open ports, vulnerabilities, and hostnames (uses full Shodan Host API when API key is configured)',
     supports: [EntityKind.IP],
-    requiresApiKey: false, // InternetDB is free and doesn't require key, but main API does
-    freeTier: 'Unlimited for InternetDB',
+    requiresApiKey: false, // InternetDB is free and doesn't require key, full Host API uses key when set
+    freeTier: 'Unlimited for InternetDB; optional API key for full Shodan Host data',
     homepage: 'https://internetdb.shodan.io/',
   };
 
   protected async query(ctx: ProviderRunContext): Promise<ProviderRunResult<any>> {
-    const { value } = ctx;
+    const value = ctx.value.trim();
+    const encoded = encodeURIComponent(value);
 
     try {
-      // Using Shodan InternetDB for fast, no-auth lookups
-      const response = await axios.get(`https://internetdb.shodan.io/${value}`, {
-        timeout: 5000,
+      const url = ctx.apiKey
+        ? `https://api.shodan.io/shodan/host/${encoded}?key=${encodeURIComponent(ctx.apiKey)}`
+        : `https://internetdb.shodan.io/${encoded}`;
+      const response = await axios.get(url, {
+        timeout: ctx.apiKey ? 8000 : 5000,
       });
 
       const data = response.data;
-      if (!data || data.ip !== value) return { data: null };
+      if (!data) return { data: null };
+      const returnedIp = data.ip_str ?? data.ip;
+      if (returnedIp && returnedIp !== value) return { data: null };
+
+      const vulns: string[] = Array.isArray(data.vulns) ? data.vulns : [];
+      const ports: number[] = Array.isArray(data.ports) ? data.ports : [];
+      const hostnames: string[] = Array.isArray(data.hostnames) ? data.hostnames : [];
 
       const riskSignals = [];
-      if (data.vulns?.length > 0) {
+      if (vulns.length > 0) {
         riskSignals.push({
           type: 'vulnerabilities_detected',
           severity: 'HIGH' as const,
-          score: Math.min(data.vulns.length * 2, 10),
-          description: `Detected ${data.vulns.length} CVEs: ${data.vulns.slice(0, 5).join(', ')}`,
+          score: Math.min(vulns.length * 2, 10),
+          description: `Detected ${vulns.length} CVEs: ${vulns.slice(0, 5).join(', ')}`,
         });
       }
 
-      if (data.ports?.length > 0) {
+      if (ports.length > 0) {
         riskSignals.push({
           type: 'open_ports',
           severity: 'INFO' as const,
           score: 1,
-          description: `Open ports: ${data.ports.join(', ')}`,
+          description: `Open ports: ${ports.join(', ')}`,
         });
       }
 
       return {
         data,
         riskSignals,
-        relatedEntities: data.hostnames?.map((h: string) => ({
+        relatedEntities: hostnames.map((h: string) => ({
           kind: EntityKind.DOMAIN,
           value: h,
           relation: 'resolves_to',
@@ -60,8 +71,11 @@ export class ShodanProvider extends BaseProvider {
         })),
       };
     } catch (error) {
-      if (axios.isAxiosError(error) && error.response?.status === 404) {
-        return { data: null };
+      if (axios.isAxiosError(error)) {
+        const status = error.response?.status;
+        if (status === 404) return { data: null };
+        if (status === 401 || status === 403) throw new ProviderAuthError('shodan', `HTTP ${status}`);
+        if (status === 429) throw new ProviderRateLimitError('shodan');
       }
       throw error;
     }

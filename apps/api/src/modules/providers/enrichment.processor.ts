@@ -1,11 +1,16 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import Redis from 'ioredis';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProviderRegistry } from './provider.registry';
 import { EventsGateway } from '../events/events.gateway';
+import { WatchlistsService } from '../watchlists/watchlists.service';
+import { SearchService } from '../search/search.service';
 import {
   EnrichmentOutcome,
+  ProviderResultEnvelope,
   WsEnrichmentCompletedPayload,
   WsEnrichmentProgressPayload,
   WsEnrichmentProviderCompletedPayload,
@@ -15,20 +20,66 @@ import {
 
 @Processor('enrichment')
 @Injectable()
-export class EnrichmentProcessor extends WorkerHost {
+export class EnrichmentProcessor extends WorkerHost implements OnModuleDestroy {
   private readonly logger = new Logger(EnrichmentProcessor.name);
+  private readonly redis: Redis | null;
+  private readonly cacheTtlSec: number;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly providerRegistry: ProviderRegistry,
     private readonly eventsGateway: EventsGateway,
+    private readonly configService: ConfigService,
+    private readonly watchlistsService: WatchlistsService,
+    private readonly searchService: SearchService,
   ) {
     super();
+    const redisUrl = this.configService.get<string>('REDIS_URL') || 'redis://localhost:6379';
+    this.cacheTtlSec = Number(this.configService.get<string>('PROVIDER_CACHE_TTL_SECONDS') || 1800);
+    let client: Redis | null = null;
+    try {
+      client = new Redis(redisUrl, { maxRetriesPerRequest: 1, lazyConnect: true });
+      client.on('error', () => {});
+    } catch {
+      client = null;
+    }
+    this.redis = client;
+  }
+
+  async onModuleDestroy() {
+    if (this.redis) {
+      await this.redis.quit().catch(() => {});
+    }
+  }
+
+  private cacheKey(providerName: string, entityKind: string, value: string): string {
+    return `osint:provider-cache:v1:${providerName}:${entityKind}:${value.trim().toLowerCase()}`;
+  }
+
+  private async getCachedResult(key: string): Promise<ProviderResultEnvelope | null> {
+    if (!this.redis || this.cacheTtlSec <= 0) return null;
+    try {
+      const raw = await this.redis.get(key);
+      if (!raw) return null;
+      return JSON.parse(raw) as ProviderResultEnvelope;
+    } catch {
+      return null;
+    }
+  }
+
+  private async setCachedResult(key: string, envelope: ProviderResultEnvelope): Promise<void> {
+    if (!this.redis || this.cacheTtlSec <= 0) return;
+    if (envelope.status !== 'OK' && envelope.status !== 'NOT_FOUND') return;
+    try {
+      await this.redis.set(key, JSON.stringify(envelope), 'EX', this.cacheTtlSec);
+    } catch {
+      // Cache write failures are non-fatal
+    }
   }
 
   async process(job: Job<any, any, string>): Promise<any> {
     this.logger.log(`Processing enrichment job ${job.id} for entity ${job.data.entityId}`);
-    const { entityId, entityKind, value, requestedProviders } = job.data;
+    const { entityId, entityKind, value, requestedProviders, forceRefresh } = job.data;
     const jobId = String(job.id);
     const room = `entity:${entityId}`;
 
@@ -57,7 +108,14 @@ export class EnrichmentProcessor extends WorkerHost {
     await Promise.allSettled(
       providersToRun.map(async (provider) => {
         try {
-          const resultEnvelope = await provider.run({ entityKind, value });
+          const cKey = this.cacheKey(provider.meta.name, entityKind, value);
+          let resultEnvelope = !forceRefresh ? await this.getCachedResult(cKey) : null;
+          if (resultEnvelope) {
+            resultEnvelope = { ...resultEnvelope, durationMs: 0, fetchedAt: new Date().toISOString() };
+          } else {
+            resultEnvelope = await provider.run({ entityKind, value });
+            await this.setCachedResult(cKey, resultEnvelope);
+          }
 
           const providerResult = await this.prisma.providerResult.create({
             data: {
@@ -74,18 +132,34 @@ export class EnrichmentProcessor extends WorkerHost {
           let findingCount = 0;
           if (resultEnvelope.riskSignals?.length) {
             for (const signal of resultEnvelope.riskSignals) {
-              await this.prisma.finding.create({
-                data: {
+              const existingFinding = await this.prisma.finding.findFirst({
+                where: {
                   entityId,
                   source: provider.meta.name,
                   type: signal.type,
-                  severity: signal.severity as any,
-                  score: signal.score,
-                  title: `${signal.severity} signal from ${provider.meta.name}`,
                   description: signal.description,
                 },
+                select: { id: true },
               });
-              findingCount++;
+              if (existingFinding) {
+                await this.prisma.finding.update({
+                  where: { id: existingFinding.id },
+                  data: { severity: signal.severity as any, score: signal.score },
+                });
+              } else {
+                await this.prisma.finding.create({
+                  data: {
+                    entityId,
+                    source: provider.meta.name,
+                    type: signal.type,
+                    severity: signal.severity as any,
+                    score: signal.score,
+                    title: `${signal.severity} signal from ${provider.meta.name}`,
+                    description: signal.description,
+                  },
+                });
+                findingCount++;
+              }
             }
           }
 
@@ -130,8 +204,13 @@ export class EnrichmentProcessor extends WorkerHost {
             }
           }
 
-          successCount++;
+          if (resultEnvelope.status === 'ERROR' || resultEnvelope.status === 'RATE_LIMITED') {
+            errorCount++;
+          } else {
+            successCount++;
+          }
           completed++;
+          await job.updateProgress(Math.round((completed / total) * 100)).catch(() => {});
           this.eventsGateway.emitToRoom(room, WsEvent.EnrichmentProviderCompleted, {
             jobId,
             entityId,
@@ -145,6 +224,7 @@ export class EnrichmentProcessor extends WorkerHost {
           this.logger.error(`Provider ${provider.meta.name} failed:`, error as Error);
           errorCount++;
           completed++;
+          await job.updateProgress(Math.round((completed / total) * 100)).catch(() => {});
           this.eventsGateway.emitToRoom(room, WsEvent.EnrichmentProviderCompleted, {
             jobId,
             entityId,
@@ -169,6 +249,12 @@ export class EnrichmentProcessor extends WorkerHost {
     const outcome: EnrichmentOutcome = successCount === 0 ? 'failed' : errorCount > 0 ? 'partial' : 'completed';
     this.emitCompleted(room, jobId, entityId, outcome);
     this.logger.log(`Job ${job.id} done. Success: ${successCount}, Errors: ${errorCount}`);
+
+    // Trigger Watchlist evaluation & OpenSearch re-indexing asynchronously
+    void this.watchlistsService.evaluateForEntity(entityId).catch((err) => {
+      this.logger.warn(`Watchlist evaluation failed for ${entityId}: ${(err as Error).message}`);
+    });
+    void this.searchService.indexEntity(entityId).catch(() => {});
 
     return { totalProviders: providersToRun.length, successCount, errorCount };
   }

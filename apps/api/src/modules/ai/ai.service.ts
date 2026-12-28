@@ -1,0 +1,792 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { SessionUser } from '@osint/types';
+import { AccessControlService } from '../../common/access-control.service';
+import { PrismaService } from '../prisma/prisma.service';
+
+export type AiProviderName = 'gemini' | 'ollama';
+export type AiLanguage = 'ru' | 'en';
+
+export interface AnalyzeInvestigationDto {
+  provider?: AiProviderName;
+  language?: AiLanguage;
+  model?: string;
+}
+
+export interface AiStatusResponse {
+  geminiConfigured: boolean;
+  ollamaConfigured: boolean;
+  defaultProvider: AiProviderName | null;
+  geminiModel: string;
+  ollamaModel: string;
+}
+
+export interface AiHypothesis {
+  title: string;
+  confidence: number;
+  reasoning: string;
+}
+
+export interface AiAnalysisResponse {
+  provider: AiProviderName;
+  model: string;
+  language: AiLanguage;
+  generatedAt: string;
+  summary: string;
+  hypotheses: AiHypothesis[];
+  contradictions: string[];
+  nextSteps: string[];
+  reportMarkdown: string;
+}
+
+const SEVERITY_RANK: Record<string, number> = {
+  CRITICAL: 5,
+  HIGH: 4,
+  MEDIUM: 3,
+  LOW: 2,
+  INFO: 1,
+};
+
+const CONTEXT_CHAR_BUDGET = 12_000;
+const REQUEST_TIMEOUT_MS = 60_000;
+
+@Injectable()
+export class AiService {
+  private readonly logger = new Logger(AiService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly accessControl: AccessControlService,
+    private readonly configService: ConfigService,
+  ) {}
+
+  getStatus(): AiStatusResponse {
+    const geminiApiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim();
+    const ollamaUrl = this.configService.get<string>('OLLAMA_URL')?.trim();
+    const geminiModel =
+      this.configService.get<string>('GEMINI_MODEL')?.trim() || 'gemini-helium';
+    const ollamaModel =
+      this.configService.get<string>('OLLAMA_MODEL')?.trim() || 'llama3.1';
+
+    const geminiConfigured = Boolean(geminiApiKey);
+    const ollamaConfigured = Boolean(ollamaUrl);
+    const defaultProvider: AiProviderName | null = geminiConfigured
+      ? 'gemini'
+      : ollamaConfigured
+        ? 'ollama'
+        : null;
+
+    return {
+      geminiConfigured,
+      ollamaConfigured,
+      defaultProvider,
+      geminiModel,
+      ollamaModel,
+    };
+  }
+
+  async runAutonomousAgent(
+    investigationId: string,
+    dto: {
+      prompt: string;
+      provider?: AiProviderName;
+      language?: AiLanguage;
+      model?: string;
+      maxIterations?: number;
+      previousInteractionId?: string;
+    },
+    user: SessionUser,
+    authHeader?: string,
+  ): Promise<
+    AiAnalysisResponse & {
+      actions?: Array<{ iteration: number; tool: string; arguments: Record<string, unknown>; summary: string; ok: boolean }>;
+      boardMutated?: boolean;
+      interactionId?: string | null;
+      viaPythonAgent?: boolean;
+    }
+  > {
+    const allowed = await this.accessControl.canAccessInvestigation(user, investigationId);
+    if (!allowed) {
+      throw new ForbiddenException('Access denied to this investigation');
+    }
+
+    const agentUrl = (this.configService.get<string>('AI_AGENT_URL') || 'http://ai-agent:8001').replace(/\/$/, '');
+    try {
+      const res = await fetch(`${agentUrl}/agent`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authHeader ? { Authorization: authHeader } : {}),
+        },
+        body: JSON.stringify({
+          investigationId,
+          prompt: dto.prompt,
+          provider: dto.provider ?? 'gemini',
+          language: dto.language ?? 'ru',
+          model: dto.model,
+          maxIterations: dto.maxIterations ?? 6,
+          previousInteractionId: dto.previousInteractionId,
+        }),
+        signal: AbortSignal.timeout(180_000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as any;
+        await this.prisma.activityLog.create({
+          data: {
+            actorId: user.id,
+            action: 'ai.agent_run',
+            targetType: 'Investigation',
+            targetId: investigationId,
+            metadata: {
+              provider: data.provider,
+              model: data.model,
+              actionsCount: Array.isArray(data.actions) ? data.actions.length : 0,
+              boardMutated: Boolean(data.boardMutated),
+            },
+          },
+        }).catch(() => {});
+        return { ...data, viaPythonAgent: true };
+      }
+      this.logger.warn(`Python ai-agent returned HTTP ${res.status}, falling back to built-in analyzer`);
+    } catch (err) {
+      this.logger.warn(`Python ai-agent unreachable (${(err as Error).message}), falling back to built-in analyzer`);
+    }
+
+    const fallback = await this.analyzeInvestigation(investigationId, dto, user, authHeader);
+    return { ...fallback, actions: [], boardMutated: false, viaPythonAgent: false };
+  }
+
+  async analyzeInvestigation(
+    investigationId: string,
+    dto: AnalyzeInvestigationDto,
+    user: SessionUser,
+    _authHeader?: string,
+  ): Promise<AiAnalysisResponse> {
+    const investigation = await this.prisma.investigation.findUnique({
+      where: { id: investigationId },
+      include: {
+        graphState: true,
+      },
+    });
+
+    if (!investigation) {
+      throw new NotFoundException(`Investigation ${investigationId} not found`);
+    }
+
+    const allowed = await this.accessControl.canAccessInvestigation(
+      user,
+      investigationId,
+    );
+    if (!allowed) {
+      throw new ForbiddenException('Access denied to this investigation');
+    }
+
+    const status = this.getStatus();
+    const provider: AiProviderName | null = dto.provider ?? status.defaultProvider;
+
+    if (!provider) {
+      throw new ServiceUnavailableException(
+        'No AI provider configured. Set GEMINI_API_KEY or OLLAMA_URL in environment.',
+      );
+    }
+
+    if (provider === 'gemini' && !status.geminiConfigured) {
+      throw new BadRequestException(
+        'Gemini provider is not configured (missing GEMINI_API_KEY).',
+      );
+    }
+
+    if (provider === 'ollama' && !status.ollamaConfigured) {
+      throw new BadRequestException(
+        'Ollama provider is not configured (missing OLLAMA_URL).',
+      );
+    }
+
+    const language: AiLanguage = dto.language === 'en' ? 'en' : 'ru';
+    const model =
+      dto.model?.trim() ||
+      (provider === 'gemini' ? status.geminiModel : status.ollamaModel);
+
+    const contextPayload = await this.buildInvestigationContext(
+      investigation,
+      user,
+    );
+
+    const { systemPrompt, userPrompt } = this.buildPrompts(
+      contextPayload,
+      language,
+    );
+
+    const rawText =
+      provider === 'gemini'
+        ? await this.callGemini(model, systemPrompt, userPrompt)
+        : await this.callOllama(model, systemPrompt, userPrompt);
+
+    const parsed = this.parseAnalysisJson(rawText, language);
+    const generatedAt = new Date().toISOString();
+
+    await this.prisma.activityLog.create({
+      data: {
+        actorId: user.id,
+        action: 'ai.analyze',
+        targetType: 'Investigation',
+        targetId: investigationId,
+        metadata: {
+          provider,
+          model,
+          language,
+          hypothesesCount: parsed.hypotheses.length,
+          contradictionsCount: parsed.contradictions.length,
+          nextStepsCount: parsed.nextSteps.length,
+        },
+      },
+    });
+
+    return {
+      provider,
+      model,
+      language,
+      generatedAt,
+      ...parsed,
+    };
+  }
+
+  private async buildInvestigationContext(
+    investigation: {
+      id: string;
+      title: string;
+      description: string | null;
+      status: string;
+      tags: string[];
+      graphState: { data: unknown } | null;
+    },
+    user: SessionUser,
+  ): Promise<string> {
+    const attached = await this.prisma.investigationEntity.findMany({
+      where: { investigationId: investigation.id },
+      orderBy: { addedAt: 'desc' },
+      take: 40,
+      include: {
+        entity: {
+          select: {
+            id: true,
+            kind: true,
+            value: true,
+            findings: {
+              orderBy: { createdAt: 'desc' },
+              take: 15,
+              select: {
+                source: true,
+                type: true,
+                severity: true,
+                score: true,
+                title: true,
+                description: true,
+              },
+            },
+            results: {
+              where: { status: 'OK' },
+              orderBy: { fetchedAt: 'desc' },
+              take: 10,
+              select: {
+                provider: true,
+                data: true,
+                fetchedAt: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const entityIds = attached.map((row) => row.entity.id);
+    const entityLabelById = new Map<string, string>(
+      attached.map((row) => [
+        row.entity.id,
+        `${row.entity.kind}:${row.entity.value}`,
+      ]),
+    );
+
+    const accessible = this.accessControl.entityAccessWhere(user);
+    const relations =
+      entityIds.length > 0
+        ? await this.prisma.entityRelation.findMany({
+            where: {
+              OR: [
+                { fromId: { in: entityIds } },
+                { toId: { in: entityIds } },
+              ],
+              from: accessible,
+              to: accessible,
+            },
+            include: {
+              from: { select: { id: true, kind: true, value: true } },
+              to: { select: { id: true, kind: true, value: true } },
+            },
+            orderBy: { confidence: 'desc' },
+            take: 60,
+          })
+        : [];
+
+    const allFindings = attached
+      .flatMap((row) =>
+        row.entity.findings.map((f) => ({
+          entity: `${row.entity.kind}:${row.entity.value}`,
+          source: f.source,
+          type: f.type,
+          severity: f.severity,
+          score: f.score,
+          title: f.title,
+          description: f.description.slice(0, 240),
+        })),
+      )
+      .sort((a, b) => {
+        const rankDiff =
+          (SEVERITY_RANK[b.severity] ?? 0) - (SEVERITY_RANK[a.severity] ?? 0);
+        if (rankDiff !== 0) return rankDiff;
+        return b.score - a.score;
+      })
+      .slice(0, 40);
+
+    const graphData =
+      investigation.graphState?.data &&
+      typeof investigation.graphState.data === 'object' &&
+      !Array.isArray(investigation.graphState.data)
+        ? (investigation.graphState.data as Record<string, unknown>)
+        : null;
+
+    const graphNotes = graphData?.notes ?? undefined;
+
+    const baseContext: Record<string, unknown> = {
+      investigation: {
+        title: investigation.title,
+        description: investigation.description?.slice(0, 1000) ?? null,
+        status: investigation.status,
+        tags: investigation.tags,
+      },
+      entities: attached.map((row) => ({
+        kind: row.entity.kind,
+        value: row.entity.value,
+        notes: row.notes?.slice(0, 200) ?? undefined,
+        tags: row.tags.length ? row.tags : undefined,
+      })),
+      findings: allFindings,
+      relations: relations.map((rel) => ({
+        from:
+          entityLabelById.get(rel.fromId) ??
+          `${rel.from.kind}:${rel.from.value}`,
+        relation: rel.relation,
+        to:
+          entityLabelById.get(rel.toId) ?? `${rel.to.kind}:${rel.to.value}`,
+        confidence: rel.confidence,
+        source: rel.source,
+      })),
+      graphNotes:
+        graphNotes !== undefined
+          ? this.truncateJsonValue(graphNotes, 1200)
+          : undefined,
+    };
+
+    const providerSummaries: Array<{
+      entity: string;
+      provider: string;
+      summary: unknown;
+    }> = [];
+
+    let currentSize = JSON.stringify(baseContext).length;
+    const remainingBudget = Math.max(0, CONTEXT_CHAR_BUDGET - currentSize - 256);
+    let providerCharsUsed = 0;
+
+    for (const row of attached) {
+      const seenProviders = new Set<string>();
+      for (const res of row.entity.results) {
+        if (seenProviders.has(res.provider)) continue;
+        seenProviders.add(res.provider);
+        if (!res.data) continue;
+
+        const compact = this.compactProviderData(res.data);
+        const entry = {
+          entity: `${row.entity.kind}:${row.entity.value}`,
+          provider: res.provider,
+          summary: compact,
+        };
+        const entryLen = JSON.stringify(entry).length + 2;
+        if (providerCharsUsed + entryLen > remainingBudget) break;
+
+        providerSummaries.push(entry);
+        providerCharsUsed += entryLen;
+      }
+      if (providerCharsUsed >= remainingBudget) break;
+    }
+
+    baseContext.providerResultsSummary = providerSummaries;
+
+    const serialized = JSON.stringify(baseContext, null, 2);
+    if (serialized.length > CONTEXT_CHAR_BUDGET) {
+      return `${serialized.slice(0, CONTEXT_CHAR_BUDGET)}\n... [truncated]`;
+    }
+    return serialized;
+  }
+
+  private compactProviderData(data: unknown): unknown {
+    if (data === null || data === undefined) return null;
+    if (typeof data === 'string') return data.slice(0, 180);
+    if (typeof data !== 'object') return data;
+    if (Array.isArray(data)) {
+      return data.slice(0, 6).map((item) => this.compactProviderData(item));
+    }
+
+    const obj = data as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    let keys = 0;
+    for (const [k, v] of Object.entries(obj)) {
+      if (keys >= 10) break;
+      if (v === null || v === undefined || v === '') continue;
+      if (Array.isArray(v) && v.length === 0) continue;
+      if (typeof v === 'string') {
+        out[k] = v.slice(0, 160);
+      } else if (Array.isArray(v)) {
+        out[k] = v.slice(0, 6).map((item) =>
+          typeof item === 'string'
+            ? item.slice(0, 100)
+            : typeof item === 'object' && item !== null
+              ? '[object]'
+              : item,
+        );
+      } else if (typeof v === 'object') {
+        const sub = JSON.stringify(v);
+        out[k] = sub.length > 160 ? `${sub.slice(0, 160)}...` : v;
+      } else {
+        out[k] = v;
+      }
+      keys++;
+    }
+    return out;
+  }
+
+  private truncateJsonValue(value: unknown, maxChars: number): unknown {
+    const raw = typeof value === 'string' ? value : JSON.stringify(value);
+    if (raw.length <= maxChars) return value;
+    return `${raw.slice(0, maxChars)}...`;
+  }
+
+  private buildPrompts(
+    contextJson: string,
+    language: AiLanguage,
+  ): { systemPrompt: string; userPrompt: string } {
+    const langInstruction =
+      language === 'ru'
+        ? 'Respond strictly in Russian (Русский язык).'
+        : 'Respond strictly in English.';
+
+    const systemPrompt = [
+      'You are an elite OSINT & Cyber Threat Intelligence senior analyst.',
+      'Analyze the provided investigation case data objectively, citing concrete entities, findings, relations, and infrastructure indicators from the context.',
+      'Do not fabricate indicators that are not present in the data.',
+      langInstruction,
+      'Return ONLY a valid JSON object with the exact schema:',
+      '{',
+      '  "summary": "string — concise executive summary of the case",',
+      '  "hypotheses": [',
+      '    { "title": "string", "confidence": 0.0-1.0, "reasoning": "string" }',
+      '  ],',
+      '  "contradictions": ["string — gaps, anomalies, or conflicting signals"],',
+      '  "nextSteps": ["string — prioritized, actionable OSINT pivot recommendations"],',
+      '  "reportMarkdown": "string — structured Markdown intelligence brief with headings and bullet points"',
+      '}',
+    ].join('\n');
+
+    const userPrompt = `Analyze this OSINT investigation dataset and produce the strict JSON intelligence assessment:\n\n${contextJson}`;
+
+    return { systemPrompt, userPrompt };
+  }
+
+  private async callGemini(
+    model: string,
+    systemPrompt: string,
+    userPrompt: string,
+  ): Promise<string> {
+    const apiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim();
+    if (!apiKey) {
+      throw new BadRequestException('GEMINI_API_KEY is not configured');
+    }
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model,
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: userPrompt }],
+          },
+        ],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.2,
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      this.logger.error(
+        `Gemini API error (${res.status}): ${errBody.slice(0, 400)}`,
+      );
+      throw new ServiceUnavailableException(
+        `Gemini API request failed with HTTP ${res.status}`,
+      );
+    }
+
+    const json = (await res.json()) as {
+      candidates?: Array<{
+        content?: { parts?: Array<{ text?: string }> };
+      }>;
+    };
+
+    const text =
+      json.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text ?? '')
+        .join('')
+        .trim() ?? '';
+
+    if (!text) {
+      throw new ServiceUnavailableException(
+        'Gemini API returned an empty response',
+      );
+    }
+    return text;
+  }
+
+  private async callOllama(
+    model: string,
+    systemPrompt: string,
+    userPrompt: string,
+  ): Promise<string> {
+    const baseUrl = this.configService
+      .get<string>('OLLAMA_URL')
+      ?.trim()
+      .replace(/\/+$/, '');
+    if (!baseUrl) {
+      throw new BadRequestException('OLLAMA_URL is not configured');
+    }
+
+    const url = `${baseUrl}/api/chat`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      body: JSON.stringify({
+        model,
+        format: 'json',
+        stream: false,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      this.logger.error(
+        `Ollama API error (${res.status}): ${errBody.slice(0, 400)}`,
+      );
+      throw new ServiceUnavailableException(
+        `Ollama API request failed with HTTP ${res.status}`,
+      );
+    }
+
+    const json = (await res.json()) as {
+      message?: { content?: string };
+      response?: string;
+    };
+
+    const text = (json.message?.content ?? json.response ?? '').trim();
+    if (!text) {
+      throw new ServiceUnavailableException(
+        'Ollama API returned an empty response',
+      );
+    }
+    return text;
+  }
+
+  private parseAnalysisJson(
+    rawText: string,
+    language: AiLanguage,
+  ): Omit<
+    AiAnalysisResponse,
+    'provider' | 'model' | 'language' | 'generatedAt'
+  > {
+    const cleaned = this.stripMarkdownFences(rawText);
+    let parsed: Record<string, unknown> | null = null;
+
+    try {
+      const candidate = JSON.parse(cleaned);
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsed = candidate as Record<string, unknown>;
+      }
+    } catch {
+      const firstBrace = cleaned.indexOf('{');
+      const lastBrace = cleaned.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        try {
+          const candidate = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+          if (
+            candidate &&
+            typeof candidate === 'object' &&
+            !Array.isArray(candidate)
+          ) {
+            parsed = candidate as Record<string, unknown>;
+          }
+        } catch {
+          parsed = null;
+        }
+      }
+    }
+
+    if (!parsed) {
+      const fallbackHeading =
+        language === 'ru' ? '## Аналитический отчёт' : '## Intelligence Report';
+      return {
+        summary: cleaned.slice(0, 600),
+        hypotheses: [],
+        contradictions: [],
+        nextSteps: [],
+        reportMarkdown: `${fallbackHeading}\n\n${cleaned}`,
+      };
+    }
+
+    const summary =
+      typeof parsed.summary === 'string' && parsed.summary.trim()
+        ? parsed.summary.trim()
+        : cleaned.slice(0, 500);
+
+    const hypotheses: AiHypothesis[] = Array.isArray(parsed.hypotheses)
+      ? parsed.hypotheses
+          .filter(
+            (h): h is Record<string, unknown> =>
+              Boolean(h) && typeof h === 'object',
+          )
+          .map((h) => ({
+            title:
+              typeof h.title === 'string' && h.title.trim()
+                ? h.title.trim()
+                : 'Hypothesis',
+            confidence: this.normalizeConfidence(h.confidence),
+            reasoning:
+              typeof h.reasoning === 'string' ? h.reasoning.trim() : '',
+          }))
+      : [];
+
+    const contradictions = this.normalizeStringList(parsed.contradictions);
+    const nextSteps = this.normalizeStringList(parsed.nextSteps);
+
+    const reportMarkdown =
+      typeof parsed.reportMarkdown === 'string' && parsed.reportMarkdown.trim()
+        ? parsed.reportMarkdown.trim()
+        : this.buildFallbackMarkdown(
+            summary,
+            hypotheses,
+            contradictions,
+            nextSteps,
+            language,
+          );
+
+    return {
+      summary,
+      hypotheses,
+      contradictions,
+      nextSteps,
+      reportMarkdown,
+    };
+  }
+
+  private stripMarkdownFences(text: string): string {
+    const trimmed = text.trim();
+    const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    return match ? match[1].trim() : trimmed;
+  }
+
+  private normalizeConfidence(value: unknown): number {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      if (value > 1 && value <= 100) return Math.round((value / 100) * 100) / 100;
+      return Math.min(1, Math.max(0, Math.round(value * 100) / 100));
+    }
+    if (typeof value === 'string') {
+      const lower = value.trim().toLowerCase();
+      if (lower === 'high' || lower === 'высокая') return 0.85;
+      if (lower === 'medium' || lower === 'средняя') return 0.6;
+      if (lower === 'low' || lower === 'низкая') return 0.3;
+      const num = Number(lower.replace('%', ''));
+      if (Number.isFinite(num)) {
+        return num > 1 ? Math.min(1, num / 100) : Math.min(1, Math.max(0, num));
+      }
+    }
+    return 0.5;
+  }
+
+  private normalizeStringList(value: unknown): string[] {
+    if (!Array.isArray(value)) return [];
+    return value
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter(Boolean);
+  }
+
+  private buildFallbackMarkdown(
+    summary: string,
+    hypotheses: AiHypothesis[],
+    contradictions: string[],
+    nextSteps: string[],
+    language: AiLanguage,
+  ): string {
+    const isRu = language === 'ru';
+    const sections: string[] = [
+      `## ${isRu ? 'Резюме' : 'Executive Summary'}\n\n${summary}`,
+    ];
+
+    if (hypotheses.length > 0) {
+      sections.push(
+        `## ${isRu ? 'Гипотезы' : 'Hypotheses'}\n\n${hypotheses
+          .map(
+            (h) =>
+              `- **${h.title}** (${Math.round(h.confidence * 100)}%): ${h.reasoning}`,
+          )
+          .join('\n')}`,
+      );
+    }
+
+    if (contradictions.length > 0) {
+      sections.push(
+        `## ${isRu ? 'Противоречия и пробелы' : 'Contradictions & Gaps'}\n\n${contradictions
+          .map((c) => `- ${c}`)
+          .join('\n')}`,
+      );
+    }
+
+    if (nextSteps.length > 0) {
+      sections.push(
+        `## ${isRu ? 'Следующие шаги' : 'Recommended Next Steps'}\n\n${nextSteps
+          .map((s) => `- ${s}`)
+          .join('\n')}`,
+      );
+    }
+
+    return sections.join('\n\n');
+  }
+}

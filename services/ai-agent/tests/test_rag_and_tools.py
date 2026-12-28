@@ -1,0 +1,290 @@
+"""Unit tests for 0xDash AI Agent RAG engine, JSON extraction, and OSINT tool schemas."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+# Ensure `services/ai-agent` is on sys.path when invoked from any working directory
+SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SERVICE_ROOT))
+
+from app.agent import DEFAULT_GEMINI_MODEL, extract_structured_json, resolve_gemini_model
+from app.rag import EmbeddingCache, HybridRagEngine, RagChunk, cosine_similarity
+from app.tools import GEMINI_TOOL_DECLARATIONS, OxDashToolkit, compute_free_note_position
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, payload: Any) -> None:
+        self.status_code = status_code
+        self._payload = payload
+        self.content = json.dumps(payload).encode("utf-8") if payload is not None else b""
+        self.text = self.content.decode("utf-8")
+
+    def json(self) -> Any:
+        return self._payload
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+class _FakeAsyncHttpClient:
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, str, dict[str, Any]]] = []
+        self.graph_state: dict[str, Any] = {
+            "nodes": [
+                {
+                    "id": "ent-1",
+                    "label": "evil-c2.example",
+                    "kind": "DOMAIN",
+                    "riskScore": 85,
+                    "findings": [
+                        {
+                            "id": "f-1",
+                            "source": "virustotal",
+                            "severity": "HIGH",
+                            "title": "Malicious C2 domain",
+                            "description": "Flagged by 14 engines",
+                            "score": 85,
+                        }
+                    ],
+                    "results": [],
+                }
+            ],
+            "edges": [],
+            "manualEdges": [],
+            "notes": [],
+            "positions": {"ent-1": {"x": 120.0, "y": 120.0}},
+            "cardColors": {},
+        }
+
+    async def request(self, method: str, path: str, **kwargs: Any) -> _FakeResponse:
+        self.requests.append((method, path, kwargs))
+        if method == "GET" and path.endswith("/graph"):
+            return _FakeResponse(200, self.graph_state)
+        if method == "POST" and path.endswith("/graph"):
+            saved = kwargs.get("json") or {}
+            self.graph_state = {**saved, "nodes": self.graph_state["nodes"], "edges": self.graph_state["edges"]}
+            return _FakeResponse(200, {"ok": True})
+        if method == "POST" and path.endswith("/entities"):
+            body = kwargs.get("json") or {}
+            return _FakeResponse(201, {"entity": {"id": "ent-2", "kind": body["kind"], "value": body["value"]}})
+        if method == "POST" and path.endswith("/correlate-hidden"):
+            return _FakeResponse(200, {"createdEdges": 2})
+        if method == "POST" and path == "/watchlists":
+            return _FakeResponse(201, {"id": "wl-1", **(kwargs.get("json") or {})})
+        return _FakeResponse(404, {"error": "not found"})
+
+    async def get(self, path: str, **kwargs: Any) -> _FakeResponse:
+        return await self.request("GET", path, **kwargs)
+
+
+class TestRagEngine(unittest.TestCase):
+    def test_cosine_similarity(self) -> None:
+        self.assertAlmostEqual(cosine_similarity([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]), 1.0, places=5)
+        self.assertAlmostEqual(cosine_similarity([1.0, 0.0], [0.0, 1.0]), 0.0, places=5)
+        self.assertAlmostEqual(cosine_similarity([1.0, 0.0], [-1.0, 0.0]), -1.0, places=5)
+        self.assertEqual(cosine_similarity([0.0, 0.0], [1.0, 2.0]), 0.0)
+        self.assertEqual(cosine_similarity([1.0, 2.0], [1.0]), 0.0)
+
+    def test_embedding_cache_lru_and_ttl(self) -> None:
+        cache = EmbeddingCache(max_entries=2, ttl_seconds=1.0)
+        cache.set("alpha", [1.0, 0.0])
+        cache.set("beta", [0.0, 1.0])
+        # Touch alpha so beta becomes least-recently-used
+        self.assertEqual(cache.get("alpha"), [1.0, 0.0])
+        cache.set("gamma", [0.5, 0.5])
+        self.assertIsNone(cache.get("beta"))
+        self.assertEqual(cache.get("alpha"), [1.0, 0.0])
+        self.assertEqual(cache.get("gamma"), [0.5, 0.5])
+
+        # Verify TTL expiry
+        short_cache = EmbeddingCache(max_entries=4, ttl_seconds=1.0)
+        short_cache._store["k"] = (time.monotonic() - 0.1, [1.0])
+        # Force a real key expiration
+        short_cache.ttl_seconds = 0.001
+        short_cache.set("ephemeral", [9.0])
+        time.sleep(0.01)
+        self.assertIsNone(short_cache.get("ephemeral"))
+
+    def test_keyword_bm25_fallback_ranking(self) -> None:
+        engine = HybridRagEngine(api_base_url="http://api:4000/api/v1", gemini_api_key=None)
+        chunks = [
+            RagChunk(id="1", source_type="note", title="General", text="Routine DNS maintenance note"),
+            RagChunk(
+                id="2",
+                source_type="finding",
+                title="C2 Beacon",
+                text="Domain evil-c2.example resolves to 198.51.100.42 with Cobalt Strike beacon",
+            ),
+            RagChunk(id="3", source_type="entity", title="Benign", text="Corporate mail server mx.corp.local"),
+        ]
+        ranked, used_embeddings = engine.rank_chunks("evil-c2.example 198.51.100.42", chunks, top_k=3)
+        self.assertFalse(used_embeddings)
+        self.assertEqual(ranked[0].id, "2")
+        self.assertGreater(ranked[0].score, ranked[1].score)
+
+    def test_hybrid_vector_cosine_ranking(self) -> None:
+        engine = HybridRagEngine(api_base_url="http://api:4000/api/v1", gemini_api_key="test-key")
+        chunks = [
+            RagChunk(id="low", source_type="note", title="Unrelated", text="Weather report in Zurich"),
+            RagChunk(id="high", source_type="finding", title="APT Infra", text="Shared TLS certificate fingerprint"),
+            RagChunk(id="mid", source_type="entity", title="Host", text="Hosting ASN 64512"),
+        ]
+        # Mock embed_texts: query=[1,0], low=[0,1], high=[0.98,0.2], mid=[0.5,0.86]
+        engine.embed_texts = lambda texts: [  # type: ignore[method-assign]
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [0.98, 0.2],
+            [0.5, 0.86],
+        ]
+        ranked, used_embeddings = engine.rank_chunks("certificate overlap", chunks, top_k=3)
+        self.assertTrue(used_embeddings)
+        self.assertEqual(ranked[0].id, "high")
+        self.assertEqual(ranked[1].id, "mid")
+        self.assertEqual(ranked[2].id, "low")
+
+    def test_build_chunks_from_graph_and_search(self) -> None:
+        graph = {
+            "nodes": [
+                {
+                    "id": "n1",
+                    "label": "1.2.3.4",
+                    "kind": "IP",
+                    "riskScore": 70,
+                    "findings": [{"id": "f1", "source": "abuseipdb", "severity": "HIGH", "title": "Abuse", "description": "Scanner", "score": 70}],
+                    "results": [{"id": "r1", "provider": "ipinfo", "status": "OK", "data": {"org": "AS12345"}}],
+                }
+            ],
+            "edges": [{"id": "e1", "source": "n1", "target": "n2", "relation": "hosted_on"}],
+            "notes": [{"id": "note1", "title": "Lead", "body": "Check ASN peers"}],
+        }
+        search = {
+            "engine": "opensearch",
+            "items": [{"type": "entity", "id": "n1", "title": "1.2.3.4", "snippet": "Scanner IP", "kind": "IP"}],
+        }
+        g_chunks = HybridRagEngine.build_chunks_from_graph(graph, investigation_id="inv-1")
+        s_chunks = HybridRagEngine.build_chunks_from_search(search)
+        self.assertEqual(len(g_chunks), 5)  # entity + finding + provider_result + edge + note
+        self.assertEqual(len(s_chunks), 1)
+
+
+class TestAgentParsingAndModels(unittest.TestCase):
+    def test_extract_structured_json_variants(self) -> None:
+        # 1. Direct JSON
+        direct = json.dumps(
+            {
+                "summary": "Found C2 link",
+                "hypotheses": ["Shared operator"],
+                "contradictions": ["WHOIS privacy"],
+                "nextSteps": ["Pivot on SSL hash"],
+                "reportMarkdown": "## Report\nDetails",
+            }
+        )
+        res = extract_structured_json(direct)
+        self.assertEqual(res["summary"], "Found C2 link")
+        self.assertEqual(res["hypotheses"], ["Shared operator"])
+
+        # 2. Fenced JSON block
+        fenced = "Here is the analysis:\n```json\n" + direct + "\n```"
+        res2 = extract_structured_json(fenced)
+        self.assertEqual(res2["nextSteps"], ["Pivot on SSL hash"])
+
+        # 3. Embedded JSON in prose
+        embedded = f"Preamble text {direct} trailing text."
+        res3 = extract_structured_json(embedded)
+        self.assertEqual(res3["contradictions"], ["WHOIS privacy"])
+
+        # 4. Plain markdown fallback
+        plain = "## Executive Summary\n\nNo malicious indicators found."
+        res4 = extract_structured_json(plain)
+        self.assertIn("Executive Summary", res4["summary"])
+        self.assertEqual(res4["reportMarkdown"], plain)
+        self.assertEqual(res4["hypotheses"], [])
+
+    def test_resolve_gemini_model_rejects_deprecated(self) -> None:
+        self.assertEqual(resolve_gemini_model("gemini-helium"), "gemini-helium")
+        self.assertEqual(resolve_gemini_model("gemini-4-neon"), "gemini-4-neon")
+        self.assertEqual(resolve_gemini_model("gemini-4-carbon"), "gemini-4-carbon")
+        self.assertEqual(resolve_gemini_model("gemini-2.5-flash"), DEFAULT_GEMINI_MODEL)
+        self.assertEqual(resolve_gemini_model("gemini-2.0-pro"), DEFAULT_GEMINI_MODEL)
+
+
+class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
+    def test_tool_declarations_schema_validity(self) -> None:
+        expected_names = {
+            "rag_search_database",
+            "get_board_state",
+            "add_entity_to_board",
+            "run_osint_enrichment",
+            "add_graph_relation",
+            "add_board_note",
+            "correlate_hidden_links",
+            "create_watchlist_rule",
+        }
+        names = {t["name"] for t in GEMINI_TOOL_DECLARATIONS}
+        self.assertEqual(names, expected_names)
+
+        for tool in GEMINI_TOOL_DECLARATIONS:
+            self.assertEqual(tool["type"], "function")
+            self.assertTrue(isinstance(tool["description"], str) and len(tool["description"]) > 10)
+            params = tool["parameters"]
+            self.assertEqual(params["type"], "object")
+            self.assertIsInstance(params["properties"], dict)
+            self.assertIsInstance(params["required"], list)
+            for req_key in params["required"]:
+                self.assertIn(req_key, params["properties"])
+
+    def test_compute_free_note_position_avoids_overlap(self) -> None:
+        state = {"positions": {"ent-1": {"x": 120.0, "y": 120.0}}, "notes": []}
+        x, y = compute_free_note_position(state)
+        self.assertFalse(abs(x - 120.0) < 280.0 and abs(y - 120.0) < 180.0)
+
+    async def test_toolkit_mutations_and_action_trace(self) -> None:
+        fake_http = _FakeAsyncHttpClient()
+        async with OxDashToolkit(
+            api_base_url="http://api:4000/api/v1",
+            investigation_id="inv-42",
+            auth_header="Bearer test-token",
+            http_client=fake_http,
+        ) as toolkit:
+            res_add = await toolkit.execute_tool(1, "add_entity_to_board", {"kind": "IP", "value": "198.51.100.42"})
+            self.assertTrue(res_add["ok"])
+            self.assertTrue(toolkit.board_mutated)
+
+            res_edge = await toolkit.execute_tool(
+                2,
+                "add_graph_relation",
+                {"source_id": "ent-1", "target_id": "ent-2", "relation": "resolves_to"},
+            )
+            self.assertTrue(res_edge["ok"])
+            self.assertFalse(res_edge["deduplicated"])
+
+            # Duplicate edge should deduplicate
+            res_edge_dup = await toolkit.execute_tool(
+                3,
+                "add_graph_relation",
+                {"source_id": "ent-1", "target_id": "ent-2", "relation": "resolves_to"},
+            )
+            self.assertTrue(res_edge_dup["deduplicated"])
+
+            res_note = await toolkit.execute_tool(
+                4,
+                "add_board_note",
+                {"title": "Pivot Finding", "body": "Shared C2 IP", "color": "#ff6b6b"},
+            )
+            self.assertTrue(res_note["ok"])
+            self.assertEqual(len(fake_http.graph_state["notes"]), 1)
+
+            self.assertEqual(len(toolkit.actions), 4)
+            self.assertTrue(all(a["ok"] for a in toolkit.actions))
+
+
+if __name__ == "__main__":
+    unittest.main()

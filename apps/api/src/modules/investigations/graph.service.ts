@@ -88,6 +88,7 @@ export class GraphService {
 
   async getState(investigationId: string, user?: SessionUser) {
     await this.assertAccess(investigationId, user);
+    const accessibleEntity = user ? this.accessControl.entityAccessWhere(user) : undefined;
     const [links, saved] = await Promise.all([
       this.prisma.investigationEntity.findMany({
         where: { investigationId },
@@ -97,6 +98,7 @@ export class GraphService {
               findings: { orderBy: { createdAt: 'desc' }, take: 20 },
               results: { orderBy: { fetchedAt: 'desc' }, take: 15 },
               outRelations: {
+                ...(accessibleEntity ? { where: { to: accessibleEntity } } : {}),
                 include: {
                   to: {
                     include: {
@@ -107,6 +109,7 @@ export class GraphService {
                 },
               },
               inRelations: {
+                ...(accessibleEntity ? { where: { from: accessibleEntity } } : {}),
                 include: {
                   from: {
                     include: {

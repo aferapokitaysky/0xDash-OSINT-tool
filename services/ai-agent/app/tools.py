@@ -1,0 +1,762 @@
+"""Async 0xDash OSINT Toolkit & Gemini Interactions API function tool schemas.
+
+Forwards the caller's `Authorization: Bearer ...` header to the 0xDash API
+(`OXDASH_API_URL`, default `http://api:4000/api/v1`) so every action strictly
+respects 0xDash ACL and RBAC policies.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+import uuid
+from typing import Any
+
+try:
+    import httpx
+except ImportError:  # pragma: no cover - allows unit tests without httpx installed
+    httpx = None  # type: ignore[assignment]
+
+from app.rag import HybridRagEngine
+
+logger = logging.getLogger("oxdash.tools")
+
+VALID_ENTITY_KINDS = {
+    "EMAIL",
+    "USERNAME",
+    "DOMAIN",
+    "IP",
+    "PHONE",
+    "CRYPTO_WALLET",
+    "SOCIAL_PROFILE",
+    "COMPANY",
+    "PERSON",
+    "ASN",
+    "HASH",
+    "URL",
+}
+
+VALID_WATCHLIST_TRIGGERS = {
+    "ENTITY_VALUE",
+    "PROVIDER_FINDING",
+    "RISK_SCORE",
+}
+
+MUTATING_TOOLS = {
+    "add_entity_to_board",
+    "run_osint_enrichment",
+    "add_graph_relation",
+    "add_board_note",
+    "correlate_hidden_links",
+}
+
+# Gemini Interactions API tool format:
+# [{"type": "function", "name": "...", "description": "...", "parameters": {...}}]
+GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "name": "rag_search_database",
+        "description": (
+            "Run a hybrid vector + database/OpenSearch RAG search across all accessible "
+            "0xDash investigations, entities, findings, provider results, and graph notes. "
+            "Use this to find cross-case correlations, historical sightings, or related IOCs."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Search query (IOC value, domain, IP, email, keyword, threat actor, or question).",
+                },
+                "type": {
+                    "type": "string",
+                    "enum": ["investigation", "entity", "finding", "provider_result", "note"],
+                    "description": "Optional document type filter.",
+                },
+                "top_k": {
+                    "type": "integer",
+                    "description": "Maximum number of ranked RAG chunks to return (default 8, max 25).",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_board_state",
+        "description": (
+            "Fetch the current investigation board state including all entities (nodes), "
+            "relations (edges and manualEdges), risk findings, provider result summaries, and analyst notes."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "add_entity_to_board",
+        "description": (
+            "Add a newly discovered IOC or entity directly to the current investigation board. "
+            "Returns the created/attached entity ID so you can enrich or link it."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": sorted(VALID_ENTITY_KINDS),
+                    "description": "Entity type (e.g., DOMAIN, IP, EMAIL, USERNAME, HASH, URL, CRYPTO_WALLET, ASN, PHONE, COMPANY, PERSON, SOCIAL_PROFILE).",
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Raw IOC or entity value (e.g., 'example.com', '1.2.3.4', 'alice@example.com').",
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Optional analyst context explaining why this entity was added.",
+                },
+            },
+            "required": ["kind", "value"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "run_osint_enrichment",
+        "description": (
+            "Trigger OSINT provider enrichment for an entity on the board, wait for completion "
+            "(up to 25 seconds), and return the newly collected findings, relations, and provider data."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "entity_id": {
+                    "type": "string",
+                    "description": "The ID of the entity to enrich.",
+                },
+                "providers": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of specific provider names to run. Omit to run all matching providers.",
+                },
+                "force_refresh": {
+                    "type": "boolean",
+                    "description": "Bypass cached provider results if true (default false).",
+                },
+            },
+            "required": ["entity_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "add_graph_relation",
+        "description": (
+            "Create a visible relation edge between two nodes on the current investigation graph "
+            "(2D/3D whiteboard). Automatically deduplicates existing manual edges."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "source_id": {
+                    "type": "string",
+                    "description": "Source node/entity ID.",
+                },
+                "target_id": {
+                    "type": "string",
+                    "description": "Target node/entity ID.",
+                },
+                "relation": {
+                    "type": "string",
+                    "description": "Short relation label (e.g., 'resolves_to', 'shares_ssl_cert', 'registered_by', 'linked_actor').",
+                },
+            },
+            "required": ["source_id", "target_id", "relation"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "add_board_note",
+        "description": (
+            "Pin a formatted analyst note card onto the investigation whiteboard in a free "
+            "non-overlapping position."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "description": "Short headline for the note card.",
+                },
+                "body": {
+                    "type": "string",
+                    "description": "Markdown or plain text analytical content.",
+                },
+                "color": {
+                    "type": "string",
+                    "description": "Optional hex accent color (default '#6c8cd5').",
+                },
+            },
+            "required": ["title", "body"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "correlate_hidden_links",
+        "description": (
+            "Run the 0xDash hidden-link correlation engine on the current investigation to "
+            "auto-discover non-obvious overlaps (shared trackers, favicons, SSL certs, ASNs, PGP keys)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "create_watchlist_rule",
+        "description": (
+            "Create an automated 0xDash watchlist alert rule to monitor a suspicious indicator, "
+            "finding, or risk score threshold."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Descriptive name for the watchlist rule (max 120 chars).",
+                },
+                "trigger": {
+                    "type": "string",
+                    "enum": ["ENTITY_VALUE", "PROVIDER_FINDING", "RISK_SCORE"],
+                    "description": "Watchlist trigger kind.",
+                },
+                "pattern": {
+                    "type": "object",
+                    "description": (
+                        "Match criteria object, e.g. {'kind': 'DOMAIN', 'contains': 'evil.com'} "
+                        "or {'minSeverity': 'HIGH', 'source': 'virustotal'} or {'minScore': 70}."
+                    ),
+                },
+            },
+            "required": ["name", "trigger", "pattern"],
+        },
+    },
+]
+
+
+def compute_free_note_position(
+    graph_state: dict[str, Any],
+    card_w: float = 280.0,
+    card_h: float = 180.0,
+    padding: float = 40.0,
+) -> tuple[float, float]:
+    """Find a free (x, y) position on the whiteboard that does not overlap existing cards."""
+    occupied: list[tuple[float, float]] = []
+
+    positions = graph_state.get("positions")
+    if isinstance(positions, dict):
+        for pos in positions.values():
+            if isinstance(pos, dict):
+                px = pos.get("x")
+                py = pos.get("y")
+                if isinstance(px, (int, float)) and isinstance(py, (int, float)):
+                    occupied.append((float(px), float(py)))
+
+    notes = graph_state.get("notes")
+    if isinstance(notes, list):
+        for note in notes:
+            if isinstance(note, dict):
+                nx = note.get("x")
+                ny = note.get("y")
+                if isinstance(nx, (int, float)) and isinstance(ny, (int, float)):
+                    occupied.append((float(nx), float(ny)))
+
+    if not occupied:
+        return (120.0, 120.0)
+
+    # Start to the right of the rightmost card, or spiral through a clean grid
+    step_x = card_w + padding
+    step_y = card_h + padding
+    base_x = min(x for x, _ in occupied)
+    base_y = min(y for _, y in occupied)
+
+    def _overlaps(cx: float, cy: float) -> bool:
+        for ox, oy in occupied:
+            if abs(cx - ox) < (card_w + padding * 0.5) and abs(cy - oy) < (card_h + padding * 0.5):
+                return True
+        return False
+
+    for col in range(0, 12):
+        for row in range(0, 12):
+            cx = round(base_x + col * step_x, 1)
+            cy = round(base_y + row * step_y, 1)
+            if not _overlaps(cx, cy):
+                return (cx, cy)
+
+    max_x = max(x for x, _ in occupied)
+    return (round(max_x + step_x, 1), round(base_y, 1))
+
+
+def _compact_preview(data: Any, max_chars: int = 500) -> str:
+    if data is None:
+        return ""
+    try:
+        rendered = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        rendered = str(data)
+    return rendered if len(rendered) <= max_chars else rendered[: max_chars - 3] + "..."
+
+
+def _extract_persistable_graph_data(graph: dict[str, Any]) -> dict[str, Any]:
+    """Preserve user/whiteboard state keys while stripping server-computed `nodes`/`edges`."""
+    persistable = {k: v for k, v in graph.items() if k not in {"nodes", "edges"}}
+    return persistable
+
+
+class OxDashToolkit:
+    """Async toolkit executing OSINT actions against the 0xDash API on behalf of the user."""
+
+    def __init__(
+        self,
+        api_base_url: str,
+        investigation_id: str,
+        auth_header: str | None = None,
+        rag_engine: HybridRagEngine | None = None,
+        http_client: Any | None = None,
+    ) -> None:
+        self.api_base_url = api_base_url.rstrip("/")
+        self.investigation_id = investigation_id
+        self.auth_header = auth_header
+        self.rag_engine = rag_engine or HybridRagEngine(api_base_url=self.api_base_url)
+        self._external_client = http_client
+        self._client: Any = http_client
+        self.actions: list[dict[str, Any]] = []
+        self.board_mutated: bool = False
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if self.auth_header:
+            headers["Authorization"] = self.auth_header
+        return headers
+
+    async def __aenter__(self) -> OxDashToolkit:
+        if self._client is None:
+            if httpx is None:
+                raise RuntimeError("httpx is required to use OxDashToolkit")
+            self._client = httpx.AsyncClient(
+                base_url=self.api_base_url,
+                headers=self._headers(),
+                timeout=30.0,
+            )
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self._client is not None and self._external_client is None:
+            await self._client.aclose()
+            self._client = None
+
+    def _ensure_client(self) -> Any:
+        if self._client is None:
+            raise RuntimeError("OxDashToolkit must be used inside an `async with` context")
+        return self._client
+
+    async def _request_json(self, method: str, path: str, **kwargs: Any) -> Any:
+        client = self._ensure_client()
+        headers = self._headers()
+        if "headers" in kwargs and isinstance(kwargs["headers"], dict):
+            headers.update(kwargs["headers"])
+        kwargs["headers"] = headers
+        response = await client.request(method, path, **kwargs)
+        if response.status_code >= 400:
+            detail = response.text[:400]
+            raise RuntimeError(f"HTTP {response.status_code} on {method} {path}: {detail}")
+        if not response.content:
+            return {}
+        return response.json()
+
+    # ------------------------------------------------------------------
+    # Tool implementations
+    # ------------------------------------------------------------------
+
+    async def rag_search_database(
+        self,
+        query: str,
+        type: str | None = None,  # noqa: A002
+        top_k: int = 8,
+    ) -> dict[str, Any]:
+        return await self.rag_engine.retrieve(
+            query=str(query),
+            auth_header=self.auth_header,
+            investigation_id=self.investigation_id,
+            search_type=type,
+            top_k=max(1, min(int(top_k or 8), 25)),
+            client=self._ensure_client(),
+        )
+
+    async def get_board_state(self) -> dict[str, Any]:
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        nodes = graph.get("nodes") if isinstance(graph.get("nodes"), list) else []
+        edges = graph.get("edges") if isinstance(graph.get("edges"), list) else []
+        manual_edges = graph.get("manualEdges") if isinstance(graph.get("manualEdges"), list) else []
+        notes = graph.get("notes") if isinstance(graph.get("notes"), list) else []
+
+        summarized_nodes: list[dict[str, Any]] = []
+        for node in nodes[:60]:
+            if not isinstance(node, dict):
+                continue
+            findings = node.get("findings") if isinstance(node.get("findings"), list) else []
+            results = node.get("results") if isinstance(node.get("results"), list) else []
+            summarized_nodes.append(
+                {
+                    "id": node.get("id"),
+                    "label": node.get("label"),
+                    "kind": node.get("kind"),
+                    "riskScore": node.get("riskScore", 0),
+                    "notes": node.get("notes"),
+                    "findingsCount": len(findings),
+                    "topFindings": [
+                        {
+                            "severity": f.get("severity"),
+                            "source": f.get("source"),
+                            "title": f.get("title"),
+                            "description": str(f.get("description") or "")[:240],
+                            "score": f.get("score", 0),
+                        }
+                        for f in findings[:6]
+                        if isinstance(f, dict)
+                    ],
+                    "providerResults": [
+                        {
+                            "provider": r.get("provider"),
+                            "status": r.get("status"),
+                            "dataPreview": _compact_preview(r.get("data"), max_chars=420),
+                            "error": r.get("error"),
+                        }
+                        for r in results[:8]
+                        if isinstance(r, dict) and (r.get("status") != "NOT_FOUND" or r.get("data"))
+                    ],
+                }
+            )
+
+        return {
+            "investigationId": self.investigation_id,
+            "nodeCount": len(nodes),
+            "edgeCount": len(edges) + len(manual_edges),
+            "noteCount": len(notes),
+            "nodes": summarized_nodes,
+            "edges": edges[:120],
+            "manualEdges": manual_edges[:120],
+            "notes": notes[:40],
+        }
+
+    async def add_entity_to_board(self, kind: str, value: str, notes: str = "") -> dict[str, Any]:
+        norm_kind = str(kind or "").strip().upper()
+        if norm_kind not in VALID_ENTITY_KINDS:
+            raise ValueError(f"Unsupported entity kind '{kind}'. Allowed: {sorted(VALID_ENTITY_KINDS)}")
+        clean_value = str(value or "").strip()
+        if not clean_value:
+            raise ValueError("Entity value cannot be empty")
+
+        payload: dict[str, Any] = {"kind": norm_kind, "value": clean_value}
+        if notes and str(notes).strip():
+            payload["notes"] = str(notes).strip()[:4000]
+
+        created = await self._request_json(
+            "POST",
+            f"/investigations/{self.investigation_id}/entities",
+            json=payload,
+        )
+        self.board_mutated = True
+        entity = created.get("entity") if isinstance(created, dict) and isinstance(created.get("entity"), dict) else created
+        return {
+            "ok": True,
+            "entityId": entity.get("id") if isinstance(entity, dict) else None,
+            "kind": norm_kind,
+            "value": clean_value,
+            "raw": created,
+        }
+
+    async def run_osint_enrichment(
+        self,
+        entity_id: str,
+        providers: list[str] | None = None,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        eid = str(entity_id or "").strip()
+        if not eid:
+            raise ValueError("entity_id is required")
+
+        body: dict[str, Any] = {"forceRefresh": bool(force_refresh)}
+        if providers:
+            body["providers"] = [str(p).strip() for p in providers if str(p).strip()]
+
+        job = await self._request_json("POST", f"/entities/{eid}/enrichments", json=body)
+        job_id = job.get("jobId") or job.get("id") if isinstance(job, dict) else None
+        poll_status: dict[str, Any] = job if isinstance(job, dict) else {}
+
+        # Poll GET /enrichments/{jobId} up to 25 seconds
+        if job_id:
+            deadline = time.monotonic() + 25.0
+            terminal_states = {"completed", "failed", "done", "error", "cancelled"}
+            while time.monotonic() < deadline:
+                state = str(poll_status.get("state") or poll_status.get("status") or "").lower()
+                if state in terminal_states:
+                    break
+                await asyncio.sleep(1.2)
+                try:
+                    poll_status = await self._request_json("GET", f"/enrichments/{job_id}")
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Enrichment poll failed for job %s: %s", job_id, exc)
+                    break
+
+        # Fetch updated entity dossier so Gemini immediately sees new findings, relations & provider data
+        dossier = await self._request_json("GET", f"/entities/{eid}")
+        self.board_mutated = True
+
+        findings = dossier.get("findings") if isinstance(dossier.get("findings"), list) else []
+        results = dossier.get("results") if isinstance(dossier.get("results"), list) else []
+        out_rels = dossier.get("outRelations") if isinstance(dossier.get("outRelations"), list) else []
+        in_rels = dossier.get("inRelations") if isinstance(dossier.get("inRelations"), list) else []
+
+        return {
+            "ok": True,
+            "entityId": eid,
+            "jobId": job_id,
+            "jobStatus": poll_status.get("state") or poll_status.get("status") or "submitted",
+            "entity": {
+                "id": dossier.get("id"),
+                "kind": dossier.get("kind"),
+                "value": dossier.get("value"),
+                "findingsCount": len(findings),
+                "findings": [
+                    {
+                        "severity": f.get("severity"),
+                        "source": f.get("source"),
+                        "title": f.get("title"),
+                        "description": str(f.get("description") or "")[:300],
+                        "score": f.get("score", 0),
+                    }
+                    for f in findings[:12]
+                    if isinstance(f, dict)
+                ],
+                "providerResults": [
+                    {
+                        "provider": r.get("provider"),
+                        "status": r.get("status"),
+                        "dataPreview": _compact_preview(r.get("data"), max_chars=550),
+                        "error": r.get("error"),
+                    }
+                    for r in results[:12]
+                    if isinstance(r, dict)
+                ],
+                "relationsCount": len(out_rels) + len(in_rels),
+                "relations": [
+                    {
+                        "fromId": r.get("fromId"),
+                        "toId": r.get("toId"),
+                        "relation": r.get("relation"),
+                        "source": r.get("source"),
+                        "confidence": r.get("confidence"),
+                    }
+                    for r in (out_rels + in_rels)[:25]
+                    if isinstance(r, dict)
+                ],
+            },
+        }
+
+    async def add_graph_relation(self, source_id: str, target_id: str, relation: str) -> dict[str, Any]:
+        src = str(source_id or "").strip()
+        tgt = str(target_id or "").strip()
+        rel = str(relation or "linked").strip() or "linked"
+        if not src or not tgt:
+            raise ValueError("source_id and target_id are required")
+        if src == tgt:
+            raise ValueError("source_id and target_id must be distinct")
+
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        persistable = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
+        manual_edges = list(persistable.get("manualEdges") or []) if isinstance(persistable.get("manualEdges"), list) else []
+
+        # Deduplicate existing edge with same (source, target, relation)
+        for existing in manual_edges:
+            if (
+                isinstance(existing, dict)
+                and existing.get("source") == src
+                and existing.get("target") == tgt
+                and str(existing.get("relation") or "").lower() == rel.lower()
+            ):
+                return {"ok": True, "deduplicated": True, "edge": existing}
+
+        new_edge = {
+            "id": f"m-{src}-{tgt}-{uuid.uuid4().hex[:6]}",
+            "source": src,
+            "target": tgt,
+            "relation": rel,
+            "confidence": 0.9,
+            "sourceName": "ai-copilot",
+        }
+        manual_edges.append(new_edge)
+        persistable["manualEdges"] = manual_edges
+
+        await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+        self.board_mutated = True
+        return {"ok": True, "deduplicated": False, "edge": new_edge}
+
+    async def add_board_note(self, title: str, body: str, color: str = "#6c8cd5") -> dict[str, Any]:
+        clean_title = str(title or "AI Analyst Note").strip()[:160]
+        clean_body = str(body or "").strip()[:4000]
+        clean_color = str(color or "#6c8cd5").strip() or "#6c8cd5"
+
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        persistable = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
+
+        notes = list(persistable.get("notes") or []) if isinstance(persistable.get("notes"), list) else []
+        positions = dict(persistable.get("positions") or {}) if isinstance(persistable.get("positions"), dict) else {}
+        card_colors = dict(persistable.get("cardColors") or {}) if isinstance(persistable.get("cardColors"), dict) else {}
+
+        x, y = compute_free_note_position(persistable)
+        note_id = f"note-{uuid.uuid4().hex[:8]}"
+        note_obj = {
+            "id": note_id,
+            "title": clean_title,
+            "body": clean_body,
+            "x": x,
+            "y": y,
+            "color": clean_color,
+        }
+        notes.append(note_obj)
+        positions[note_id] = {"x": x, "y": y}
+        card_colors[note_id] = clean_color
+
+        persistable["notes"] = notes
+        persistable["positions"] = positions
+        persistable["cardColors"] = card_colors
+
+        await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+        self.board_mutated = True
+        return {"ok": True, "note": note_obj}
+
+    async def correlate_hidden_links(self) -> dict[str, Any]:
+        result = await self._request_json("POST", f"/investigations/{self.investigation_id}/correlate-hidden")
+        self.board_mutated = True
+        return {"ok": True, "result": result}
+
+    async def create_watchlist_rule(
+        self,
+        name: str,
+        trigger: str,
+        pattern: dict[str, Any],
+    ) -> dict[str, Any]:
+        clean_name = str(name or "").strip()[:120]
+        norm_trigger = str(trigger or "").strip().upper()
+        if not clean_name:
+            raise ValueError("Watchlist rule name is required")
+        if norm_trigger not in VALID_WATCHLIST_TRIGGERS:
+            raise ValueError(f"Unsupported trigger '{trigger}'. Allowed: {sorted(VALID_WATCHLIST_TRIGGERS)}")
+        if not isinstance(pattern, dict) or not pattern:
+            raise ValueError("Watchlist pattern must be a non-empty JSON object")
+
+        created = await self._request_json(
+            "POST",
+            "/watchlists",
+            json={
+                "name": clean_name,
+                "trigger": norm_trigger,
+                "pattern": pattern,
+                "isActive": True,
+            },
+        )
+        return {"ok": True, "watchlist": created}
+
+    # ------------------------------------------------------------------
+    # Dispatcher & action trace recorder
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _summarize_tool_result(name: str, arguments: dict[str, Any], result: dict[str, Any], ok: bool) -> str:
+        if not ok:
+            return f"{name} failed: {result.get('error', 'unknown error')}"
+        if name == "rag_search_database":
+            cnt = len(result.get("results") or [])
+            mode = "vector+bm25" if result.get("usedEmbeddings") else "bm25"
+            return f"RAG search '{arguments.get('query', '')}' returned {cnt} chunks ({mode})"
+        if name == "get_board_state":
+            return (
+                f"Loaded board state: {result.get('nodeCount', 0)} entities, "
+                f"{result.get('edgeCount', 0)} edges, {result.get('noteCount', 0)} notes"
+            )
+        if name == "add_entity_to_board":
+            return f"Added {arguments.get('kind')} '{arguments.get('value')}' (id={result.get('entityId')})"
+        if name == "run_osint_enrichment":
+            ent = result.get("entity") or {}
+            return (
+                f"Enriched {ent.get('value') or arguments.get('entity_id')} "
+                f"(status={result.get('jobStatus')}, findings={ent.get('findingsCount', 0)})"
+            )
+        if name == "add_graph_relation":
+            return f"Linked {arguments.get('source_id')} -[{arguments.get('relation')}]-> {arguments.get('target_id')}"
+        if name == "add_board_note":
+            return f"Pinned board note '{arguments.get('title')}'"
+        if name == "correlate_hidden_links":
+            return "Ran hidden-link correlation engine on investigation"
+        if name == "create_watchlist_rule":
+            return f"Created watchlist rule '{arguments.get('name')}' ({arguments.get('trigger')})"
+        return f"Executed {name}"
+
+    async def execute_tool(
+        self,
+        iteration: int,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        args = arguments if isinstance(arguments, dict) else {}
+        dispatch = {
+            "rag_search_database": self.rag_search_database,
+            "get_board_state": self.get_board_state,
+            "add_entity_to_board": self.add_entity_to_board,
+            "run_osint_enrichment": self.run_osint_enrichment,
+            "add_graph_relation": self.add_graph_relation,
+            "add_board_note": self.add_board_note,
+            "correlate_hidden_links": self.correlate_hidden_links,
+            "create_watchlist_rule": self.create_watchlist_rule,
+        }
+
+        handler = dispatch.get(name)
+        if handler is None:
+            err_res = {"ok": False, "error": f"Unknown tool: {name}"}
+            self.actions.append(
+                {
+                    "iteration": iteration,
+                    "tool": name,
+                    "arguments": args,
+                    "summary": self._summarize_tool_result(name, args, err_res, False),
+                    "ok": False,
+                }
+            )
+            return err_res
+
+        try:
+            result = await handler(**args)
+            ok = True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Tool %s failed on iteration %d: %s", name, iteration, exc)
+            result = {"ok": False, "error": str(exc)}
+            ok = False
+
+        if ok and name in MUTATING_TOOLS:
+            self.board_mutated = True
+
+        self.actions.append(
+            {
+                "iteration": iteration,
+                "tool": name,
+                "arguments": args,
+                "summary": self._summarize_tool_result(name, args, result, ok),
+                "ok": ok,
+            }
+        )
+        return result

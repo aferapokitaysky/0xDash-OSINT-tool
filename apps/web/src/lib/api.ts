@@ -75,6 +75,105 @@ export interface FileIntelReport {
   gps?: { lat: number; lng: number; altitude?: number };
   entityId: string;
 }
+export interface WatchlistItem {
+  id: string;
+  name: string;
+  isActive: boolean;
+  trigger: 'ENTITY_VALUE' | 'PROVIDER_FINDING' | 'RISK_SCORE';
+  pattern: Record<string, unknown>;
+  createdAt: string;
+  _count?: { alerts: number };
+}
+export interface AlertItem {
+  id: string;
+  watchlistId?: string | null;
+  investigationId?: string | null;
+  title: string;
+  description: string;
+  severity: Severity;
+  status: 'NEW' | 'ACKED' | 'RESOLVED' | 'DISMISSED';
+  payload?: Record<string, unknown>;
+  createdAt: string;
+  ackedAt?: string | null;
+  resolvedAt?: string | null;
+}
+export interface SearchHit {
+  type: 'investigation' | 'entity' | 'finding' | 'provider_result' | 'note';
+  id: string;
+  title: string;
+  snippet: string;
+  investigationId?: string;
+  entityId?: string;
+  kind?: string;
+  severity?: Severity;
+  score?: number;
+  createdAt?: string;
+}
+export interface SearchResponse {
+  engine: 'opensearch' | 'prisma';
+  total: number;
+  items: SearchHit[];
+}
+export interface PlaybookStep {
+  label: string;
+  providers: string[];
+  depth?: number;
+}
+export interface PlaybookTemplate {
+  id: string;
+  name: string;
+  description: string;
+  targetKinds: EntityKind[];
+  steps: PlaybookStep[];
+}
+export interface PlaybookRunResult {
+  playbookId: string;
+  rootEntityId: string;
+  queuedJobs: Array<{ entityId: string; jobId: string; step: string; providers: string[] }>;
+  totalQueued: number;
+}
+export interface CorrelateHiddenResult {
+  investigationId: string;
+  discovered: number;
+  links: Array<{
+    fromId: string;
+    toId: string;
+    fromLabel: string;
+    toLabel: string;
+    reason: string;
+    sharedValue: string;
+    confidence: number;
+  }>;
+}
+export interface AiStatus {
+  geminiConfigured: boolean;
+  ollamaConfigured: boolean;
+  defaultProvider: 'gemini' | 'ollama' | null;
+  geminiModel: string;
+  ollamaModel: string;
+}
+export interface AiAgentAction {
+  iteration: number;
+  tool: string;
+  arguments: Record<string, unknown>;
+  summary: string;
+  ok: boolean;
+}
+export interface AiAnalysisResult {
+  provider: 'gemini' | 'ollama';
+  model: string;
+  language: 'ru' | 'en';
+  generatedAt: string;
+  summary: string;
+  hypotheses: Array<{ title: string; confidence: string | number; reasoning: string }>;
+  contradictions: string[];
+  nextSteps: string[];
+  reportMarkdown: string;
+  actions?: AiAgentAction[];
+  boardMutated?: boolean;
+  interactionId?: string | null;
+  viaPythonAgent?: boolean;
+}
 export interface BoardSavedSnapshot {
   id: string;
   name: string;
@@ -192,7 +291,7 @@ async function requestOnce<T>(path: string, init: RequestInit, canRefresh: boole
   return response.json() as Promise<T>;
 }
 
-async function refreshAccessToken(): Promise<string | null> {
+export async function refreshAccessToken(): Promise<string | null> {
   if (typeof window === 'undefined') return null;
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
@@ -244,14 +343,55 @@ export const api = {
   detachEntity: (investigationId: string, entityId: string) => request<{ detached: boolean }>(`/investigations/${investigationId}/entities/${entityId}`, { method: 'DELETE' }),
   entity: async (id: string) => dossier(await request<Raw>(`/entities/${id}`)),
   entities: async (params = '') => mapPage(await request<Raw[] | Paginated<Raw>>(`/entities${params}`), entity),
-  enrich: (id: string, providers?: string[]) => request<{ jobId: string }>(`/entities/${id}/enrichments`, { method: 'POST', body: JSON.stringify(providers?.length ? { providers } : {}) }),
+  enrich: (id: string, providers?: string[], forceRefresh?: boolean) =>
+    request<{ jobId: string }>(`/entities/${id}/enrichments`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(providers?.length ? { providers } : {}),
+        ...(forceRefresh ? { forceRefresh: true } : {}),
+      }),
+    }),
   enrichmentStatus: (jobId: string) => request<{ id: string; state: string; progress?: number; failedReason?: string }>(`/enrichments/${jobId}`),
   graph: (id: string) => request<InvestigationGraph>(`/investigations/${id}/graph`),
   saveGraph: (id: string, data: Record<string, unknown>) => request<unknown>(`/investigations/${id}/graph`, { method: 'POST', body: JSON.stringify(data) }),
   timeline: (id: string) => request<Paginated<TimelineEvent>>(`/investigations/${id}/timeline`),
   correlations: (id: string) => request<{ correlations: Record<string, Array<{ id: string; title: string }>> }>(`/investigations/${id}/correlations`),
+  correlateHidden: (id: string) => request<CorrelateHiddenResult>(`/investigations/${id}/correlate-hidden`, { method: 'POST' }),
   runPivotPlaybook: (investigationId: string, entityId: string) =>
     request<{ rootEntityId: string; queuedCount: number; entityIds: string[] }>(`/investigations/${investigationId}/pivot/${entityId}`, { method: 'POST' }),
+  playbooks: () => request<PlaybookTemplate[]>('/playbooks'),
+  runPlaybook: (
+    investigationId: string,
+    body: { entityId: string; playbookId?: string; customSteps?: PlaybookStep[]; forceRefresh?: boolean },
+  ) => request<PlaybookRunResult>(`/playbooks/investigations/${investigationId}/run`, { method: 'POST', body: JSON.stringify(body) }),
+  watchlists: () => request<WatchlistItem[]>('/watchlists'),
+  createWatchlist: (body: { name: string; trigger: WatchlistItem['trigger']; pattern: Record<string, unknown>; isActive?: boolean }) =>
+    request<WatchlistItem>('/watchlists', { method: 'POST', body: JSON.stringify(body) }),
+  updateWatchlist: (id: string, body: Partial<{ name: string; isActive: boolean; pattern: Record<string, unknown> }>) =>
+    request<WatchlistItem>(`/watchlists/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteWatchlist: (id: string) => request<{ deleted: boolean; id: string }>(`/watchlists/${id}`, { method: 'DELETE' }),
+  alerts: (params = '') => request<Paginated<AlertItem>>(`/alerts${params}`),
+  updateAlertStatus: (id: string, status: AlertItem['status']) =>
+    request<AlertItem>(`/alerts/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  search: (q: string, type?: string) =>
+    request<SearchResponse>(`/search?q=${encodeURIComponent(q)}${type ? `&type=${encodeURIComponent(type)}` : ''}`),
+  reindexSearch: () => request<{ indexed: number; engine: string }>('/search/reindex', { method: 'POST' }),
+  aiStatus: () => request<AiStatus>('/ai/status'),
+  analyzeInvestigation: (
+    investigationId: string,
+    body: { provider?: 'gemini' | 'ollama'; language?: 'ru' | 'en'; model?: string } = {},
+  ) => request<AiAnalysisResult>(`/ai/investigations/${investigationId}/analyze`, { method: 'POST', body: JSON.stringify(body) }),
+  runAiAgent: (
+    investigationId: string,
+    body: {
+      prompt: string;
+      provider?: 'gemini' | 'ollama';
+      language?: 'ru' | 'en';
+      model?: string;
+      maxIterations?: number;
+      previousInteractionId?: string;
+    },
+  ) => request<AiAnalysisResult>(`/ai/investigations/${investigationId}/agent`, { method: 'POST', body: JSON.stringify(body) }),
   providers: () => request<Provider[]>('/providers'),
   setProviderKey: (name: string, apiKey: string) =>
     request<{ name: string; enabled: boolean; maskedKey: string | null; source: 'ui' | 'env' | null }>(
@@ -272,9 +412,9 @@ export const api = {
 
 export function detectEntityKind(value: string): EntityKind | null {
   const v = value.trim();
-  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(v) || v.includes(':')) return 'IP';
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return 'EMAIL';
   if (/^https?:\/\//i.test(v)) return 'URL';
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(v) || (/^[0-9a-f:]+$/i.test(v) && v.includes(':'))) return 'IP';
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return 'EMAIL';
   if (/^(?:[a-f\d]{32}|[a-f\d]{40}|[a-f\d]{64})$/i.test(v)) return 'HASH';
   if (/^(?:bc1[a-zA-HJ-NP-Z0-9]{25,62}|0x[a-fA-F0-9]{40}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|T[1-9A-HJ-NP-Za-km-z]{33})$/.test(v)) return 'CRYPTO_WALLET';
   if (/^\+?[\d\s().-]{7,24}$/.test(v)) return 'PHONE';

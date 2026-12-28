@@ -1,6 +1,8 @@
 import { 
   BaseProvider, 
+  ProviderAuthError,
   ProviderMetadata, 
+  ProviderRateLimitError,
   ProviderRunContext, 
   ProviderRunResult,
 } from '@osint/plugin-sdk';
@@ -19,15 +21,16 @@ export class VirusTotalProvider extends BaseProvider {
   };
 
   protected async query(ctx: ProviderRunContext): Promise<ProviderRunResult<any>> {
-    const { entityKind, value, apiKey } = ctx;
-    if (!apiKey) throw new Error('VirusTotal API key is required');
+    const { entityKind, apiKey } = ctx;
+    const value = ctx.value.trim();
+    if (!apiKey) throw new ProviderAuthError('virustotal', 'VirusTotal API key is required');
 
     let endpoint = '';
     switch (entityKind) {
-      case EntityKind.IP: endpoint = `ip_addresses/${value}`; break;
-      case EntityKind.DOMAIN: endpoint = `domains/${value}`; break;
-      case EntityKind.URL: endpoint = `urls/${Buffer.from(value).toString('base64').replace(/=/g, '')}`; break;
-      case EntityKind.HASH: endpoint = `files/${value}`; break;
+      case EntityKind.IP: endpoint = `ip_addresses/${encodeURIComponent(value)}`; break;
+      case EntityKind.DOMAIN: endpoint = `domains/${encodeURIComponent(value)}`; break;
+      case EntityKind.URL: endpoint = `urls/${Buffer.from(value).toString('base64url')}`; break;
+      case EntityKind.HASH: endpoint = `files/${encodeURIComponent(value)}`; break;
       default: return { data: null };
     }
 
@@ -58,8 +61,11 @@ export class VirusTotalProvider extends BaseProvider {
         riskSignals,
       };
     } catch (error) {
-      if (axios.isAxiosError(error) && error.response?.status === 404) {
-        return { data: null };
+      if (axios.isAxiosError(error)) {
+        const status = error.response?.status;
+        if (status === 404) return { data: null };
+        if (status === 401 || status === 403) throw new ProviderAuthError('virustotal', `HTTP ${status}`);
+        if (status === 429) throw new ProviderRateLimitError('virustotal');
       }
       throw error;
     }

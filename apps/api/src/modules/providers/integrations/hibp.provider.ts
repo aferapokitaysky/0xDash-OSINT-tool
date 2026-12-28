@@ -1,6 +1,8 @@
 import { 
   BaseProvider, 
+  ProviderAuthError,
   ProviderMetadata, 
+  ProviderRateLimitError,
   ProviderRunContext, 
   ProviderRunResult,
 } from '@osint/plugin-sdk';
@@ -20,10 +22,10 @@ export class HibpProvider extends BaseProvider {
 
   protected async query(ctx: ProviderRunContext): Promise<ProviderRunResult<any>> {
     const { value, apiKey } = ctx;
-    if (!apiKey) throw new Error('HIBP API key is required');
+    if (!apiKey) throw new ProviderAuthError('hibp', 'HIBP API key is required');
 
     try {
-      const response = await axios.get(`https://haveibeenpwned.com/api/v3/breachedaccount/${value}`, {
+      const response = await axios.get(`https://haveibeenpwned.com/api/v3/breachedaccount/${encodeURIComponent(value.trim())}`, {
         headers: { 
           'hibp-api-key': apiKey,
           'user-agent': 'OSINT-Platform-Intelligence-App'
@@ -53,8 +55,10 @@ export class HibpProvider extends BaseProvider {
       };
     } catch (error) {
       if (axios.isAxiosError(error)) {
-        if (error.response?.status === 404) return { data: null };
-        if (error.response?.status === 429) throw new Error('HIBP Rate limit exceeded');
+        const status = error.response?.status;
+        if (status === 404) return { data: null };
+        if (status === 401 || status === 403) throw new ProviderAuthError('hibp', `HTTP ${status}`);
+        if (status === 429) throw new ProviderRateLimitError('hibp');
       }
       throw error;
     }

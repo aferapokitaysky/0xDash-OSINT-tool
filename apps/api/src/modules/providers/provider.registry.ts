@@ -39,6 +39,12 @@ import { TelegramPublicProvider } from './integrations/telegram-public.provider'
 import { GleifCompanyProvider } from './integrations/gleif-company.provider';
 import { PgpKeyserverProvider } from './integrations/pgp-keyserver.provider';
 import { EnsResolverProvider } from './integrations/ens-resolver.provider';
+import { BgpViewPeeringDbProvider } from './integrations/bgpview-peeringdb.provider';
+import { NvdCisaKevProvider } from './integrations/nvd-cisa-kev.provider';
+import { OpenSanctionsCorpProvider } from './integrations/opensanctions-corp.provider';
+import { WaybackDiffProvider } from './integrations/wayback-diff.provider';
+import { SecEdgarProvider } from './integrations/sec-edgar.provider';
+import { PassiveSubdomainsProvider } from './integrations/passive-subdomains.provider';
 import { EntityKind } from '@osint/types';
 
 @Injectable()
@@ -98,6 +104,12 @@ export class ProviderRegistry implements OnModuleInit {
     this.register(new GleifCompanyProvider());
     this.register(new PgpKeyserverProvider());
     this.register(new EnsResolverProvider());
+    this.register(new BgpViewPeeringDbProvider());
+    this.register(new NvdCisaKevProvider());
+    this.register(new OpenSanctionsCorpProvider());
+    this.register(new WaybackDiffProvider());
+    this.register(new SecEdgarProvider());
+    this.register(new PassiveSubdomainsProvider());
   }
 
   private loadKeysFromDisk() {

@@ -27,6 +27,8 @@ import {
   Pencil,
 } from 'lucide-react';
 import { SettingsModal, applyUiPrefs, loadUiPrefs, type SettingsTab } from '@/components/dashboard/settings-modal';
+import { GlobalSearchModal } from '@/components/dashboard/global-search-modal';
+import { useGlobalAlerts } from '@/lib/realtime';
 import { cn } from '@/lib/utils';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -49,6 +51,7 @@ const navItems = [
   { icon: Layers, label: 'Мои доски', href: '/investigations' },
   { icon: Search, label: 'Поиск / OSINT', href: '/intelligence' },
   { icon: Database, label: 'Реестр сущностей', href: '/entities' },
+  { icon: Bell, label: 'Алерты и Watchlist', href: '/watchlists' },
   { icon: Upload, label: 'Импорт', href: '/import' },
   { icon: History, label: 'Журнал аудита', href: '/logs' },
   { icon: Settings, label: 'Провайдеры', href: '/settings' },
@@ -79,6 +82,31 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+
+  const newAlertsQuery = useQuery({
+    queryKey: ['alerts', 'new'],
+    queryFn: () => api.alerts('?status=NEW&limit=20'),
+    enabled: Boolean(session),
+    refetchInterval: 60_000,
+  });
+  const unreadAlertsCount = newAlertsQuery.data?.total ?? 0;
+
+  useGlobalAlerts(() => {
+    queryClient.invalidateQueries({ queryKey: ['alerts'] });
+  });
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (/^\/investigations\/[^/]+$/.test(pathname)) return;
+        e.preventDefault();
+        setGlobalSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pathname]);
 
   useEffect(() => {
     const p = loadUiPrefs();
@@ -649,6 +677,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       <SettingsModal open={settingsOpen} initialTab={settingsTab} onClose={() => setSettingsOpen(false)} />
+      <GlobalSearchModal open={globalSearchOpen} onClose={() => setGlobalSearchOpen(false)} />
 
       {mobileOpen && (
         <button
@@ -706,13 +735,30 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
               </div>
             </div>
 
-            <Link
-              href="/logs"
-              title="Журнал событий"
-              className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-[#202024] hover:text-white"
-            >
-              <Bell className="h-4 w-4" />
-            </Link>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setGlobalSearchOpen(true)}
+                title="Глобальный поиск по всем расследованиям и ответам провайдеров (Ctrl+K)"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[#1c1c20] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-[#6c8cd5]/50 hover:text-white"
+              >
+                <Search className="h-3.5 w-3.5 text-[#6c8cd5]" />
+                <span className="hidden sm:inline">OpenSearch</span>
+                <kbd className="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[10px] text-zinc-400">⌘K</kbd>
+              </button>
+              <Link
+                href="/watchlists"
+                title={unreadAlertsCount > 0 ? `Новые алерты: ${unreadAlertsCount}` : 'Алерты и Watchlist'}
+                className="relative rounded-lg p-1.5 text-zinc-400 transition hover:bg-[#202024] hover:text-white"
+              >
+                <Bell className={cn('h-4 w-4', unreadAlertsCount > 0 && 'text-amber-300')} />
+                {unreadAlertsCount > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold text-white">
+                    {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
+                  </span>
+                )}
+              </Link>
+            </div>
           </header>
         )}
 

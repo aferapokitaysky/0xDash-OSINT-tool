@@ -14,6 +14,10 @@ import { EventsModule } from './modules/events/events.module';
 import { HealthModule } from './modules/health/health.module';
 import { EvidenceModule } from './modules/evidence/evidence.module';
 import { ActivityModule } from './modules/activity/activity.module';
+import { WatchlistsModule } from './modules/watchlists/watchlists.module';
+import { SearchModule } from './modules/search/search.module';
+import { PlaybooksModule } from './modules/playbooks/playbooks.module';
+import { AiModule } from './modules/ai/ai.module';
 
 @Module({
   imports: [
@@ -52,6 +56,10 @@ import { ActivityModule } from './modules/activity/activity.module';
     HealthModule,
     EvidenceModule,
     ActivityModule,
+    WatchlistsModule,
+    SearchModule,
+    PlaybooksModule,
+    AiModule,
   ],
   controllers: [],
   providers: [

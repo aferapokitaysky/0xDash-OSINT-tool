@@ -59,11 +59,16 @@ import {
   FileDown,
   Focus,
   ClipboardList,
+  Bot,
+  Radar,
 } from 'lucide-react';
 import { Whiteboard3DModal } from './whiteboard-3d';
 import { GeoMapCard } from './geo-map-card';
 import { GlobalGeoMapModal } from './global-geo-map';
 import { CaseBriefingModal } from './case-briefing';
+import { PlaybookModal } from './playbook-modal';
+import { AiAnalystModal } from './ai-analyst-modal';
+import { useBoardLiveUpdates } from '@/lib/realtime';
 import { buildMarkdownReport, buildPrintableHtmlReport, buildStix21Bundle } from './whiteboard-export';
 import {
   api,
@@ -247,6 +252,45 @@ export function OsintWhiteboard({
   const [view3DOpen, setView3DOpen] = useState(false);
   const [globalMapOpen, setGlobalMapOpen] = useState(false);
   const [briefingOpen, setBriefingOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [playbookEntity, setPlaybookEntity] = useState<GraphNode | null>(null);
+  const [correlatingHidden, setCorrelatingHidden] = useState(false);
+
+  // Live WebSocket updates for all entities on the board + investigation alerts
+  const boardEntityIds = useMemo(() => graph.nodes.map((n) => n.id), [graph.nodes]);
+  const liveRefreshTimerRef = useRef<number | null>(null);
+  useBoardLiveUpdates(investigation.id, boardEntityIds, {
+    onProviderCompleted: () => {
+      if (liveRefreshTimerRef.current) window.clearTimeout(liveRefreshTimerRef.current);
+      liveRefreshTimerRef.current = window.setTimeout(() => {
+        onRefresh();
+      }, 450);
+    },
+    onEnrichmentCompleted: () => {
+      onRefresh();
+    },
+    onAlertCreated: (ev) => {
+      showNotice(`Новый алерт (${ev.severity}): ${ev.title}`);
+    },
+  });
+
+  async function runCorrelateHidden() {
+    if (correlatingHidden) return;
+    setCorrelatingHidden(true);
+    try {
+      const res = await api.correlateHidden(investigation.id);
+      if (res.discovered > 0) {
+        showNotice(`Найдено скрытых связей: ${res.discovered}`);
+        onRefresh();
+      } else {
+        showNotice('Новых скрытых совпадений (трекеры, SSL, Favicon, ASN, PGP) не обнаружено');
+      }
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Ошибка поиска скрытых связей');
+    } finally {
+      setCorrelatingHidden(false);
+    }
+  }
   const [focusMode, setFocusMode] = useState(false);
   const [kindFilter, setKindFilter] = useState<'ALL' | 'IP' | 'DOMAIN' | 'USERNAME' | 'CRYPTO_WALLET' | 'EMAIL' | 'RISK'>('ALL');
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -1214,7 +1258,9 @@ export function OsintWhiteboard({
 
   function onCanvasPointerMove(e: React.PointerEvent<HTMLDivElement>) {
     const world = screenToWorld(e.clientX, e.clientY);
-    setMouseWorld(world);
+    if (connectingFrom && !dragConnect) {
+      setMouseWorld(world);
+    }
 
     if (dragConnect) {
       const hit = hitTestCard(geometries, world.x, world.y, dragConnect.sourceId);
@@ -1979,9 +2025,17 @@ export function OsintWhiteboard({
                     d={d}
                     fill="none"
                     opacity={isCardDimmed(edge.source) && isCardDimmed(edge.target) ? 0.12 : isCardDimmed(edge.source) || isCardDimmed(edge.target) ? 0.28 : 1}
-                    stroke={isPathEdge ? '#fbbf24' : isHighlighted ? '#5b8def' : 'rgba(220, 224, 235, 0.34)'}
-                    strokeWidth={isPathEdge ? 2.6 : isHighlighted ? 2.1 : 1.45}
-                    strokeDasharray={edge.manual ? '5 4' : undefined}
+                    stroke={
+                      isPathEdge
+                        ? '#fbbf24'
+                        : isHighlighted
+                          ? '#5b8def'
+                          : edge.label === 'inferred_link'
+                            ? '#a78bfa'
+                            : 'rgba(220, 224, 235, 0.34)'
+                    }
+                    strokeWidth={isPathEdge ? 2.6 : isHighlighted ? 2.1 : edge.label === 'inferred_link' ? 1.7 : 1.45}
+                    strokeDasharray={edge.manual ? '5 4' : edge.label === 'inferred_link' ? '4 4' : undefined}
                     markerEnd={isPathEdge ? 'url(#wb-arrow-path)' : isHighlighted ? 'url(#wb-arrow-active)' : 'url(#wb-arrow)'}
                   />
                   {edge.label && (
@@ -2159,6 +2213,14 @@ export function OsintWhiteboard({
                       >
                         {isPivotBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
                         <span>Pivot</span>
+                      </button>
+                      <button
+                        onClick={() => setPlaybookEntity(node)}
+                        title="Конструктор OSINT-плейбуков"
+                        className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white"
+                      >
+                        <GitBranch className="h-3.5 w-3.5" />
+                        <span>Плейбук</span>
                       </button>
                       <span className="mx-0.5 h-3.5 w-px bg-white/10" />
                       <button
@@ -2805,6 +2867,21 @@ export function OsintWhiteboard({
           </button>
           <button onClick={() => setBriefingOpen(true)} title="Сводка расследования и следующие шаги" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <ClipboardList className="h-4 w-4" />
+          </button>
+          <button
+            onClick={() => void runCorrelateHidden()}
+            disabled={correlatingHidden}
+            title="Найти скрытые связи (трекеры, Favicon, SSL, ASN, PGP, NS)"
+            className="rounded-xl p-2 text-violet-300 transition hover:bg-violet-500/20 hover:text-white disabled:opacity-50"
+          >
+            {correlatingHidden ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
+          </button>
+          <button
+            onClick={() => setAiOpen(true)}
+            title="AI-агент Gemini (RAG + авто-анализ + граф)"
+            className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/25 hover:text-white"
+          >
+            <Bot className="h-4 w-4" />
           </button>
           <button onClick={tidyBoard} title="Привести в порядок (выстроить все блоки последовательно)" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
             <LayoutGrid className="h-4 w-4" />
@@ -3488,7 +3565,7 @@ export function OsintWhiteboard({
         <CaseBriefingModal
           investigation={investigation}
           nodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
-          edgesCount={allEdges.length}
+          edges={allEdges}
           maps={allMaps}
           clusters={clusters}
           hubs={centrality.hubs.map((id) => ({
@@ -3496,9 +3573,45 @@ export function OsintWhiteboard({
             label: graph.nodes.find((n) => n.id === id)?.label ?? id,
             degree: centrality.degrees[id] ?? 0,
           }))}
-          correlationsCount={Object.keys(correlationsMap).length}
+          correlations={correlationsMap}
           onFocusCard={(id) => focusCard(id)}
           onClose={() => setBriefingOpen(false)}
+        />
+      )}
+
+      {/* OSINT Playbook Modal */}
+      {playbookEntity && (
+        <PlaybookModal
+          investigationId={investigation.id}
+          entity={playbookEntity}
+          availableProviders={providers}
+          onLaunched={(res) => {
+            showNotice(`Плейбук запущен: ${res.totalQueued} задач обогащения в очереди`);
+            setPlaybookEntity(null);
+          }}
+          onClose={() => setPlaybookEntity(null)}
+        />
+      )}
+
+      {/* AI Case Analyst & Autonomous Gemini Agent Modal */}
+      {aiOpen && (
+        <AiAnalystModal
+          investigationId={investigation.id}
+          investigationTitle={investigation.title}
+          onAddNote={(title, body) => {
+            const id = `note-${Date.now()}`;
+            const spot = { x: Math.round((-pan.x + 260) / zoom), y: Math.round((-pan.y + 180) / zoom) };
+            const newNote: BoardNote = { id, title, body, x: spot.x, y: spot.y, color: '#6c8cd5' };
+            const nextNotes = [...notes, newNote];
+            setNotes(nextNotes);
+            saveImmediately({ notes: nextNotes });
+            showNotice('AI-отчёт добавлен на доску как заметка');
+          }}
+          onBoardMutated={() => {
+            onRefresh();
+            showNotice('AI-агент обновил граф и доску');
+          }}
+          onClose={() => setAiOpen(false)}
         />
       )}
 

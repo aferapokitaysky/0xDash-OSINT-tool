@@ -49,12 +49,42 @@ export default function ImportPage() {
           remappedPositions[idMap[k] ?? k] = v;
         }
 
+        const rawManualEdges = Array.isArray(parsed.manualEdges)
+          ? (parsed.manualEdges as Array<{ id?: string; source?: string; target?: string; relation?: string; confidence?: number; sourceName?: string }>)
+          : [];
+        const remappedManualEdges = rawManualEdges
+          .filter((e) => e && typeof e.source === 'string' && typeof e.target === 'string')
+          .map((e) => ({
+            ...e,
+            source: idMap[e.source!] ?? e.source!,
+            target: idMap[e.target!] ?? e.target!,
+          }))
+          .filter((e) => e.source && e.target && e.source !== e.target);
+
+        const rawCardColors = (parsed.cardColors ?? (parsed.graph as Record<string, unknown> | undefined)?.cardColors) as Record<string, string> | undefined;
+        const remappedCardColors: Record<string, string> = {};
+        if (rawCardColors && typeof rawCardColors === 'object') {
+          for (const [k, v] of Object.entries(rawCardColors)) {
+            remappedCardColors[idMap[k] ?? k] = v;
+          }
+        }
+
+        const rawClusters = (parsed.clusters ?? (parsed.graph as Record<string, unknown> | undefined)?.clusters) as Array<{ id: string; name: string; color: string; cardIds: string[] }> | undefined;
+        const remappedClusters = Array.isArray(rawClusters)
+          ? rawClusters.map((c) => ({
+              ...c,
+              cardIds: Array.isArray(c.cardIds) ? c.cardIds.map((cid) => idMap[cid] ?? cid) : [],
+            }))
+          : [];
+
         await api.saveGraph(created.id, {
           positions: remappedPositions,
           notes: Array.isArray(parsed.notes) ? parsed.notes : [],
           maps: Array.isArray(parsed.maps) ? parsed.maps : [],
-          manualEdges: Array.isArray(parsed.manualEdges) ? parsed.manualEdges : [],
+          manualEdges: remappedManualEdges,
           strokes: Array.isArray(parsed.strokes) ? parsed.strokes : [],
+          ...(Object.keys(remappedCardColors).length ? { cardColors: remappedCardColors } : {}),
+          ...(remappedClusters.length ? { clusters: remappedClusters } : {}),
         });
 
         client.invalidateQueries({ queryKey: ['investigations'] });

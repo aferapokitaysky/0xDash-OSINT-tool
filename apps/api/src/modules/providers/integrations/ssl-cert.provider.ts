@@ -1,4 +1,3 @@
-import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import * as tls from 'node:tls';
 import {
@@ -8,47 +7,17 @@ import {
   ProviderRunResult,
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
+import { resolvePublicTarget } from './ssrf.util';
 
-function isPrivateIp(ip: string): boolean {
-  const lower = ip.toLowerCase();
-  if (lower === '::1' || lower === '::' || lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) {
-    return true;
-  }
-  const v4 = lower.startsWith('::ffff:') ? lower.slice(7) : lower;
-  const p = v4.split('.').map(Number);
-  if (p.length !== 4 || p.some((n) => Number.isNaN(n))) return false;
-  return p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
-}
-
-async function assertPublicHost(raw: string): Promise<{ host: string; port: number }> {
-  const cleaned = raw.trim().replace(/^https?:\/\//i, '').split('/')[0];
-  const [hostPart, portPart] = cleaned.split(':');
-  const host = (hostPart || '').toLowerCase();
-  const port = portPart ? Number(portPart) : 443;
-  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
-    throw new Error('Private or internal hostnames are blocked');
-  }
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('Invalid port');
-  }
-  if (isIP(host)) {
-    if (isPrivateIp(host)) throw new Error('Private or reserved IP addresses are blocked');
-    return { host, port };
-  }
-  if (!host.includes('.')) throw new Error('Single-label internal hostnames are blocked');
-  const records = await lookup(host, { all: true });
-  if (!records.length) throw new Error('Could not resolve hostname');
-  for (const r of records) {
-    if (isPrivateIp(r.address)) throw new Error('Hostname resolves to a private or reserved IP');
-  }
-  return { host, port };
-}
-
-function fetchTlsCert(host: string, port: number): Promise<{ cert: tls.PeerCertificate; protocol: string | null }> {
+function fetchTlsCert(
+  resolvedIp: string,
+  host: string,
+  port: number,
+): Promise<{ cert: tls.PeerCertificate; protocol: string | null }> {
   return new Promise((resolve, reject) => {
     const socket = tls.connect(
       {
-        host,
+        host: resolvedIp,
         port,
         servername: isIP(host) ? undefined : host,
         rejectUnauthorized: false,
@@ -88,8 +57,8 @@ export class SslCertProvider extends BaseProvider {
   };
 
   protected async query(ctx: ProviderRunContext): Promise<ProviderRunResult<any>> {
-    const { host, port } = await assertPublicHost(ctx.value);
-    const { cert, protocol } = await fetchTlsCert(host, port);
+    const { host, resolvedIp, port } = await resolvePublicTarget(ctx.value, 443);
+    const { cert, protocol } = await fetchTlsCert(resolvedIp, host, port);
 
     const rawSan = cert.subjectaltname || '';
     const sanDomains = Array.from(
