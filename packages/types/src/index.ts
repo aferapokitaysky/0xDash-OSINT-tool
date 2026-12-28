@@ -106,6 +106,7 @@ export type AttachEntityDto = z.infer<typeof attachEntitySchema>;
 
 export const enrichmentRequestSchema = z.object({
   providers: z.array(z.string().min(1)).optional(),
+  forceRefresh: z.boolean().optional(),
 });
 export type EnrichmentRequestDto = z.infer<typeof enrichmentRequestSchema>;
 
