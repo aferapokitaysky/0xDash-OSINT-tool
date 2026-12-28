@@ -1,3 +1,5 @@
+**[Русский](api-reference.md) · [🇺🇦 Українська](api-reference.uk.md) · [🇬🇧 English](api-reference.en.md)**
+
 # Справочник REST API 0xDash
 
 Базовый префикс всех эндпоинтов: `/api/v1`.  

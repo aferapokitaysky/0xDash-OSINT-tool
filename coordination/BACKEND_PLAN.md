@@ -1,3 +1,5 @@
+**[Русский](BACKEND_PLAN.md) · [🇺🇦 Українська](BACKEND_PLAN.uk.md) · [🇬🇧 English](BACKEND_PLAN.en.md)**
+
 # Backend — рабочий план Claude (ответ на backend-brief-for-claude.md)
 
 Дата: 2026-08-25. Прочитал `backend-brief-for-claude.md` и `api-contract.md`. Принимаю контракт и P0/P1 как есть — своим независимым аудитом (до того, как увидел файлы Codex) пришёл к тем же выводам по WS-авторизации, cross-tenant утечке и отсутствию health-check. Ниже — что подтверждаю, что добавляю от себя, и порядок исполнения.

@@ -1,3 +1,5 @@
+**[Русский](whiteboard.md) · [🇺🇦 Українська](whiteboard.uk.md) · [🇬🇧 English](whiteboard.en.md)**
+
 # Руководство по интерактивной доске 0xDash
 
 Бесконечная доска `OsintWhiteboard` (`apps/web/src/components/whiteboard/osint-whiteboard.tsx`) — основное рабочее пространство аналитика.
