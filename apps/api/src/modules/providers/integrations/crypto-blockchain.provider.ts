@@ -18,7 +18,7 @@ const KNOWN_WALLET_LABELS: Record<string, { label: string; category: 'sanctioned
   '0x71660c4005ba85c37ccec55d0c4493e66fe775d3': { label: 'Coinbase Hot Wallet', category: 'exchange' },
 };
 
-async function fetchUsdSpot(symbol: 'BTC' | 'ETH' | 'SOL' | 'LTC' | 'DOGE' | 'TRX'): Promise<number | null> {
+async function fetchUsdSpot(symbol: 'BTC' | 'ETH' | 'SOL' | 'LTC' | 'DOGE' | 'TRX' | 'BNB' | 'POL' | 'MATIC' | 'AVAX' | 'TON'): Promise<number | null> {
   try {
     const res = await fetch(`https://api.coinbase.com/v2/prices/${symbol}-USD/spot`, {
       signal: AbortSignal.timeout(4_000),
@@ -32,13 +32,156 @@ async function fetchUsdSpot(symbol: 'BTC' | 'ETH' | 'SOL' | 'LTC' | 'DOGE' | 'TR
   }
 }
 
-function detectChain(addr: string): 'BTC' | 'ETH' | 'TRON' | 'LTC' | 'DOGE' | 'SOL' | 'UNKNOWN' {
+interface EvmChainSpec {
+  id: 'ETH' | 'BNB' | 'POL' | 'ARB' | 'OP' | 'BASE' | 'AVAX';
+  name: string;
+  nativeSymbol: 'ETH' | 'BNB' | 'POL' | 'AVAX';
+  rpcUrl: string;
+  explorerBase: string;
+  usdt?: { address: string; decimals: number };
+  usdc?: { address: string; decimals: number };
+}
+
+const EVM_CHAINS: EvmChainSpec[] = [
+  {
+    id: 'ETH',
+    name: 'Ethereum',
+    nativeSymbol: 'ETH',
+    rpcUrl: 'https://ethereum-rpc.publicnode.com',
+    explorerBase: 'https://etherscan.io/address/',
+    usdt: { address: '0xdac17f958d2ee523a2206206994597c13d831ec7', decimals: 6 },
+    usdc: { address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', decimals: 6 },
+  },
+  {
+    id: 'BNB',
+    name: 'BNB Smart Chain',
+    nativeSymbol: 'BNB',
+    rpcUrl: 'https://bsc-rpc.publicnode.com',
+    explorerBase: 'https://bscscan.com/address/',
+    usdt: { address: '0x55d398326f99059ff775485246999027b3197955', decimals: 18 },
+    usdc: { address: '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d', decimals: 18 },
+  },
+  {
+    id: 'POL',
+    name: 'Polygon',
+    nativeSymbol: 'POL',
+    rpcUrl: 'https://polygon-bor-rpc.publicnode.com',
+    explorerBase: 'https://polygonscan.com/address/',
+    usdt: { address: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f', decimals: 6 },
+    usdc: { address: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359', decimals: 6 },
+  },
+  {
+    id: 'ARB',
+    name: 'Arbitrum One',
+    nativeSymbol: 'ETH',
+    rpcUrl: 'https://arbitrum-one-rpc.publicnode.com',
+    explorerBase: 'https://arbiscan.io/address/',
+    usdt: { address: '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9', decimals: 6 },
+    usdc: { address: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', decimals: 6 },
+  },
+  {
+    id: 'OP',
+    name: 'Optimism',
+    nativeSymbol: 'ETH',
+    rpcUrl: 'https://optimism-rpc.publicnode.com',
+    explorerBase: 'https://optimistic.etherscan.io/address/',
+    usdt: { address: '0x94b008aa00579c1307b0ef2c499ad98a8ce58e58', decimals: 6 },
+    usdc: { address: '0x0b2c639c533813f4aa9d7837caf62653d097ff85', decimals: 6 },
+  },
+  {
+    id: 'BASE',
+    name: 'Base',
+    nativeSymbol: 'ETH',
+    rpcUrl: 'https://base-rpc.publicnode.com',
+    explorerBase: 'https://basescan.org/address/',
+    usdc: { address: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', decimals: 6 },
+  },
+  {
+    id: 'AVAX',
+    name: 'Avalanche C-Chain',
+    nativeSymbol: 'AVAX',
+    rpcUrl: 'https://avalanche-c-chain-rpc.publicnode.com',
+    explorerBase: 'https://snowtrace.io/address/',
+    usdt: { address: '0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7', decimals: 6 },
+    usdc: { address: '0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e', decimals: 6 },
+  },
+];
+
+function hexToFloat(hex: unknown, decimals: number): number {
+  if (typeof hex !== 'string' || !hex.startsWith('0x') || hex === '0x') return 0;
+  try {
+    const val = BigInt(hex);
+    if (val === 0n) return 0;
+    const base = 10n ** BigInt(decimals);
+    const whole = val / base;
+    const frac = val % base;
+    const fracStr = frac.toString().padStart(decimals, '0').slice(0, 6);
+    return Number(`${whole.toString()}.${fracStr}`);
+  } catch {
+    return 0;
+  }
+}
+
+async function probeEvmChain(spec: EvmChainSpec, address: string) {
+  const paddedAddr = address.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+  const balanceOfData = `0x70a08231${paddedAddr}`;
+  const batch: Array<Record<string, unknown>> = [
+    { jsonrpc: '2.0', id: 1, method: 'eth_getBalance', params: [address, 'latest'] },
+    { jsonrpc: '2.0', id: 2, method: 'eth_getTransactionCount', params: [address, 'latest'] },
+    { jsonrpc: '2.0', id: 3, method: 'eth_getCode', params: [address, 'latest'] },
+  ];
+  if (spec.usdt) {
+    batch.push({ jsonrpc: '2.0', id: 4, method: 'eth_call', params: [{ to: spec.usdt.address, data: balanceOfData }, 'latest'] });
+  }
+  if (spec.usdc) {
+    batch.push({ jsonrpc: '2.0', id: 5, method: 'eth_call', params: [{ to: spec.usdc.address, data: balanceOfData }, 'latest'] });
+  }
+
+  try {
+    const res = await fetch(spec.rpcUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(batch),
+      signal: AbortSignal.timeout(6_000),
+    });
+    if (!res.ok) return null;
+    const results = (await res.json()) as Array<{ id: number; result?: string }>;
+    if (!Array.isArray(results)) return null;
+    const byId = new Map(results.map((r) => [r.id, r.result]));
+    const nativeBalance = Number(hexToFloat(byId.get(1), 18).toFixed(6));
+    const txCountHex = byId.get(2);
+    const txCount = typeof txCountHex === 'string' && txCountHex.startsWith('0x') ? parseInt(txCountHex, 16) : 0;
+    const code = byId.get(3);
+    const isContract = typeof code === 'string' && code.length > 2 && code !== '0x';
+    const usdtBalance = spec.usdt ? Number(hexToFloat(byId.get(4), spec.usdt.decimals).toFixed(2)) : 0;
+    const usdcBalance = spec.usdc ? Number(hexToFloat(byId.get(5), spec.usdc.decimals).toFixed(2)) : 0;
+    const active = nativeBalance > 0 || txCount > 0 || usdtBalance > 0 || usdcBalance > 0 || isContract;
+
+    return {
+      chain: spec.id,
+      name: spec.name,
+      native_symbol: spec.nativeSymbol,
+      native_balance: nativeBalance,
+      usdt_balance: usdtBalance,
+      usdc_balance: usdcBalance,
+      tx_count: Number.isFinite(txCount) ? txCount : 0,
+      is_contract: isContract,
+      active,
+      explorer_url: `${spec.explorerBase}${address}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function detectChain(addr: string): 'BTC' | 'EVM' | 'TRON' | 'LTC' | 'DOGE' | 'TON' | 'SOL' | 'UNKNOWN' {
   const v = addr.trim();
-  if (/^0x[a-fA-F0-9]{40}$/.test(v)) return 'ETH';
+  if (/^0x[a-fA-F0-9]{40}$/.test(v)) return 'EVM';
   if (/^(bc1[a-zA-HJ-NP-Z0-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/.test(v)) return 'BTC';
   if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(v)) return 'TRON';
   if (/^(ltc1[a-zA-HJ-NP-Z0-9]{25,62}|[LM][a-km-zA-HJ-NP-Z1-9]{26,33})$/.test(v)) return 'LTC';
   if (/^D[5-9A-HJ-NP-U][1-9A-HJ-NP-Za-km-z]{32}$/.test(v)) return 'DOGE';
+  if (/^(?:EQ|UQ)[A-Za-z0-9_-]{46}$/.test(v)) return 'TON';
   if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v)) return 'SOL';
   return 'UNKNOWN';
 }
@@ -46,11 +189,11 @@ function detectChain(addr: string): 'BTC' | 'ETH' | 'TRON' | 'LTC' | 'DOGE' | 'S
 export class CryptoBlockchainProvider extends BaseProvider {
   readonly meta: ProviderMetadata = {
     name: 'crypto-blockchain',
-    displayName: 'Crypto Explorer (BTC / ETH / TRON / SOL / LTC / DOGE)',
-    description: 'Inspect balances, transaction counts, tokens, and counterparty graph for Bitcoin, Ethereum, TRON, Solana, Litecoin, and Dogecoin',
+    displayName: 'Crypto Explorer (Multi-Chain EVM: ETH/BNB/POL/ARB/OP/BASE/AVAX + BTC/TRON/SOL/TON/LTC/DOGE)',
+    description: 'Auto-detect active EVM chains (Ethereum, BNB Smart Chain, Polygon, Arbitrum, Optimism, Base, Avalanche) with native + USDT/USDC balances, smart contract detection, plus BTC, TRON, Solana, TON, LTC, and DOGE',
     supports: [EntityKind.CRYPTO_WALLET],
     requiresApiKey: false,
-    freeTier: 'Public explorer & RPC APIs (no API key)',
+    freeTier: 'Public multi-chain RPC & explorer APIs (no API key)',
     homepage: 'https://blockstream.info',
   };
 
@@ -126,21 +269,51 @@ export class CryptoBlockchainProvider extends BaseProvider {
       };
     }
 
-    if (chain === 'ETH') {
-      const [infoRes, txRes] = await Promise.all([
+    if (chain === 'EVM') {
+      // Probe all 7 major EVM chains in parallel + Ethplorer + USD spot prices
+      const [chainProbes, ethSpot, bnbSpot, polSpot, avaxSpot, infoRes, txRes] = await Promise.all([
+        Promise.all(EVM_CHAINS.map((spec) => probeEvmChain(spec, address))),
+        fetchUsdSpot('ETH'),
+        fetchUsdSpot('BNB'),
+        fetchUsdSpot('POL').then((p) => p ?? fetchUsdSpot('MATIC')),
+        fetchUsdSpot('AVAX'),
         fetch(`https://api.ethplorer.io/getAddressInfo/${encodeURIComponent(address)}?apiKey=freekey`, {
-          signal: AbortSignal.timeout(10_000),
-        }),
+          signal: AbortSignal.timeout(8_000),
+        }).catch(() => null),
         fetch(`https://api.ethplorer.io/getAddressTransactions/${encodeURIComponent(address)}?apiKey=freekey&limit=8`, {
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.timeout(8_000),
         }).catch(() => null),
       ]);
-      if (!infoRes.ok) throw new Error(`Ethplorer returned HTTP ${infoRes.status}`);
-      const info = (await infoRes.json()) as any;
+
+      const spotBySymbol: Record<string, number> = {
+        ETH: ethSpot ?? 0,
+        BNB: bnbSpot ?? 0,
+        POL: polSpot ?? 0,
+        AVAX: avaxSpot ?? 0,
+      };
+
+      const info = infoRes?.ok ? ((await infoRes.json()) as any) : null;
       const txs = txRes?.ok ? ((await txRes.json()) as any[]) : [];
-      const ethBalance = Number((info.ETH?.balance ?? 0).toFixed(6));
-      const usdPrice = info.ETH?.price?.rate ?? 0;
-      const tokens = (info.tokens ?? []).slice(0, 10).map((t: any) => {
+
+      const evmResults = chainProbes
+        .filter((r): r is NonNullable<typeof r> => r !== null)
+        .map((r) => {
+          const spot = spotBySymbol[r.native_symbol] || 0;
+          const nativeUsd = Number((r.native_balance * spot).toFixed(2));
+          const totalUsd = Number((nativeUsd + r.usdt_balance + r.usdc_balance).toFixed(2));
+          return { ...r, native_usd: nativeUsd, total_usd: totalUsd };
+        });
+
+      const activeEvm = evmResults
+        .filter((r) => r.active)
+        .sort((a, b) => b.total_usd - a.total_usd || b.tx_count - a.tx_count);
+
+      const primary = activeEvm[0] ?? evmResults[0] ?? null;
+      const totalPortfolioUsd = Number(evmResults.reduce((sum, r) => sum + r.total_usd, 0).toFixed(2));
+      const totalTxs = evmResults.reduce((sum, r) => sum + r.tx_count, 0);
+      const anyContract = activeEvm.some((r) => r.is_contract);
+
+      const ethTokens = (info?.tokens ?? []).slice(0, 10).map((t: any) => {
         const decimals = Number(t.tokenInfo?.decimals ?? 18);
         const bal = t.rawBalance ? Number(t.rawBalance) / Math.pow(10, decimals) : t.balance ?? 0;
         return `${t.tokenInfo?.symbol || 'TOKEN'}: ${Number(bal).toFixed(4)}`;
@@ -160,18 +333,34 @@ export class CryptoBlockchainProvider extends BaseProvider {
         }
       }
 
+      const activeChainIds = activeEvm.map((c) => c.chain);
+      const evmSummary: Record<string, string> = {};
+      for (const c of activeEvm) {
+        const parts = [`${c.native_balance} ${c.native_symbol}`];
+        if (c.usdt_balance > 0) parts.push(`${c.usdt_balance} USDT`);
+        if (c.usdc_balance > 0) parts.push(`${c.usdc_balance} USDC`);
+        parts.push(`${c.tx_count} txs`);
+        if (c.is_contract) parts.push('CONTRACT');
+        if (c.total_usd > 0) parts.push(`~$${c.total_usd}`);
+        evmSummary[c.name] = parts.join(' · ');
+      }
+
       return {
         data: {
-          network: 'Ethereum (ETH)',
+          network: primary ? `${primary.name} (${primary.chain})` : 'EVM Multi-Chain',
+          primary_chain: primary?.chain ?? 'ETH',
+          active_chains: activeChainIds,
+          chains_scanned: EVM_CHAINS.length,
           address,
+          address_type: anyContract ? 'Smart Contract' : 'EOA Wallet',
           attribution_tag: knownTag?.label,
-          balance_eth: ethBalance,
-          balance_usd: usdPrice ? Number((ethBalance * usdPrice).toFixed(2)) : undefined,
-          tx_count: info.countTxs ?? 0,
-          is_contract: Boolean(info.contractInfo),
-          tokens,
+          total_portfolio_usd: totalPortfolioUsd,
+          total_tx_count: totalTxs,
+          active_chain_balances: evmSummary,
+          eth_erc20_tokens: ethTokens.length ? ethTokens : undefined,
           counterparties_sampled: counterparties.size,
-          explorer_url: `https://etherscan.io/address/${address}`,
+          explorer_url: primary?.explorer_url ?? `https://etherscan.io/address/${address}`,
+          all_explorers: activeEvm.map((c) => `${c.chain}: ${c.explorer_url}`),
         },
         relatedEntities: Array.from(counterparties.entries()).map(([cp, relation]) => ({
           kind: EntityKind.CRYPTO_WALLET,
@@ -181,12 +370,58 @@ export class CryptoBlockchainProvider extends BaseProvider {
         })),
         riskSignals: [
           ...tagSignals,
-          ...((info.countTxs ?? 0) > 0 ? [{
-            type: 'crypto_activity',
-            severity: ethBalance >= 5 ? ('MEDIUM' as const) : ('INFO' as const),
-            score: ethBalance >= 5 ? 5 : 1,
-            description: `Ethereum wallet active: ${info.countTxs} txs, ${ethBalance} ETH${tokens.length ? ` · Tokens: ${tokens.slice(0, 4).join(', ')}` : ''}`,
-          }] : []),
+          ...(anyContract
+            ? [{
+                type: 'evm_smart_contract',
+                severity: 'INFO' as const,
+                score: 1,
+                description: `Smart contract detected on: ${activeEvm.filter((c) => c.is_contract).map((c) => c.name).join(', ')}`,
+              }]
+            : []),
+          ...(activeEvm.length > 0
+            ? [{
+                type: 'crypto_activity',
+                severity: totalPortfolioUsd >= 10_000 ? ('MEDIUM' as const) : ('INFO' as const),
+                score: totalPortfolioUsd >= 10_000 ? 5 : 1,
+                description: `Active on ${activeChainIds.join(', ')}: ${totalTxs} txs, ~$${totalPortfolioUsd} USD total`,
+              }]
+            : []),
+        ],
+      };
+    }
+
+    if (chain === 'TON') {
+      const [infoRes, tonUsd] = await Promise.all([
+        fetch(`https://toncenter.com/api/v2/getAddressInformation?address=${encodeURIComponent(address)}`, {
+          signal: AbortSignal.timeout(10_000),
+        }),
+        fetchUsdSpot('TON'),
+      ]);
+      if (!infoRes.ok) throw new Error(`Toncenter returned HTTP ${infoRes.status}`);
+      const payload = (await infoRes.json()) as any;
+      const result = payload?.result ?? {};
+      const balanceTon = Number((Number(result.balance ?? 0) / 1e9).toFixed(4));
+      return {
+        data: {
+          network: 'TON (The Open Network)',
+          primary_chain: 'TON',
+          active_chains: balanceTon > 0 || result.state === 'active' ? ['TON'] : [],
+          address,
+          state: result.state ?? 'unknown',
+          balance_ton: balanceTon,
+          balance_usd: tonUsd ? Number((balanceTon * tonUsd).toFixed(2)) : undefined,
+          explorer_url: `https://tonviewer.com/${address}`,
+        },
+        riskSignals: [
+          ...tagSignals,
+          ...(balanceTon > 0 || result.state === 'active'
+            ? [{
+                type: 'crypto_activity',
+                severity: 'INFO' as const,
+                score: 1,
+                description: `TON wallet ${result.state || 'active'}: ${balanceTon} TON${tonUsd ? ` (~$${(balanceTon * tonUsd).toFixed(0)})` : ''}`,
+              }]
+            : []),
         ],
       };
     }

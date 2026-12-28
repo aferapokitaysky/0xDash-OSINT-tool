@@ -1,8 +1,24 @@
 'use client';
 
 import React from 'react';
+import type { ProviderResult } from '@/lib/api';
 
-export type CryptoNetworkId = 'btc' | 'eth' | 'trx' | 'sol' | 'ltc' | 'doge' | 'ton' | 'ens';
+export type CryptoNetworkId =
+  | 'btc'
+  | 'eth'
+  | 'bnb'
+  | 'pol'
+  | 'arb'
+  | 'op'
+  | 'base'
+  | 'avax'
+  | 'evm'
+  | 'trx'
+  | 'sol'
+  | 'ltc'
+  | 'doge'
+  | 'ton'
+  | 'ens';
 
 export interface CryptoNetworkInfo {
   id: CryptoNetworkId;
@@ -10,15 +26,19 @@ export interface CryptoNetworkInfo {
   name: string;
   color: string;
   bgClass: string;
+  explorerUrl?: (addr: string) => string;
+  explorerLabel?: string;
 }
 
-const NETWORKS: Record<CryptoNetworkId, CryptoNetworkInfo> = {
+export const CRYPTO_NETWORKS: Record<CryptoNetworkId, CryptoNetworkInfo> = {
   btc: {
     id: 'btc',
     symbol: 'BTC',
     name: 'Bitcoin',
     color: '#F7931A',
     bgClass: 'border-[#F7931A]/35 bg-[#F7931A]/15 text-[#FBB040]',
+    explorerLabel: 'Mempool.space',
+    explorerUrl: (a) => `https://mempool.space/address/${encodeURIComponent(a)}`,
   },
   eth: {
     id: 'eth',
@@ -26,6 +46,71 @@ const NETWORKS: Record<CryptoNetworkId, CryptoNetworkInfo> = {
     name: 'Ethereum',
     color: '#627EEA',
     bgClass: 'border-[#627EEA]/35 bg-[#627EEA]/15 text-[#8FA8FF]',
+    explorerLabel: 'Etherscan',
+    explorerUrl: (a) => `https://etherscan.io/address/${encodeURIComponent(a)}`,
+  },
+  bnb: {
+    id: 'bnb',
+    symbol: 'BNB',
+    name: 'BNB Smart Chain',
+    color: '#F3BA2F',
+    bgClass: 'border-[#F3BA2F]/40 bg-[#F3BA2F]/15 text-[#F8D062]',
+    explorerLabel: 'BscScan',
+    explorerUrl: (a) => `https://bscscan.com/address/${encodeURIComponent(a)}`,
+  },
+  pol: {
+    id: 'pol',
+    symbol: 'POL',
+    name: 'Polygon',
+    color: '#8247E5',
+    bgClass: 'border-[#8247E5]/40 bg-[#8247E5]/15 text-[#B48BFF]',
+    explorerLabel: 'PolygonScan',
+    explorerUrl: (a) => `https://polygonscan.com/address/${encodeURIComponent(a)}`,
+  },
+  arb: {
+    id: 'arb',
+    symbol: 'ARB',
+    name: 'Arbitrum',
+    color: '#28A0F0',
+    bgClass: 'border-[#28A0F0]/40 bg-[#28A0F0]/15 text-[#75C4FF]',
+    explorerLabel: 'Arbiscan',
+    explorerUrl: (a) => `https://arbiscan.io/address/${encodeURIComponent(a)}`,
+  },
+  op: {
+    id: 'op',
+    symbol: 'OP',
+    name: 'Optimism',
+    color: '#FF0420',
+    bgClass: 'border-[#FF0420]/35 bg-[#FF0420]/15 text-[#FF6B7B]',
+    explorerLabel: 'OP Etherscan',
+    explorerUrl: (a) => `https://optimistic.etherscan.io/address/${encodeURIComponent(a)}`,
+  },
+  base: {
+    id: 'base',
+    symbol: 'BASE',
+    name: 'Base',
+    color: '#0052FF',
+    bgClass: 'border-[#0052FF]/40 bg-[#0052FF]/15 text-[#6FA0FF]',
+    explorerLabel: 'BaseScan',
+    explorerUrl: (a) => `https://basescan.org/address/${encodeURIComponent(a)}`,
+  },
+  avax: {
+    id: 'avax',
+    symbol: 'AVAX',
+    name: 'Avalanche',
+    color: '#E84142',
+    bgClass: 'border-[#E84142]/40 bg-[#E84142]/15 text-[#FF7E7F]',
+    explorerLabel: 'Snowtrace',
+    explorerUrl: (a) => `https://snowtrace.io/address/${encodeURIComponent(a)}`,
+  },
+  evm: {
+    id: 'evm',
+    symbol: 'EVM',
+    name: 'EVM (ETH / BNB / POL / ARB / BASE)',
+    color: '#6c8cd5',
+    bgClass: 'border-[#6c8cd5]/35 bg-[#6c8cd5]/15 text-[#98aee2]',
+    explorerLabel: 'DeBank',
+    explorerUrl: (a) => `https://debank.com/profile/${encodeURIComponent(a)}`,
   },
   trx: {
     id: 'trx',
@@ -33,6 +118,8 @@ const NETWORKS: Record<CryptoNetworkId, CryptoNetworkInfo> = {
     name: 'TRON',
     color: '#FF0013',
     bgClass: 'border-[#FF0013]/35 bg-[#FF0013]/15 text-[#FF6B75]',
+    explorerLabel: 'TronScan',
+    explorerUrl: (a) => `https://tronscan.org/#/address/${encodeURIComponent(a)}`,
   },
   sol: {
     id: 'sol',
@@ -40,6 +127,8 @@ const NETWORKS: Record<CryptoNetworkId, CryptoNetworkInfo> = {
     name: 'Solana',
     color: '#14F195',
     bgClass: 'border-[#14F195]/30 bg-[#9945FF]/15 text-[#67F7B8]',
+    explorerLabel: 'Solscan',
+    explorerUrl: (a) => `https://solscan.io/account/${encodeURIComponent(a)}`,
   },
   ltc: {
     id: 'ltc',
@@ -47,6 +136,8 @@ const NETWORKS: Record<CryptoNetworkId, CryptoNetworkInfo> = {
     name: 'Litecoin',
     color: '#345D9D',
     bgClass: 'border-[#345D9D]/40 bg-[#345D9D]/20 text-[#93B8F5]',
+    explorerLabel: 'Blockchair LTC',
+    explorerUrl: (a) => `https://blockchair.com/litecoin/address/${encodeURIComponent(a)}`,
   },
   doge: {
     id: 'doge',
@@ -54,6 +145,8 @@ const NETWORKS: Record<CryptoNetworkId, CryptoNetworkInfo> = {
     name: 'Dogecoin',
     color: '#C2A633',
     bgClass: 'border-[#C2A633]/40 bg-[#C2A633]/15 text-[#E8CF6A]',
+    explorerLabel: 'Blockchair DOGE',
+    explorerUrl: (a) => `https://blockchair.com/dogecoin/address/${encodeURIComponent(a)}`,
   },
   ton: {
     id: 'ton',
@@ -61,6 +154,8 @@ const NETWORKS: Record<CryptoNetworkId, CryptoNetworkInfo> = {
     name: 'TON',
     color: '#0098EA',
     bgClass: 'border-[#0098EA]/35 bg-[#0098EA]/15 text-[#5CC8FF]',
+    explorerLabel: 'Tonviewer',
+    explorerUrl: (a) => `https://tonviewer.com/${encodeURIComponent(a)}`,
   },
   ens: {
     id: 'ens',
@@ -68,23 +163,71 @@ const NETWORKS: Record<CryptoNetworkId, CryptoNetworkInfo> = {
     name: 'ENS',
     color: '#5298FF',
     bgClass: 'border-[#5298FF]/35 bg-[#5298FF]/15 text-[#8FC0FF]',
+    explorerLabel: 'Etherscan',
+    explorerUrl: (a) => `https://etherscan.io/address/${encodeURIComponent(a)}`,
   },
 };
+
+function mapChainCode(code: string): CryptoNetworkInfo | null {
+  const c = code.trim().toLowerCase();
+  if (c === 'eth' || c === 'ethereum') return CRYPTO_NETWORKS.eth;
+  if (c === 'bnb' || c === 'bsc') return CRYPTO_NETWORKS.bnb;
+  if (c === 'pol' || c === 'matic' || c === 'polygon') return CRYPTO_NETWORKS.pol;
+  if (c === 'arb' || c === 'arbitrum') return CRYPTO_NETWORKS.arb;
+  if (c === 'op' || c === 'optimism') return CRYPTO_NETWORKS.op;
+  if (c === 'base') return CRYPTO_NETWORKS.base;
+  if (c === 'avax' || c === 'avalanche') return CRYPTO_NETWORKS.avax;
+  if (c === 'btc' || c === 'bitcoin') return CRYPTO_NETWORKS.btc;
+  if (c === 'trx' || c === 'tron') return CRYPTO_NETWORKS.trx;
+  if (c === 'sol' || c === 'solana') return CRYPTO_NETWORKS.sol;
+  if (c === 'ltc' || c === 'litecoin') return CRYPTO_NETWORKS.ltc;
+  if (c === 'doge' || c === 'dogecoin') return CRYPTO_NETWORKS.doge;
+  if (c === 'ton') return CRYPTO_NETWORKS.ton;
+  return null;
+}
 
 export function detectCryptoNetwork(raw: string): CryptoNetworkInfo | null {
   const v = (raw || '').trim();
   if (!v) return null;
-  if (/\.eth$/i.test(v)) return NETWORKS.ens;
-  if (/^0x[a-fA-F0-9]{40}$/.test(v)) return NETWORKS.eth;
-  if (/^(?:bc1[a-z0-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/.test(v)) return NETWORKS.btc;
-  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(v)) return NETWORKS.trx;
-  if (/^(?:ltc1[a-z0-9]{25,62}|[LM][a-km-zA-HJ-NP-Z1-9]{26,33})$/.test(v)) return NETWORKS.ltc;
-  if (/^D[5-9A-HJ-NP-U][1-9A-HJ-NP-Za-km-z]{32}$/.test(v)) return NETWORKS.doge;
-  if (/^(?:EQ|UQ)[A-Za-z0-9_-]{46}$/.test(v)) return NETWORKS.ton;
+  if (/\.eth$/i.test(v)) return CRYPTO_NETWORKS.ens;
+  if (/^0x[a-fA-F0-9]{40}$/.test(v)) return CRYPTO_NETWORKS.evm;
+  if (/^(?:bc1[a-z0-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/.test(v)) return CRYPTO_NETWORKS.btc;
+  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(v)) return CRYPTO_NETWORKS.trx;
+  if (/^(?:ltc1[a-z0-9]{25,62}|[LM][a-km-zA-HJ-NP-Z1-9]{26,33})$/.test(v)) return CRYPTO_NETWORKS.ltc;
+  if (/^D[5-9A-HJ-NP-U][1-9A-HJ-NP-Za-km-z]{32}$/.test(v)) return CRYPTO_NETWORKS.doge;
+  if (/^(?:EQ|UQ)[A-Za-z0-9_-]{46}$/.test(v)) return CRYPTO_NETWORKS.ton;
   if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v) && /[0-9]/.test(v) && /[a-z]/.test(v) && /[A-Z]/.test(v)) {
-    return NETWORKS.sol;
+    return CRYPTO_NETWORKS.sol;
   }
   return null;
+}
+
+/**
+ * Resolves the real active network(s) for a wallet card using live `crypto-blockchain`
+ * provider results when available (e.g. detects BNB Smart Chain vs Ethereum vs Polygon
+ * on identical `0x...` EVM addresses), falling back to format-based detection before scan.
+ */
+export function resolveNodeCryptoNetworks(
+  value: string,
+  results?: ProviderResult[],
+): { primary: CryptoNetworkInfo | null; active: CryptoNetworkInfo[] } {
+  const cryptoRes = results?.find((r) => r.provider === 'crypto-blockchain' && r.status === 'OK' && r.data && typeof r.data === 'object');
+  if (cryptoRes) {
+    const data = cryptoRes.data as Record<string, unknown>;
+    const activeCodes = Array.isArray(data.active_chains) ? (data.active_chains as string[]) : [];
+    const activeNets = activeCodes
+      .map(mapChainCode)
+      .filter((n): n is CryptoNetworkInfo => n !== null);
+    if (activeNets.length > 0) {
+      return { primary: activeNets[0], active: activeNets };
+    }
+    if (typeof data.primary_chain === 'string') {
+      const prim = mapChainCode(data.primary_chain);
+      if (prim) return { primary: prim, active: [prim] };
+    }
+  }
+  const fallback = detectCryptoNetwork(value);
+  return { primary: fallback, active: fallback ? [fallback] : [] };
 }
 
 export function CryptoLogo({ network, size = 16 }: { network: CryptoNetworkId; size?: number }) {
@@ -109,6 +252,65 @@ export function CryptoLogo({ network, size = 16 }: { network: CryptoNetworkId; s
           <path d="M16.498 27.995v-6.028L9 17.616l7.498 10.379z" fill="#FFFFFF" />
           <path d="M16.498 20.573l7.497-4.353-7.497-3.348v7.701z" fill="#FFFFFF" fillOpacity="0.25" />
           <path d="M9 16.22l7.498 4.353v-7.701L9 16.22z" fill="#FFFFFF" fillOpacity="0.6" />
+        </svg>
+      );
+    case 'bnb':
+      return (
+        <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className="shrink-0" aria-label="BNB Smart Chain">
+          <circle cx="16" cy="16" r="16" fill="#F3BA2F" />
+          <path
+            d="M12.116 14.404L16 10.52l3.886 3.886 2.26-2.26L16 6l-6.144 6.144 2.26 2.26zM6 16l2.26-2.26L10.52 16l-2.26 2.26L6 16zm6.116 1.596L16 21.48l3.886-3.886 2.26 2.259L16 26l-6.144-6.144 2.26-2.26zm9.364-1.596L23.74 13.74 26 16l-2.26 2.26L21.48 16zm-3.188 0L16 13.708 13.708 16 16 18.292 18.292 16z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
+    case 'pol':
+      return (
+        <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className="shrink-0" aria-label="Polygon">
+          <circle cx="16" cy="16" r="16" fill="#8247E5" />
+          <path
+            d="M21.2 12.6c-.4-.2-.9-.2-1.3 0l-3.1 1.8-2.1 1.2-3.1 1.8c-.4.2-.9.2-1.3 0l-2.4-1.4c-.4-.2-.6-.7-.6-1.1v-2.8c0-.5.2-.9.6-1.1l2.4-1.4c.4-.2.9-.2 1.3 0l2.4 1.4c.4.2.6.7.6 1.1v1.8l2.1-1.2v-1.8c0-.5-.2-.9-.6-1.1l-4.5-2.6c-.4-.2-.9-.2-1.3 0l-4.5 2.6c-.4.2-.6.7-.6 1.1v5.2c0 .5.2.9.6 1.1l4.5 2.6c.4.2.9.2 1.3 0l3.1-1.8 2.1-1.2 3.1-1.8c.4-.2.9-.2 1.3 0l2.4 1.4c.4.2.6.7.6 1.1v2.8c0 .5-.2.9-.6 1.1l-2.4 1.4c-.4.2-.9.2-1.3 0l-2.4-1.4c-.4-.2-.6-.7-.6-1.1v-1.8l-2.1 1.2v1.8c0 .5.2.9.6 1.1l4.5 2.6c.4.2.9.2 1.3 0l4.5-2.6c.4-.2.6-.7.6-1.1v-5.2c0-.5-.2-.9-.6-1.1l-4.5-2.6z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
+    case 'arb':
+      return (
+        <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className="shrink-0" aria-label="Arbitrum">
+          <circle cx="16" cy="16" r="16" fill="#213147" />
+          <path d="M16 6l8.5 4.9v9.8L16 25.6l-8.5-4.9v-9.8L16 6z" stroke="#28A0F0" strokeWidth="2.2" />
+          <path d="M13 22l4.5-11h2.4l-4.5 11H13zm5.2 0l2.5-6.2 1.6 3.8-1 2.4h-3.1z" fill="#FFFFFF" />
+        </svg>
+      );
+    case 'op':
+      return (
+        <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className="shrink-0" aria-label="Optimism">
+          <circle cx="16" cy="16" r="16" fill="#FF0420" />
+          <text x="16" y="20.5" textAnchor="middle" fill="#FFFFFF" fontSize="12" fontWeight="800" fontFamily="sans-serif">
+            OP
+          </text>
+        </svg>
+      );
+    case 'base':
+      return (
+        <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className="shrink-0" aria-label="Base">
+          <circle cx="16" cy="16" r="16" fill="#0052FF" />
+          <path d="M16 24a8 8 0 1 0 0-16 8 8 0 0 0-7.9 6.8H19v2.4H8.1A8 8 0 0 0 16 24z" fill="#FFFFFF" />
+        </svg>
+      );
+    case 'avax':
+      return (
+        <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className="shrink-0" aria-label="Avalanche">
+          <circle cx="16" cy="16" r="16" fill="#E84142" />
+          <path d="M11.6 22.5H8.2c-.7 0-1.1-.7-.7-1.3l7.8-13.5c.4-.6 1.2-.6 1.6 0l1.9 3.3c.3.5.3 1.1 0 1.6l-5.7 9.9h-1.5zm12.2 0h-4.5c-.7 0-1.1-.7-.7-1.3l2.2-3.9c.4-.6 1.2-.6 1.6 0l2.2 3.9c.3.6-.1 1.3-.8 1.3z" fill="#FFFFFF" />
+        </svg>
+      );
+    case 'evm':
+      return (
+        <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className="shrink-0" aria-label="EVM Multi-Chain">
+          <circle cx="16" cy="16" r="16" fill="#27314A" />
+          <path d="M16 5.5l6.5 10.7L16 20l-6.5-3.8L16 5.5z" fill="#98AEE2" />
+          <path d="M16 22l6.5-3.8L16 26.5l-6.5-8.3L16 22z" fill="#6C8CD5" />
         </svg>
       );
     case 'trx':
@@ -170,16 +372,24 @@ export function CryptoLogo({ network, size = 16 }: { network: CryptoNetworkId; s
   }
 }
 
-export function CryptoNetworkPill({ value }: { value: string }) {
-  const net = detectCryptoNetwork(value);
-  if (!net) return null;
+export function CryptoNetworkPill({ value, results }: { value: string; results?: ProviderResult[] }) {
+  const { active } = resolveNodeCryptoNetworks(value, results);
+  if (active.length === 0) return null;
   return (
-    <span
-      className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold leading-none ${net.bgClass}`}
-      title={`Сеть: ${net.name} (${net.symbol})`}
-    >
-      <CryptoLogo network={net.id} size={12} />
-      {net.symbol}
+    <span className="inline-flex items-center gap-1">
+      {active.slice(0, 3).map((net) => (
+        <span
+          key={net.id}
+          className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold leading-none ${net.bgClass}`}
+          title={`Сеть: ${net.name} (${net.symbol})`}
+        >
+          <CryptoLogo network={net.id} size={12} />
+          {net.symbol}
+        </span>
+      ))}
+      {active.length > 3 && (
+        <span className="font-mono text-[9px] text-zinc-400">+{active.length - 3}</span>
+      )}
     </span>
   );
 }

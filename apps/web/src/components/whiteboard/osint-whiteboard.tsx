@@ -68,7 +68,7 @@ import { GlobalGeoMapModal } from './global-geo-map';
 import { CaseBriefingModal } from './case-briefing';
 import { PlaybookModal } from './playbook-modal';
 import { AiAnalystModal } from './ai-analyst-modal';
-import { CryptoLogo, CryptoNetworkPill, detectCryptoNetwork } from './crypto-badge';
+import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './crypto-badge';
 import { useBoardLiveUpdates } from '@/lib/realtime';
 import { buildMarkdownReport, buildPrintableHtmlReport, buildStix21Bundle } from './whiteboard-export';
 import {
@@ -2318,18 +2318,19 @@ export function OsintWhiteboard({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {(() => {
-                        const cryptoNet = node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label) ? detectCryptoNetwork(node.label) : null;
-                        return cryptoNet ? (
-                          <CryptoLogo network={cryptoNet.id} size={15} />
+                        const isCrypto = node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label);
+                        const resolved = isCrypto ? resolveNodeCryptoNetworks(node.label, node.results) : null;
+                        return resolved?.primary ? (
+                          <CryptoLogo network={resolved.primary.id} size={15} />
                         ) : (
                           <Icon className={`h-3.5 w-3.5 shrink-0 ${selected ? 'text-[#3b66c4]' : 'text-[#98aee2]'}`} />
                         );
                       })()}
                       <span className={`font-mono text-[10px] font-semibold uppercase tracking-wider ${selected ? 'text-zinc-600' : 'text-zinc-400'}`}>
-                        {node.kind}
+                        {node.kind === 'CRYPTO_WALLET' ? 'WALLET' : node.kind}
                       </span>
                       {(node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label)) && (
-                        <CryptoNetworkPill value={node.label} />
+                        <CryptoNetworkPill value={node.label} results={node.results} />
                       )}
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -2711,33 +2712,30 @@ export function OsintWhiteboard({
             const compatibleProviders = targetNode
               ? providers.filter((p) => p.supports.includes(targetNode.kind))
               : [];
-            const cryptoNet = targetNode && (targetNode.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(targetNode.label))
-              ? detectCryptoNetwork(targetNode.label)
+            const cryptoResolved = targetNode && (targetNode.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(targetNode.label))
+              ? resolveNodeCryptoNetworks(targetNode.label, targetNode.results)
               : null;
+            const cryptoNet = cryptoResolved?.primary ?? null;
             const cryptoExplorers: Array<{ label: string; url: string }> = [];
-            if (targetNode && cryptoNet) {
-              const addr = encodeURIComponent(targetNode.label.trim());
-              if (cryptoNet.id === 'eth' || cryptoNet.id === 'ens') {
-                cryptoExplorers.push(
-                  { label: 'Etherscan', url: `https://etherscan.io/address/${addr}` },
-                  { label: 'Arkham Intel', url: `https://platform.arkhamintelligence.com/explorer/address/${addr}` },
-                  { label: 'DeBank', url: `https://debank.com/profile/${addr}` },
-                );
-              } else if (cryptoNet.id === 'btc') {
-                cryptoExplorers.push(
-                  { label: 'Mempool.space', url: `https://mempool.space/address/${addr}` },
-                  { label: 'Blockstream', url: `https://blockstream.info/address/${addr}` },
-                );
-              } else if (cryptoNet.id === 'trx') {
-                cryptoExplorers.push({ label: 'TronScan', url: `https://tronscan.org/#/address/${addr}` });
-              } else if (cryptoNet.id === 'sol') {
-                cryptoExplorers.push({ label: 'Solscan', url: `https://solscan.io/account/${addr}` });
-              } else if (cryptoNet.id === 'ltc') {
-                cryptoExplorers.push({ label: 'Blockchair LTC', url: `https://blockchair.com/litecoin/address/${addr}` });
-              } else if (cryptoNet.id === 'doge') {
-                cryptoExplorers.push({ label: 'Blockchair DOGE', url: `https://blockchair.com/dogecoin/address/${addr}` });
-              } else if (cryptoNet.id === 'ton') {
-                cryptoExplorers.push({ label: 'Tonviewer', url: `https://tonviewer.com/${addr}` });
+            if (targetNode && cryptoResolved?.active.length) {
+              const addr = targetNode.label.trim();
+              const seenLabels = new Set<string>();
+              const addExp = (label: string, url: string) => {
+                if (!seenLabels.has(label)) {
+                  seenLabels.add(label);
+                  cryptoExplorers.push({ label, url });
+                }
+              };
+              for (const net of cryptoResolved.active) {
+                if (net.explorerLabel && net.explorerUrl) {
+                  addExp(net.explorerLabel, net.explorerUrl(addr));
+                }
+              }
+              if (/^0x[a-fA-F0-9]{40}$/.test(addr)) {
+                addExp('BscScan', `https://bscscan.com/address/${encodeURIComponent(addr)}`);
+                addExp('Etherscan', `https://etherscan.io/address/${encodeURIComponent(addr)}`);
+                addExp('DeBank', `https://debank.com/profile/${encodeURIComponent(addr)}`);
+                addExp('Arkham', `https://platform.arkhamintelligence.com/explorer/address/${encodeURIComponent(addr)}`);
               }
             }
             return (
