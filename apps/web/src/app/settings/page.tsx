@@ -12,7 +12,6 @@ import {
   EyeOff,
   KeyRound,
   Search,
-  ShieldCheck,
   Trash2,
   Wifi,
 } from 'lucide-react';
@@ -294,7 +293,7 @@ function SettingsPageContent() {
         )}
       </section>
 
-      <section className="grid gap-5 lg:grid-cols-[1.45fr_.55fr]">
+      <section>
         <div className="glass-panel p-5 space-y-4">
           <div className="flex flex-col gap-3 border-b border-white/[0.07] pb-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-2">
@@ -533,23 +532,6 @@ function SettingsPageContent() {
             </div>
           )}
         </div>
-
-        <aside className="space-y-4">
-          <section className="wb-card rounded-2xl p-5">
-            <KeyRound className="h-4 w-4 text-[#98aee2]" />
-            <h2 className="mt-3 text-sm font-semibold text-white">Зашифрованное хранение в БД</h2>
-            <p className="mt-1.5 text-xs leading-5 text-zinc-400">
-              Все API-ключи (Gemini AI и OSINT-провайдеры) шифруются в PostgreSQL алгоритмом <code className="text-zinc-200">AES-256-GCM</code>, сохраняются после перезагрузок и никогда не передаются обратно в браузер.
-            </p>
-          </section>
-          <section className="wb-card rounded-2xl p-5">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            <h2 className="mt-3 text-sm font-semibold text-white">Карты без API-ключей</h2>
-            <p className="mt-1.5 text-xs leading-5 text-zinc-400">
-              Геокарты используют OpenFreeMap и данные OpenStreetMap. API-ключ не требуется; карта загружается через интернет.
-            </p>
-          </section>
-        </aside>
       </section>
     </div>
   );
