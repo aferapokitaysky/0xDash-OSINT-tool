@@ -267,6 +267,7 @@ export interface InvestigationGraph {
   clusters?: BoardCluster[];
   strokes?: BoardStroke[];
   snapshots?: BoardSavedSnapshot[];
+  aiCreatedIds?: string[];
   zoom?: number;
   pan?: { x: number; y: number };
 }

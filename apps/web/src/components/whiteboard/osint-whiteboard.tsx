@@ -65,6 +65,7 @@ import {
   Filter,
 } from 'lucide-react';
 import { findPotentialEntityDuplicates, findRepeatedResultFields, suggestBoardLinks } from './board-link-suggestions';
+import { routeBoardEdges } from './board-edge-routing';
 import { Whiteboard3DModal } from './whiteboard-3d';
 import { GeoMapCard } from './geo-map-card';
 import { GlobalGeoMapModal } from './global-geo-map';
@@ -347,6 +348,8 @@ export function OsintWhiteboard({
     }
     return s;
   }, [watchlistsQuery.data]);
+
+  const aiCreatedSet = useMemo(() => new Set(graph.aiCreatedIds ?? []), [graph.aiCreatedIds]);
 
   async function quickBranchWallet(node: GraphNode) {
     if (quickTracingId) return;
@@ -722,6 +725,8 @@ export function OsintWhiteboard({
     }
     return list;
   }, [graph.edges, resultCards, allMaps, manualEdges, geometries]);
+
+  const edgeRoutes = useMemo(() => routeBoardEdges(allEdges, geometries), [allEdges, geometries]);
 
   // Mutations
   const addEntityMut = useMutation({
@@ -1189,7 +1194,8 @@ export function OsintWhiteboard({
         const b = geometries[edge.target];
         if (!a || !b) return '';
         const { x1, y1, x2, y2, axis } = bestAnchors(a, b);
-        return `<path d="${bezierPath(x1, y1, x2, y2, axis)}" fill="none" stroke="#98aee2" stroke-opacity="0.55" stroke-width="1.6"/>`;
+        const path = edgeRoutes[edge.id]?.path ?? bezierPath(x1, y1, x2, y2, axis);
+        return `<path d="${path}" fill="none" stroke="#98aee2" stroke-opacity="0.55" stroke-width="1.6"/>`;
       })
       .join('');
     const cardRects = cards
@@ -2313,17 +2319,18 @@ export function OsintWhiteboard({
               <path d={strokeToSvgPath(activeStroke.points)} fill="none" stroke={activeStroke.color} strokeWidth={activeStroke.width} strokeLinecap="round" strokeLinejoin="round" opacity={0.9} />
             )}
 
-            {/* Bezier edges */}
+            {/* Связи обходят остальные карточки доски. */}
             {allEdges.map((edge) => {
               const a = geometries[edge.source];
               const b = geometries[edge.target];
               if (!a || !b) return null;
               const { x1, y1, x2, y2, axis } = bestAnchors(a, b);
-              const d = bezierPath(x1, y1, x2, y2, axis);
+              const route = edgeRoutes[edge.id];
+              const d = route?.path ?? bezierPath(x1, y1, x2, y2, axis);
               const isPathEdge = Boolean(highlightedPath?.edgeIds.includes(edge.id));
               const isHighlighted = isPathEdge || selectedSet.has(edge.source) || selectedSet.has(edge.target) || selectedEdgeId === edge.id;
-              const midX = (x1 + x2) / 2;
-              const midY = (y1 + y2) / 2;
+              const midX = route?.label.x ?? (x1 + x2) / 2;
+              const midY = route?.label.y ?? (y1 + y2) / 2;
               return (
                 <g key={edge.id}>
                   {edge.sourceName && <title>{edge.sourceName}</title>}
@@ -2477,6 +2484,11 @@ export function OsintWhiteboard({
                   style={{ backgroundColor: '#1c1c20', borderColor: `${cluster.color}88` }}
                 >
                   <span className="h-2 w-2 rounded-full" style={{ backgroundColor: cluster.color }} />
+                  {aiCreatedSet.has(cluster.id) && (
+                    <span title="Кластер создан Gemini AI" className="inline-flex items-center">
+                      <GeminiStarIcon className="h-3 w-3" />
+                    </span>
+                  )}
                   <span>{cluster.name}</span>
                   <button
                     type="button"
@@ -2654,6 +2666,15 @@ export function OsintWhiteboard({
                         </Link>
                       )}
                       {isEnriching && <Loader2 className="h-3 w-3 animate-spin text-[#5b8def]" />}
+                      {aiCreatedSet.has(node.id) && (
+                        <span
+                          title="Найдено и добавлено Gemini AI"
+                          className="inline-flex items-center gap-0.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-zinc-200"
+                        >
+                          <GeminiStarIcon className="h-2.5 w-2.5" />
+                          AI
+                        </span>
+                      )}
                       {node.kind === 'CRYPTO_WALLET' && trackedWalletSet.has(node.label.trim().toLowerCase()) && (
                         <span
                           title="Кошелёк на мониторинге (Watchlist)"
@@ -2925,7 +2946,16 @@ export function OsintWhiteboard({
               >
                 {pinnedIds.includes(note.id) && <span title="Закреплено при расстановке" className="absolute -right-2 -top-2 z-20 rounded-full bg-[#6c8cd5] p-1 text-white"><Pin className="h-3 w-3" /></span>}
                 {selected && renderHandles(note.id)}
-                <div className="flex items-center justify-between border-b border-white/[0.07] px-3 py-1.5 cursor-move">
+                <div className="flex items-center justify-between gap-1.5 border-b border-white/[0.07] px-3 py-1.5 cursor-move">
+                  {aiCreatedSet.has(note.id) && (
+                    <span
+                      title="Заметка создана Gemini AI"
+                      className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-zinc-200"
+                    >
+                      <GeminiStarIcon className="h-2.5 w-2.5" />
+                      AI
+                    </span>
+                  )}
                   <input
                     value={note.title}
                     onPointerDown={(e) => e.stopPropagation()}

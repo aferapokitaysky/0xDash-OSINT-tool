@@ -16,7 +16,14 @@ if str(SERVICE_ROOT) not in sys.path:
 
 from app.agent import DEFAULT_GEMINI_MODEL, extract_structured_json, resolve_gemini_model
 from app.rag import EmbeddingCache, HybridRagEngine, RagChunk, cosine_similarity
-from app.tools import GEMINI_TOOL_DECLARATIONS, OxDashToolkit, compute_free_note_position
+from app.tools import (
+    GEMINI_TOOL_DECLARATIONS,
+    OxDashToolkit,
+    compute_free_note_position,
+    extract_text_and_iocs_from_html,
+    parse_duckduckgo_html_results,
+    validate_public_url,
+)
 
 
 class _FakeResponse:
@@ -238,6 +245,8 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             "run_osint_playbook",
             "run_pivot_scan",
             "get_case_timeline_and_correlations",
+            "web_search_osint",
+            "fetch_webpage_osint",
         }
         names = {t["name"] for t in GEMINI_TOOL_DECLARATIONS}
         self.assertEqual(names, expected_names)
@@ -420,6 +429,93 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(wl_chunks), 2)
         self.assertNotIn("SECRET_BOT", wl_chunks[1].text)
+
+    def test_web_search_ssrf_guard_and_html_ioc_extraction(self) -> None:
+        for bad_url in (
+            "http://127.0.0.1:4000/api/v1/auth/login",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5/internal",
+            "http://localhost:8080/",
+            "http://api:4000/api/v1/users",
+            "file:///etc/passwd",
+            "ftp://example.com/file",
+        ):
+            with self.assertRaises(ValueError, msg=f"Expected SSRF block for {bad_url}"):
+                validate_public_url(bad_url)
+
+        self.assertEqual(validate_public_url("https://1.1.1.1/dns-query"), "https://1.1.1.1/dns-query")
+
+        sample_html = """
+        <html>
+          <head><title>Scam Report &amp; Wallet Analysis</title><style>body{color:red;}</style></head>
+          <body>
+            <script>alert('ignore me');</script>
+            <p>Contact: fraud@evil-domain.org, IP 91.201.44.12</p>
+            <p>Wallet: 0x28c6c06298d514db089934071355e5743bf21d60</p>
+            <a href="https://t.me/scam_channel_demo">Telegram</a>
+          </body>
+        </html>
+        """
+        extracted = extract_text_and_iocs_from_html(sample_html)
+        self.assertEqual(extracted["title"], "Scam Report & Wallet Analysis")
+        self.assertNotIn("alert", extracted["text"])
+        self.assertIn("fraud@evil-domain.org", extracted["extractedIocs"]["emails"])
+        self.assertIn("0x28c6c06298d514db089934071355e5743bf21d60", extracted["extractedIocs"]["evmWallets"])
+        self.assertIn("91.201.44.12", extracted["extractedIocs"]["ips"])
+        self.assertIn("https://t.me/scam_channel_demo", extracted["extractedIocs"]["telegramLinks"])
+
+        ddg_html = """
+        <div class="result">
+          <a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Freport">Example Threat Report</a>
+          <a class="result__snippet">Detailed analysis of wallet cluster.</a>
+        </div>
+        """
+        parsed = parse_duckduckgo_html_results(ddg_html, max_results=5)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["url"], "https://example.org/report")
+        self.assertEqual(parsed[0]["title"], "Example Threat Report")
+        self.assertIn("wallet cluster", parsed[0]["snippet"])
+
+    async def test_ai_provenance_marking_clusters_confidence_and_colors(self) -> None:
+        fake_http = _FakeAsyncHttpClient()
+        async with OxDashToolkit(
+            api_base_url="http://api:4000/api/v1",
+            investigation_id="inv-42",
+            auth_header="Bearer test-token",
+            http_client=fake_http,
+        ) as toolkit:
+            cl_res = await toolkit.execute_tool(1, "create_or_update_cluster", {
+                "name": "Cashout Cluster",
+                "card_ids": ["ent-1", "ent-2"],
+                "color": "#ef4444",
+            })
+            self.assertTrue(cl_res["ok"])
+            self.assertTrue(cl_res.get("aiMarked"))
+
+            conf_res = await toolkit.execute_tool(2, "set_card_confidence", {
+                "scores": {"ent-1": 92, "ent-2": 150},
+            })
+            self.assertTrue(conf_res["ok"])
+            self.assertEqual(conf_res["updated"], {"ent-1": 92, "ent-2": 100})
+
+            col_res = await toolkit.execute_tool(3, "set_card_color", {
+                "colors": {"ent-1": "red", "ent-2": "invalid_color"},
+            })
+            self.assertTrue(col_res["ok"])
+            self.assertEqual(col_res["updated"], {"ent-1": "red"})
+
+            map_res = await toolkit.execute_tool(4, "add_geo_map_card", {
+                "label": "Frankfurt, DE",
+                "lat": 50.1109,
+                "lon": 8.6821,
+                "source_node_id": "ent-1",
+            })
+            self.assertTrue(map_res["ok"])
+            self.assertTrue(map_res.get("aiMarked"))
+
+            self.assertTrue(toolkit.board_mutated)
+            self.assertEqual(len(toolkit.actions), 4)
+            self.assertTrue(all(a["ok"] for a in toolkit.actions))
 
 
 if __name__ == "__main__":

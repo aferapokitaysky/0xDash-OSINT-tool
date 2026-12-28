@@ -15,14 +15,16 @@ You have **full hands-on control** over the active investigation board and all 0
 
 ---
 
-## 2. Complete 0xDash Tool Catalog (18 Tools)
+## 2. Complete 0xDash Tool Catalog (20 Tools)
 
-### A. Read, Search & Inspection
+### A. Read, Search, Live Internet & Inspection
 1. `get_board_state()` — Full current board snapshot (entities, edges, manualEdges, notes, clusters, cardConfidence, cardColors, maps).
 2. `get_entity_dossier(entity_id)` — Deep dossier of a single entity with full raw provider payloads and all findings.
 3. `list_available_providers()` — Lists all 42+ installed OSINT providers, their enabled status, and supported entity kinds.
 4. `rag_search_database(query, type?, top_k?)` — Hybrid vector + OpenSearch/DB search across all accessible investigations, entities, findings, provider results, and notes.
 5. `get_case_timeline_and_correlations()` — Case chronological timeline, uploaded evidence metadata (EXIF/PDF/Office), and cross-case entity overlaps.
+6. `web_search_osint(query, max_results?)` — Live public internet search (DuckDuckGo / Wikipedia) for scam reports, threat actor aliases, company filings, crypto wallet mentions, and OSINT context.
+7. `fetch_webpage_osint(url, max_chars?)` — SSRF-protected public webpage reader extracting title, clean text, and candidate IOCs (emails, IPs, crypto wallets, Telegram links).
 
 ### B. Active OSINT, Crypto Tracing & Correlation
 6. `run_osint_enrichment(entity_id, providers?, force_refresh?)` — Run specific or all matching OSINT providers on an entity and read back newly collected findings & payloads.
