@@ -863,37 +863,43 @@ export class AiService implements OnModuleInit {
       model,
     )}:generateContent`;
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
+    let res: Response | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: userPrompt }],
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: systemPrompt }],
           },
-        ],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.2,
-        },
-      }),
-    });
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: userPrompt }],
+            },
+          ],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.2,
+          },
+        }),
+      });
+      if (res.ok || (res.status !== 503 && res.status !== 429) || attempt === 2) break;
+      await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+    }
 
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
+    if (!res || !res.ok) {
+      const status = res?.status ?? 503;
+      const errBody = res ? await res.text().catch(() => '') : '';
       this.logger.error(
-        `Gemini API error (${res.status}): ${errBody.slice(0, 400)}`,
+        `Gemini API error (${status}): ${errBody.slice(0, 400)}`,
       );
       throw new ServiceUnavailableException(
-        `Gemini API request failed with HTTP ${res.status}`,
+        `Gemini API request failed with HTTP ${status}`,
       );
     }
 

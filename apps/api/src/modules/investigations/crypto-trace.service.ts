@@ -690,7 +690,30 @@ export class CryptoTraceService {
       select: { id: true },
     });
     if (!attached) {
-      throw new ForbiddenException('Entity is not attached to this investigation');
+      // Allow tracing wallets that appeared on this board via EntityRelation from an attached entity
+      const linkedViaBoard = await this.prisma.entityRelation.findFirst({
+        where: {
+          OR: [
+            { toId: opts.entityId, from: { investigations: { some: { investigationId } } } },
+            { fromId: opts.entityId, to: { investigations: { some: { investigationId } } } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!linkedViaBoard) {
+        throw new ForbiddenException('Entity is not attached to this investigation');
+      }
+      await this.prisma.investigationEntity
+        .create({
+          data: {
+            investigationId,
+            entityId: opts.entityId,
+            addedById: user.id,
+            notes: 'Auto-attached from related board entity for crypto trace',
+            tags: ['traced-source'],
+          },
+        })
+        .catch(() => null);
     }
 
     const sourceEntity = await this.prisma.entity.findUnique({ where: { id: opts.entityId } });

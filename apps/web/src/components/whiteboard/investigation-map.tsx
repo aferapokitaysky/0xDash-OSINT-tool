@@ -56,6 +56,10 @@ export function InvestigationMap({ points, mode, compact = false, selectedIds = 
         });
         instanceRef.current = map;
         if (!compact) map.addControl(new maplibre.NavigationControl({ visualizePitch: true }), 'top-right');
+        map.on('styleimagemissing', (e) => {
+          if (!map || cancelled || map.hasImage(e.id)) return;
+          map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) });
+        });
         map.on('load', () => {
           if (!map || cancelled) return;
           const labelLayer = map.getStyle().layers.find((layer) => layer.type === 'symbol' && layer.layout?.['text-field']);

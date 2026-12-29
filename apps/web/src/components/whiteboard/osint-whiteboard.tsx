@@ -57,6 +57,7 @@ import {
   Boxes,
   Database,
   FileText,
+  BookOpen,
   Zap,
   GitBranch,
   History,
@@ -901,6 +902,7 @@ export function OsintWhiteboard({
       map[m.id] = { id: m.id, x: p.x, y: p.y, w: CARD_DIMS.map.w, h: CARD_DIMS.map.h };
     }
     for (const n of notes) {
+      if (hiddenIds.includes(n.id)) continue;
       const p = resolvedPositions[n.id] ?? { x: n.x, y: n.y };
       const isWorkspace =
         n.kind === 'ai-report' ||
@@ -3520,7 +3522,9 @@ export function OsintWhiteboard({
           })}
 
           {/* 4. Editable Note Cards, Living AI Journal & Personal Analyst Workspace */}
-          {notes.map((note) => {
+          {notes
+            .filter((note) => !hiddenIds.includes(note.id))
+            .map((note) => {
             const pos = resolvedPositions[note.id] ?? { x: note.x, y: note.y };
             const selected = selectedSet.has(note.id);
             const isAnalystPad = note.kind === 'analyst-pad';
@@ -3640,7 +3644,7 @@ export function OsintWhiteboard({
                         title="Личное пространство аналитика (ИИ сюда не пишет)"
                         className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-300"
                       >
-                        <Pencil className="h-2.5 w-2.5" />
+                        <BookOpen className="h-2.5 w-2.5" />
                         Мои заметки
                       </span>
                     ) : (isAiReport || aiCreatedSet.has(note.id)) && (
@@ -3725,7 +3729,18 @@ export function OsintWhiteboard({
                     )}
                     <button
                       type="button"
-                      onClick={() => removeCards([note.id])}
+                      title={isAnalystPad ? 'Скрыть заметки (текст сохранится)' : 'Удалить заметку'}
+                      onClick={() => {
+                        if (isAnalystPad) {
+                          const nextHidden = Array.from(new Set([...hiddenIds, note.id]));
+                          setHiddenIds(nextHidden);
+                          setSelectedIds((prev) => prev.filter((sid) => sid !== note.id));
+                          void saveImmediately({ notes, hiddenIds: nextHidden });
+                          showToast('«Мои заметки» скрыты — весь текст сохранён', 'info');
+                        } else {
+                          removeCards([note.id]);
+                        }
+                      }}
                       className="rounded-md p-1 text-zinc-500 transition hover:bg-white/10 hover:text-white"
                     >
                       <X className="h-3.5 w-3.5" />
@@ -4822,87 +4837,113 @@ export function OsintWhiteboard({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            const existingPad = notes.find((n) => n.kind === 'analyst-pad');
-            if (existingPad) {
-              const p = resolvedPositions[existingPad.id] ?? { x: existingPad.x, y: existingPad.y };
-              const w = existingPad.w ?? 520;
-              const h = existingPad.h ?? 420;
-              if (existingPad.collapsed) {
-                const nextNotes = notes.map((n) => (n.id === existingPad.id ? { ...n, collapsed: false } : n));
+        {(() => {
+          const existingPad = notes.find((n) => n.kind === 'analyst-pad');
+          const padVisible = Boolean(existingPad && !hiddenIds.includes(existingPad.id));
+          const padHiddenWithText = Boolean(existingPad && hiddenIds.includes(existingPad.id));
+          return (
+            <button
+              type="button"
+              onClick={() => {
+                if (existingPad) {
+                  if (padVisible) {
+                    const nextHidden = Array.from(new Set([...hiddenIds, existingPad.id]));
+                    setHiddenIds(nextHidden);
+                    setSelectedIds((prev) => prev.filter((sid) => sid !== existingPad.id));
+                    void saveImmediately({ notes, hiddenIds: nextHidden });
+                    showToast('«Мои заметки» скрыты — весь текст сохранён', 'info');
+                    return;
+                  }
+                  const nextHidden = hiddenIds.filter((hid) => hid !== existingPad.id);
+                  const nextNotes = existingPad.collapsed
+                    ? notes.map((n) => (n.id === existingPad.id ? { ...n, collapsed: false } : n))
+                    : notes;
+                  setHiddenIds(nextHidden);
+                  if (existingPad.collapsed) setNotes(nextNotes);
+                  void saveImmediately({ notes: nextNotes, hiddenIds: nextHidden });
+                  const p = resolvedPositions[existingPad.id] ?? { x: existingPad.x, y: existingPad.y };
+                  const w = existingPad.w ?? 520;
+                  const h = existingPad.h ?? 420;
+                  const rect = containerRef.current?.getBoundingClientRect();
+                  if (rect) {
+                    const targetZoom = Math.max(0.75, Math.min(1, zoom));
+                    setZoom(targetZoom);
+                    setPan({
+                      x: Math.round(rect.width / 2 - (p.x + w / 2) * targetZoom),
+                      y: Math.round(rect.height / 2 - (p.y + h / 2) * targetZoom),
+                    });
+                  }
+                  setSelectedIds([existingPad.id]);
+                  showToast('«Мои заметки» открыты — сохранённый текст восстановлен', 'success');
+                  return;
+                }
+                const id = `pad-${Date.now()}`;
+                const aiFrame = notes.find((n) => n.kind === 'ai-report' || aiCreatedSet.has(n.id));
+                const entityGeoms = graph.nodes
+                  .filter((n) => !hiddenIds.includes(n.id))
+                  .map((n) => geometries[n.id])
+                  .filter((g): g is CardGeometry => Boolean(g));
+                let spotX = Math.round((-pan.x + 280) / zoom);
+                let spotY = Math.round((-pan.y + 160) / zoom);
+                if (aiFrame) {
+                  const ap = resolvedPositions[aiFrame.id] ?? { x: aiFrame.x, y: aiFrame.y };
+                  spotX = Math.round(ap.x);
+                  spotY = Math.round(ap.y + (aiFrame.collapsed ? 44 : (aiFrame.h ?? 420)) + 36);
+                } else if (entityGeoms.length > 0) {
+                  spotX = Math.round(Math.max(...entityGeoms.map((g) => g.x + g.w)) + 120);
+                  spotY = Math.round(Math.min(...entityGeoms.map((g) => g.y)));
+                }
+                const now = new Date();
+                const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+                const newPad: BoardNote = {
+                  id,
+                  title: 'Блокнот аналитика',
+                  body: `### ${stamp} · Рабочие заметки\n- [ ] Проверить ключевые связи\n- [ ] Зафиксировать выводы по объекту\n`,
+                  x: spotX,
+                  y: spotY,
+                  w: 520,
+                  h: 400,
+                  kind: 'analyst-pad',
+                  color: '#34d399',
+                };
+                const nextNotes = [...notes, newPad];
+                const nextPositions = { ...positions, [id]: { x: spotX, y: spotY } };
                 setNotes(nextNotes);
-                scheduleSave({ notes: nextNotes });
+                setPositions(nextPositions);
+                setEditingNoteIds((prev) => [...prev, id]);
+                setSelectedIds([id]);
+                saveImmediately({ notes: nextNotes, positions: nextPositions });
+                const rect = containerRef.current?.getBoundingClientRect();
+                if (rect) {
+                  const targetZoom = Math.max(0.75, Math.min(1, zoom));
+                  setZoom(targetZoom);
+                  setPan({
+                    x: Math.round(rect.width / 2 - (spotX + 260) * targetZoom),
+                    y: Math.round(rect.height / 2 - (spotY + 200) * targetZoom),
+                  });
+                }
+                showToast('Открыто личное пространство аналитика (ИИ сюда не пишет)', 'success');
+              }}
+              title={
+                padVisible
+                  ? 'Скрыть «Мои заметки» (текст сохранится)'
+                  : padHiddenWithText
+                    ? 'Показать «Мои заметки» (есть сохранённый текст)'
+                    : 'Открыть личный блокнот аналитика'
               }
-              const rect = containerRef.current?.getBoundingClientRect();
-              if (rect) {
-                const targetZoom = Math.max(0.75, Math.min(1, zoom));
-                setZoom(targetZoom);
-                setPan({
-                  x: Math.round(rect.width / 2 - (p.x + w / 2) * targetZoom),
-                  y: Math.round(rect.height / 2 - (p.y + h / 2) * targetZoom),
-                });
-              }
-              setSelectedIds([existingPad.id]);
-              return;
-            }
-            const id = `pad-${Date.now()}`;
-            const aiFrame = notes.find((n) => n.kind === 'ai-report' || aiCreatedSet.has(n.id));
-            const entityGeoms = graph.nodes
-              .filter((n) => !hiddenIds.includes(n.id))
-              .map((n) => geometries[n.id])
-              .filter((g): g is CardGeometry => Boolean(g));
-            let spotX = Math.round((-pan.x + 280) / zoom);
-            let spotY = Math.round((-pan.y + 160) / zoom);
-            if (aiFrame) {
-              const ap = resolvedPositions[aiFrame.id] ?? { x: aiFrame.x, y: aiFrame.y };
-              spotX = Math.round(ap.x);
-              spotY = Math.round(ap.y + (aiFrame.collapsed ? 44 : (aiFrame.h ?? 420)) + 36);
-            } else if (entityGeoms.length > 0) {
-              spotX = Math.round(Math.max(...entityGeoms.map((g) => g.x + g.w)) + 120);
-              spotY = Math.round(Math.min(...entityGeoms.map((g) => g.y)));
-            }
-            const now = new Date();
-            const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-            const newPad: BoardNote = {
-              id,
-              title: 'Блокнот аналитика',
-              body: `### ${stamp} · Рабочие заметки\n- [ ] Проверить ключевые связи\n- [ ] Зафиксировать выводы по объекту\n`,
-              x: spotX,
-              y: spotY,
-              w: 520,
-              h: 400,
-              kind: 'analyst-pad',
-              color: '#34d399',
-            };
-            const nextNotes = [...notes, newPad];
-            const nextPositions = { ...positions, [id]: { x: spotX, y: spotY } };
-            setNotes(nextNotes);
-            setPositions(nextPositions);
-            setEditingNoteIds((prev) => [...prev, id]);
-            setSelectedIds([id]);
-            saveImmediately({ notes: nextNotes, positions: nextPositions });
-            const rect = containerRef.current?.getBoundingClientRect();
-            if (rect) {
-              const targetZoom = Math.max(0.75, Math.min(1, zoom));
-              setZoom(targetZoom);
-              setPan({
-                x: Math.round(rect.width / 2 - (spotX + 260) * targetZoom),
-                y: Math.round(rect.height / 2 - (spotY + 200) * targetZoom),
-              });
-            }
-            showToast('Открыто личное пространство аналитика (ИИ сюда не пишет)', 'success');
-          }}
-          title={notes.some((n) => n.kind === 'analyst-pad') ? 'Перейти к моим заметкам' : 'Создать личное пространство аналитика'}
-          className={`liquid-glass-pill group flex h-12 w-12 items-center justify-center rounded-full transition-all duration-300 ease-out active:scale-95 ${
-            notes.some((n) => n.kind === 'analyst-pad')
-              ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/45 hover:bg-emerald-500/30 hover:text-emerald-200'
-              : 'text-emerald-300/80 hover:scale-105 hover:bg-emerald-500/15 hover:text-emerald-200'
-          }`}
-        >
-          <Pencil className="h-[18px] w-[18px]" strokeWidth={1.8} />
-        </button>
+              className={`liquid-glass-pill relative group flex h-12 w-12 items-center justify-center rounded-full transition-all duration-300 ease-out active:scale-95 ${
+                padVisible
+                  ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/45 hover:bg-emerald-500/30 hover:text-emerald-200'
+                  : 'text-emerald-300/80 hover:scale-105 hover:bg-emerald-500/15 hover:text-emerald-200'
+              }`}
+            >
+              <BookOpen className="h-[18px] w-[18px]" strokeWidth={1.8} />
+              {padHiddenWithText && (
+                <span className="absolute right-2.5 top-2.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-[#18181b]" />
+              )}
+            </button>
+          );
+        })()}
 
         <button
           type="button"
