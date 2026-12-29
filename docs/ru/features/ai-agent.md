@@ -1,3 +1,5 @@
+**[🇷🇺 Русский](ai-agent.md) · [🇺🇦 Українська](../../uk/features/ai-agent.md) · [🇬🇧 English](../../en/features/ai-agent.md)**
+
 # Автономный AI-агент и Живой AI-журнал 0xDash
 
 В **0xDash** встроен полноценный OSINT AI-аналитик, работающий через выделенный Python-микросервис `services/ai-agent` (FastAPI) и шлюз `apps/api/src/modules/ai`.

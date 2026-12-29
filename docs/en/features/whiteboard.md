@@ -1,4 +1,4 @@
-**[Русский](whiteboard.md) · [🇺🇦 Українська](whiteboard.uk.md) · [🇬🇧 English](whiteboard.en.md)**
+**[🇷🇺 Русский](../../ru/features/whiteboard.md) · [🇺🇦 Українська](../../uk/features/whiteboard.md) · [🇬🇧 English](whiteboard.md)**
 
 # 0xDash interactive whiteboard guide
 

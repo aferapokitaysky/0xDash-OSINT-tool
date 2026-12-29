@@ -10,17 +10,18 @@
 
 ---
 
-## Документация (`docs/`)
+## Документация ([`docs/`](docs/README.md))
 
 | Раздел | Описание |
 |---|---|
-| [Архитектура системы](docs/architecture.md) | Монорепозиторий, стек (Next.js + NestJS + FastAPI AI Agent), 7 Docker-контейнеров, потоки данных |
-| [Руководство по доске 0xDash](docs/whiteboard.md) | Холст, режим «Чистый граф», единые сводки отчётов, наследование цвета кластеров, инспектор, 2D/3D карты и 3D-граф |
-| [Каталог OSINT-провайдеров (48 шт.)](docs/providers.md) | Все провайдеры по категориям (инфраструктура, веб, утечки, SOCMINT, крипто, корпоративный OSINT) + SDK плагинов |
-| [Автономный AI-агент и AI-журнал](docs/ai-agent.md) | Gemini / Ollama, автономные расследования (до 16 шагов), BM25 RAG, пиннинг контекста, живой AI-журнал |
-| [Крипто-аналитика, трекинг и Watchlists](docs/crypto-and-watchlists.md) | Мульчейн-трассировка переводов (1–3 хопа), `+1 хоп`, биржи/миксеры, мониторинг кошельков и алерты |
-| [Справочник REST API](docs/api-reference.md) | Все 12 контроллеров NestJS (`auth`, `investigations`, `entities`, `providers`, `ai`, `playbooks`, `wallet-monitors`, `watchlists`, `evidence`, `search`, `activity`, `health`) |
-| [Безопасность и тестирование](docs/security-and-testing.md) | JWT/2FA/RBAC, SSRF-защита (включая IPv6), защита от zip-бомб, юнит- и E2E-тесты |
+| [Оглавление (RU / UK / EN)](docs/README.md) | Навигация по всем разделам документации на 3 языках |
+| [Архитектура системы](docs/ru/architecture/overview.md) | Монорепозиторий, стек (Next.js + NestJS + FastAPI AI Agent), 7 Docker-контейнеров, потоки данных |
+| [Безопасность и тестирование](docs/ru/architecture/security-and-testing.md) | JWT/2FA/RBAC, SSRF-защита (включая IPv6), защита от zip-бомб, юнит- и E2E-тесты |
+| [Руководство по доске 0xDash](docs/ru/features/whiteboard.md) | Холст, режим «Чистый граф», единые сводки отчётов, наследование цвета кластеров, инспектор, 2D/3D карты и 3D-граф |
+| [Автономный AI-агент и AI-журнал](docs/ru/features/ai-agent.md) | Gemini / Ollama, автономные расследования (до 16 шагов), BM25 RAG, пиннинг контекста, живой AI-журнал |
+| [Крипто-аналитика, трекинг и Watchlists](docs/ru/features/crypto-and-watchlists.md) | Мульчейн-трассировка переводов (1–3 хопа), `+1 хоп`, биржи/миксеры, мониторинг кошельков и алерты |
+| [Каталог OSINT-провайдеров (48 шт.)](docs/ru/providers/catalog.md) | Все провайдеры по категориям (инфраструктура, веб, утечки, SOCMINT, крипто, корпоративный OSINT) + SDK плагинов |
+| [Справочник REST API](docs/ru/api/reference.md) | Все 12 контроллеров NestJS (`auth`, `investigations`, `entities`, `providers`, `ai`, `playbooks`, `wallet-monitors`, `watchlists`, `evidence`, `search`, `activity`, `health`) |
 | [Правила AI-агента](services/ai-agent/AGENT.ru.md) | Методология расследований и правила безопасности агента |
 
 ---

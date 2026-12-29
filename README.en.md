@@ -8,18 +8,19 @@
 
 **0xDash** is a modular platform with an infinite interactive whiteboard for OSINT investigations. It supports relationship graphs, 2D/3D maps, EXIF, PDF and Office metadata analysis, cross-case correlations, and export to Markdown, PDF and STIX 2.1.
 
-## Documentation
+## Documentation ([`docs/en/`](docs/en/README.md))
 
 | Section | Description |
 |---|---|
-| [Development coordination](coordination/README.en.md) | Team plans, contracts and decisions |
+| [Documentation Index (RU / UK / EN)](docs/README.md) | Full trilingual documentation map |
+| [System architecture](docs/en/architecture/overview.md) | Repository structure, technology stack, 7 Docker services and data flows |
+| [Security and testing](docs/en/architecture/security-and-testing.md) | Security controls and automated test commands |
+| [Whiteboard guide](docs/en/features/whiteboard.md) | Canvas controls, links, clusters, maps, Pivot and export |
+| [Autonomous AI Agent](docs/en/features/ai-agent.md) | Gemini / Ollama, autonomous investigations (up to 16 steps), BM25 RAG |
+| [Crypto Analytics & Watchlists](docs/en/features/crypto-and-watchlists.md) | Multi-chain tracing (1–3 hops), `+1 hop`, wallet monitors and alerts |
+| [OSINT provider catalog](docs/en/providers/catalog.md) | Providers and how to add your own |
+| [REST API reference](docs/en/api/reference.md) | API routes and access permissions |
 | [AI agent charter](services/ai-agent/AGENT.md) | Agent methodology and security rules |
-| [Web interface README](apps/web/README.md) | Run the web application |
-| [System architecture](docs/architecture.en.md) | Repository structure, technology stack, Docker and data flows |
-| [OSINT provider catalog](docs/providers.en.md) | Providers and how to add your own |
-| [Whiteboard guide](docs/whiteboard.en.md) | Canvas controls, links, clusters, maps, Pivot and export |
-| [REST API reference](docs/api-reference.en.md) | API routes and access permissions |
-| [Security and testing](docs/security-and-testing.en.md) | Security controls and automated test commands |
 
 ### Key features
 

@@ -1,4 +1,4 @@
-**[Русский](security-and-testing.md) · [🇺🇦 Українська](security-and-testing.uk.md) · [🇬🇧 English](security-and-testing.en.md)**
+**[🇷🇺 Русский](security-and-testing.md) · [🇺🇦 Українська](../../uk/architecture/security-and-testing.md) · [🇬🇧 English](../../en/architecture/security-and-testing.md)**
 
 # Безопасность и тестирование 0xDash
 

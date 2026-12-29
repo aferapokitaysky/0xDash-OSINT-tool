@@ -1,4 +1,4 @@
-**[Русский](architecture.md) · [🇺🇦 Українська](architecture.uk.md) · [🇬🇧 English](architecture.en.md)**
+**[🇷🇺 Русский](overview.md) · [🇺🇦 Українська](../../uk/architecture/overview.md) · [🇬🇧 English](../../en/architecture/overview.md)**
 
 # Архитектура 0xDash
 

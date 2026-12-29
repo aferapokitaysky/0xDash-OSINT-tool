@@ -1,4 +1,4 @@
-**[Русский](providers.md) · [🇺🇦 Українська](providers.uk.md) · [🇬🇧 English](providers.en.md)**
+**[🇷🇺 Русский](../../ru/providers/catalog.md) · [🇺🇦 Українська](../../uk/providers/catalog.md) · [🇬🇧 English](catalog.md)**
 
 # 0xDash OSINT provider catalog
 

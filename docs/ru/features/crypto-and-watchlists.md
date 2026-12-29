@@ -1,3 +1,5 @@
+**[🇷🇺 Русский](crypto-and-watchlists.md) · [🇺🇦 Українська](../../uk/features/crypto-and-watchlists.md) · [🇬🇧 English](../../en/features/crypto-and-watchlists.md)**
+
 # Крипто-аналитика, трассировка переводов и Watchlists
 
 **0xDash** включает специализированный модуль блокчейн-аналитики и непрерывного мониторинга активов.

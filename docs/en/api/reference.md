@@ -1,4 +1,4 @@
-**[Русский](api-reference.md) · [🇺🇦 Українська](api-reference.uk.md) · [🇬🇧 English](api-reference.en.md)**
+**[🇷🇺 Русский](../../ru/api/reference.md) · [🇺🇦 Українська](../../uk/api/reference.md) · [🇬🇧 English](reference.md)**
 
 # 0xDash REST API reference
 

@@ -1,4 +1,4 @@
-**[Русский](providers.md) · [🇺🇦 Українська](providers.uk.md) · [🇬🇧 English](providers.en.md)**
+**[🇷🇺 Русский](catalog.md) · [🇺🇦 Українська](../../uk/providers/catalog.md) · [🇬🇧 English](../../en/providers/catalog.md)**
 
 # Каталог OSINT-провайдеров 0xDash (48 модулей)
 
