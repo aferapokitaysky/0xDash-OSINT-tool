@@ -2425,6 +2425,70 @@ export function OsintWhiteboard({
   }
 
   const accentBorder = (id: string) => ACCENT_COLORS.find((c) => c.id === cardColors[id])?.border ?? '';
+
+  // Cluster color propagation: direct members get their cluster's color, and all downstream
+  // blocks branching after that cluster via outgoing edges inherit the same color (unless they
+  // belong to another cluster of their own).
+  const clusterColorByCard = useMemo(() => {
+    const colorMap: Record<string, string> = {};
+    if (clusters.length === 0) return colorMap;
+
+    const queue: string[] = [];
+    for (const cl of clusters) {
+      if (!cl.color) continue;
+      for (const cid of cl.cardIds) {
+        if (!colorMap[cid]) {
+          colorMap[cid] = cl.color;
+          queue.push(cid);
+        }
+      }
+    }
+
+    const outgoing = new Map<string, string[]>();
+    for (const edge of allEdges) {
+      const bucket = outgoing.get(edge.source);
+      if (bucket) bucket.push(edge.target);
+      else outgoing.set(edge.source, [edge.target]);
+    }
+
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      const color = colorMap[cur];
+      const nexts = outgoing.get(cur);
+      if (!nexts) continue;
+      for (const nxt of nexts) {
+        if (!colorMap[nxt]) {
+          colorMap[nxt] = color;
+          queue.push(nxt);
+        }
+      }
+    }
+    return colorMap;
+  }, [clusters, allEdges]);
+
+  const clusterCardStyle = (id: string): React.CSSProperties => {
+    const c = clusterColorByCard[id];
+    if (!c) return {};
+    return {
+      borderColor: `${c}80`,
+      backgroundImage: `linear-gradient(135deg, ${c}24 0%, rgba(24, 24, 27, 0.96) 65%)`,
+      boxShadow: `inset 3px 0 0 ${c}, 0 10px 28px -12px ${c}55`,
+    };
+  };
+
+  const CLUSTER_PALETTE = ['#6c8cd5', '#34d399', '#fbbf24', '#f87171', '#a78bfa', '#38bdf8'];
+  function cycleClusterColor(clusterId: string) {
+    const next = clusters.map((c) => {
+      if (c.id !== clusterId) return c;
+      const idx = CLUSTER_PALETTE.indexOf(c.color);
+      const nextColor = CLUSTER_PALETTE[(idx + 1) % CLUSTER_PALETTE.length];
+      return { ...c, color: nextColor };
+    });
+    setClusters(next);
+    void saveImmediately({ clusters: next });
+  }
+
   const selectedEntityNodes = useMemo(() => graph.nodes.filter((n) => selectedSet.has(n.id)), [graph.nodes, selectedSet]);
   const isDropHover = (id: string) => dragConnect?.hoverTargetId === id;
 
@@ -2910,9 +2974,11 @@ export function OsintWhiteboard({
                           ? '#5b8def'
                           : edge.label === 'inferred_link'
                             ? '#a78bfa'
-                            : 'rgba(220, 224, 235, 0.34)'
+                            : clusterColorByCard[edge.source]
+                              ? `${clusterColorByCard[edge.source]}99`
+                              : 'rgba(220, 224, 235, 0.34)'
                     }
-                    strokeWidth={isPathEdge ? 2.6 : isHighlighted ? 2.1 : edge.label === 'inferred_link' ? 1.7 : 1.45}
+                    strokeWidth={isPathEdge ? 2.6 : isHighlighted ? 2.1 : edge.label === 'inferred_link' ? 1.7 : clusterColorByCard[edge.source] ? 1.65 : 1.45}
                     strokeDasharray={edge.manual ? '5 4' : edge.label === 'inferred_link' ? '4 4' : undefined}
                     markerEnd={isPathEdge ? 'url(#wb-arrow-path)' : isHighlighted ? 'url(#wb-arrow-active)' : 'url(#wb-arrow)'}
                   />
@@ -2925,7 +2991,13 @@ export function OsintWhiteboard({
                         height={18}
                         rx={6}
                         fill="#121216"
-                        stroke={isHighlighted ? 'rgba(91,141,239,0.55)' : 'rgba(255,255,255,0.08)'}
+                        stroke={
+                          isHighlighted
+                            ? 'rgba(91,141,239,0.55)'
+                            : clusterColorByCard[edge.source]
+                              ? `${clusterColorByCard[edge.source]}66`
+                              : 'rgba(255,255,255,0.08)'
+                        }
                         strokeWidth={1}
                       />
                       <text
@@ -3011,16 +3083,27 @@ export function OsintWhiteboard({
                   top: y,
                   width: maxX - x,
                   height: maxY - y,
-                  borderColor: `${cluster.color}66`,
-                  backgroundColor: `${cluster.color}12`,
+                  borderColor: `${cluster.color}88`,
+                  backgroundColor: `${cluster.color}1c`,
+                  boxShadow: `inset 0 0 44px -14px ${cluster.color}48, 0 0 28px -12px ${cluster.color}38`,
                 }}
-                className="pointer-events-none absolute rounded-2xl border border-dashed z-0"
+                className="pointer-events-none absolute rounded-2xl border-[1.5px] border-dashed z-0 transition-colors duration-200"
               >
                 <div
                   className="pointer-events-auto absolute -top-3.5 left-3 flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow"
-                  style={{ backgroundColor: '#1c1c20', borderColor: `${cluster.color}88` }}
+                  style={{
+                    backgroundColor: '#17171c',
+                    borderColor: `${cluster.color}aa`,
+                    boxShadow: `0 0 14px -3px ${cluster.color}66`,
+                  }}
                 >
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: cluster.color }} />
+                  <button
+                    type="button"
+                    onClick={() => cycleClusterColor(cluster.id)}
+                    title="Сменить цвет кластера и всех дочерних блоков"
+                    className="h-2.5 w-2.5 rounded-full ring-1 ring-white/30 transition hover:scale-125"
+                    style={{ backgroundColor: cluster.color }}
+                  />
                   {aiCreatedSet.has(cluster.id) && (
                     <span title="Кластер создан Gemini AI" className="inline-flex items-center">
                       <GeminiStarIcon className="h-3 w-3" />
@@ -3066,7 +3149,7 @@ export function OsintWhiteboard({
                     setInspectEntityId(node.id);
                   }}
                   onContextMenu={(e) => onCardContextMenu(e, node.id)}
-                  style={{ left: pos.x, top: pos.y, width: 244 }}
+                  style={{ left: pos.x, top: pos.y, width: 244, ...clusterCardStyle(node.id) }}
                   className={`pointer-events-auto absolute rounded-xl px-3.5 py-2.5 cursor-move transition-opacity duration-200 ${isCardDimmed(node.id) ? 'opacity-20' : 'opacity-100'} ${accentBorder(node.id)} ${isPathNode
                       ? 'wb-card text-zinc-100 ring-2 ring-amber-400 shadow-[0_0_24px_rgba(251,191,36,0.3)] z-20'
                       : isHub
@@ -3322,7 +3405,7 @@ export function OsintWhiteboard({
                   setInspectEntityId(rc.entityId);
                 }}
                 onContextMenu={(e) => onCardContextMenu(e, rc.id)}
-                style={{ left: pos.x, top: pos.y, width: 320 }}
+                style={{ left: pos.x, top: pos.y, width: 320, ...clusterCardStyle(rc.id) }}
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(rc.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(rc.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(rc.id) ? 'ring-2 ring-[#6c8cd5] z-20' : 'z-10'
                   }`}
               >
@@ -3472,7 +3555,7 @@ export function OsintWhiteboard({
                 onPointerDown={(e) => startCardDrag(e, m.id)}
                 onDoubleClick={(e) => e.stopPropagation()}
                 onContextMenu={(e) => onCardContextMenu(e, m.id)}
-                style={{ left: pos.x, top: pos.y, width: 300 }}
+                style={{ left: pos.x, top: pos.y, width: 300, ...clusterCardStyle(m.id) }}
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(m.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(m.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(m.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
                   }`}
               >
@@ -3588,6 +3671,7 @@ export function OsintWhiteboard({
                   top: pos.y,
                   width: frameW,
                   height: isCollapsed ? undefined : frameH,
+                  ...clusterCardStyle(note.id),
                 }}
                 className={`pointer-events-auto absolute flex flex-col transition-opacity duration-200 ${
                   isAnalystPad
