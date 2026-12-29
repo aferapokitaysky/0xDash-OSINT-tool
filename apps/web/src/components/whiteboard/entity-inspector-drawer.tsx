@@ -27,7 +27,29 @@ import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './cryp
 import { GeminiStarIcon } from './ai-analyst-modal';
 import { SiteFavicon, extractSiteMeta } from './site-favicon';
 import { flattenEntries } from './whiteboard-geometry';
+import { extractEntityIntel, shortProviderName, type IntelTone } from './osint-result-summary';
 import { cn, safeHttpUrl } from '@/lib/utils';
+
+function drawerChipClasses(tone: IntelTone): string {
+  switch (tone) {
+    case 'rose':
+      return 'border-rose-500/25 bg-rose-500/10 text-rose-300';
+    case 'emerald':
+      return 'border-white/[0.09] bg-white/[0.045] text-emerald-300';
+    case 'amber':
+      return 'border-white/[0.09] bg-white/[0.045] text-amber-200';
+    default:
+      return 'border-white/[0.08] bg-white/[0.045] text-zinc-200';
+  }
+}
+
+function severityBadgeClasses(severity: string): string {
+  const s = severity.toUpperCase();
+  if (s === 'CRITICAL' || s === 'HIGH') return 'border-rose-500/30 bg-rose-500/12 text-rose-300';
+  if (s === 'MEDIUM') return 'border-amber-500/30 bg-amber-500/12 text-amber-300';
+  if (s === 'LOW') return 'border-white/12 bg-white/[0.06] text-zinc-300';
+  return 'border-white/[0.08] bg-white/[0.04] text-zinc-400';
+}
 
 export function EntityInspectorDrawer({
   node,
@@ -171,12 +193,48 @@ export function EntityInspectorDrawer({
   const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
   const [rawProviders, setRawProviders] = useState<Record<string, boolean>>({});
   const [copiedMain, setCopiedMain] = useState(false);
+  const [hoveredHint, setHoveredHint] = useState<string | null>(null);
 
   const isCrypto = node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label);
   const cryptoNet = useMemo(
     () => (isCrypto ? resolveNodeCryptoNetworks(node.label, node.results).primary : null),
     [isCrypto, node.label, node.results],
   );
+  const intelSummary = useMemo(() => extractEntityIntel(node.results ?? []), [node.results]);
+
+  const externalQuickLinks = useMemo(() => {
+    const v = node.label.trim();
+    const enc = encodeURIComponent(v);
+    if (isCrypto) {
+      if (/^0x[a-fA-F0-9]{40}$/.test(v)) {
+        return [
+          { label: 'Etherscan', href: `https://etherscan.io/address/${v}`, host: 'etherscan.io' },
+          { label: 'DeBank', href: `https://debank.com/profile/${v}`, host: 'debank.com' },
+          { label: 'Arkham', href: `https://platform.arkhamintelligence.com/explorer/address/${v}`, host: 'arkhamintelligence.com' },
+        ];
+      }
+      if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(v)) {
+        return [{ label: 'Tronscan', href: `https://tronscan.org/#/address/${v}`, host: 'tronscan.org' }];
+      }
+      return [{ label: 'Blockchair', href: `https://blockchair.com/search?q=${enc}`, host: 'blockchair.com' }];
+    }
+    if (node.kind === 'IP') {
+      return [
+        { label: 'Shodan', href: `https://www.shodan.io/host/${enc}`, host: 'shodan.io' },
+        { label: 'AbuseIPDB', href: `https://www.abuseipdb.com/check/${enc}`, host: 'abuseipdb.com' },
+        { label: 'VirusTotal', href: `https://www.virustotal.com/gui/ip-address/${enc}`, host: 'virustotal.com' },
+      ];
+    }
+    if (node.kind === 'DOMAIN' || node.kind === 'URL') {
+      const host = v.replace(/^https?:\/\//i, '').split('/')[0];
+      return [
+        { label: 'URLScan', href: `https://urlscan.io/search/#${encodeURIComponent(host)}`, host: 'urlscan.io' },
+        { label: 'crt.sh', href: `https://crt.sh/?q=${encodeURIComponent(host)}`, host: 'crt.sh' },
+        { label: 'VirusTotal', href: `https://www.virustotal.com/gui/domain/${encodeURIComponent(host)}`, host: 'virustotal.com' },
+      ];
+    }
+    return [];
+  }, [isCrypto, node.kind, node.label]);
 
   const nodeById = useMemo(() => new Map(allNodes.map((n) => [n.id, n])), [allNodes]);
 
@@ -280,75 +338,116 @@ export function EntityInspectorDrawer({
           </button>
         </div>
 
-        {/* Quick Actions */}
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            disabled={isEnriching}
-            onClick={() => onEnrich(node.id)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#6c8cd5] px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#7d9ce0] disabled:opacity-50"
-          >
-            {isEnriching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-            Проверить
-          </button>
-          <button
-            type="button"
-            onClick={() => onPivot(node.id)}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-400/15"
-          >
-            <Zap className="h-3.5 w-3.5" /> Pivot
-          </button>
-          {isCrypto && (
+        {/* Quick Actions — strict monochrome surfaces + single primary accent + instant hover hint */}
+        <div
+          className="mt-3 space-y-1.5"
+          onMouseLeave={() => setHoveredHint(null)}
+        >
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
-              onClick={() => onOpenCryptoTrace(node)}
-              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/25"
+              disabled={isEnriching}
+              onClick={() => onEnrich(node.id)}
+              onMouseEnter={() => setHoveredHint('Запустить активные OSINT-провайдеры и обновить данные по объекту')}
+              title="Запустить активные OSINT-провайдеры и обновить данные по объекту"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#5c7ec9] px-3 py-2 text-[11.5px] font-semibold text-white transition hover:bg-[#6d8fd9] disabled:opacity-50"
             >
-              <Radar className="h-3.5 w-3.5" /> Трек / Потоки
+              {isEnriching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              Проверить
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => onOpenPlaybook(node)}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1.5 text-[11px] text-zinc-200 transition hover:bg-white/[0.08]"
-          >
-            <GitBranch className="h-3.5 w-3.5 text-[#98aee2]" /> Плейбук
-          </button>
-          <button
-            type="button"
-            onClick={() => onPinToAi(node)}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1.5 text-[11px] text-zinc-200 transition hover:bg-white/[0.08]"
-          >
-            <GeminiStarIcon className="h-3 w-3" /> В AI
-          </button>
-          <Link
-            href={`/entities/${node.id}`}
-            className="ml-auto inline-flex items-center gap-1 rounded-lg border border-white/[0.08] px-2 py-1.5 text-[11px] text-zinc-400 transition hover:bg-white/[0.08] hover:text-white"
-          >
-            Досье <ExternalLink className="h-3 w-3" />
-          </Link>
+            {isCrypto ? (
+              <button
+                type="button"
+                onClick={() => onOpenCryptoTrace(node)}
+                onMouseEnter={() => setHoveredHint('Граф переводов (1–3 хопа), поиск бирж/миксеров и трекинг кошелька')}
+                title="Граф переводов (1–3 хопа), поиск бирж/миксеров и трекинг кошелька"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-[11.5px] font-medium text-zinc-100 transition hover:border-white/[0.18] hover:bg-white/[0.08]"
+              >
+                <Radar className="h-3.5 w-3.5 text-emerald-400" /> Трек / Потоки
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onPivot(node.id)}
+                onMouseEnter={() => setHoveredHint('Автоматически извлечь связанные сущности из отчётов на граф')}
+                title="Автоматически извлечь связанные сущности из отчётов на граф"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-[11.5px] font-medium text-zinc-100 transition hover:border-white/[0.18] hover:bg-white/[0.08]"
+              >
+                <Zap className="h-3.5 w-3.5 text-amber-400" /> Pivot
+              </button>
+            )}
+          </div>
+
+          <div className={cn('grid gap-1.5', isCrypto ? 'grid-cols-4' : 'grid-cols-3')}>
+            {isCrypto && (
+              <button
+                type="button"
+                onClick={() => onPivot(node.id)}
+                onMouseEnter={() => setHoveredHint('Pivot: автоматически вытащить контрагентов и связи из отчётов на доску')}
+                title="Pivot: автоматически вытащить контрагентов и связи из отчётов на доску"
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
+              >
+                <Zap className="h-3 w-3 text-amber-400" /> Pivot
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onOpenPlaybook(node)}
+              onMouseEnter={() => setHoveredHint('Запустить пошаговый OSINT-сценарий (плейбук) для глубокого анализа')}
+              title="Запустить пошаговый OSINT-сценарий (плейбук) для глубокого анализа"
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
+            >
+              <GitBranch className="h-3 w-3 text-zinc-400" /> Плейбук
+            </button>
+            <button
+              type="button"
+              onClick={() => onPinToAi(node)}
+              onMouseEnter={() => setHoveredHint('Закрепить объект в контексте AI-ассистента Gemini для расследования')}
+              title="Закрепить объект в контексте AI-ассистента Gemini для расследования"
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
+            >
+              <GeminiStarIcon className="h-3 w-3" /> В AI
+            </button>
+            <Link
+              href={`/entities/${node.id}`}
+              onMouseEnter={() => setHoveredHint('Открыть полную страницу-досье сущности с историей и отчётами')}
+              title="Открыть полную страницу-досье сущности с историей и отчётами"
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
+            >
+              Досье <ExternalLink className="h-3 w-3 text-zinc-500" />
+            </Link>
+          </div>
+
+          <div className="flex min-h-[22px] items-center rounded-md bg-white/[0.025] px-2.5 py-1 text-[10.5px] leading-tight text-zinc-400">
+            <span className="truncate">
+              {hoveredHint ?? 'Наведите на кнопку, чтобы увидеть пояснение'}
+            </span>
+          </div>
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-1 border-b border-white/[0.07] bg-[#16161c] px-4 py-1.5 text-xs">
+      <div className="grid grid-flow-col auto-cols-fr gap-1 border-b border-white/[0.07] bg-[#16161c] px-3 py-1.5 text-xs">
         {(
           [
             ...(socialFeed.hasData
-              ? ([['feed', `Лента (${socialFeed.profiles.length + socialFeed.webMentions.length})`]] as const)
+              ? ([['feed', `Лента (${socialFeed.profiles.length + socialFeed.webMentions.length})`, 'Найденные соцсети и упоминания в сети']] as const)
               : []),
-            ['overview', `Обзор (${neighbors.length})`],
-            ['providers', `Провайдеры (${results.length})`],
-            ['findings', `Находки (${findings.length})`],
+            ['overview', 'Обзор', 'Умная выжимка, быстрые ссылки и связи на доске'],
+            ['providers', `Отчёты (${results.length})`, 'Детальные ответы всех OSINT-провайдеров'],
+            ['findings', `Находки (${findings.length})`, 'Сигналы риска и аномалии'],
           ] as const
-        ).map(([k, lbl]) => (
+        ).map(([k, lbl, tip]) => (
           <button
             key={k}
             type="button"
+            title={tip}
             onClick={() => setTab(k)}
             className={cn(
-              'rounded-lg px-2.5 py-1 text-[11px] font-medium transition',
-              tab === k ? 'bg-[#6c8cd5]/20 text-white' : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200',
+              'rounded-lg px-2 py-1.5 text-[11px] font-medium transition text-center',
+              tab === k
+                ? 'bg-white/[0.1] text-white'
+                : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200',
             )}
           >
             {lbl}
@@ -553,6 +652,100 @@ export function EntityInspectorDrawer({
 
         {tab === 'overview' && (
           <>
+            {/* Smart Parsed Intel Summary */}
+            {(intelSummary.chips.length > 0 || intelSummary.highlights.length > 0) && (
+              <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Главное по объекту
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTab('providers')}
+                    className="font-mono text-[10px] text-zinc-400 transition hover:text-white"
+                  >
+                    Отчёты ({results.length}) →
+                  </button>
+                </div>
+
+                {intelSummary.chips.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {intelSummary.chips.map((chip) => (
+                      <span
+                        key={chip.id}
+                        title={chip.title ?? chip.label}
+                        className={cn(
+                          'inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium',
+                          drawerChipClasses(chip.tone),
+                        )}
+                      >
+                        {chip.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {intelSummary.highlights.length > 0 && (
+                  <dl className="space-y-1.5 border-t border-white/[0.06] pt-2">
+                    {intelSummary.highlights.slice(0, 6).map((h, i) => (
+                      <div key={`${h.key}-${i}`} className="group/h flex items-start justify-between gap-2 text-xs">
+                        <div className="min-w-0 flex-1">
+                          <dt className="flex items-center gap-1.5 font-mono text-[9.5px] text-zinc-500">
+                            <span>{h.label}</span>
+                            <span className="rounded bg-white/[0.05] px-1 text-[8.5px] text-zinc-400">
+                              {shortProviderName(h.provider)}
+                            </span>
+                          </dt>
+                          <dd className="mt-0.5 break-all font-mono text-[11.5px] text-zinc-100">
+                            {h.href ? (
+                              <a
+                                href={h.href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
+                              >
+                                {h.value}
+                              </a>
+                            ) : (
+                              h.value
+                            )}
+                          </dd>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onCopy(h.href ?? h.value, h.label)}
+                          title="Скопировать значение"
+                          className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/h:opacity-100"
+                        >
+                          <Copy className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+              </div>
+            )}
+
+            {/* External Quick Links */}
+            {externalQuickLinks.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {externalQuickLinks.map((lnk) => (
+                  <a
+                    key={lnk.label}
+                    href={lnk.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`Открыть ${node.label} в ${lnk.label}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-white"
+                  >
+                    <SiteFavicon hostname={lnk.host} size={13} />
+                    <span>{lnk.label}</span>
+                    <ExternalLink className="h-2.5 w-2.5 text-zinc-500" />
+                  </a>
+                ))}
+              </div>
+            )}
+
             {node.notes && (
               <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">Заметка</div>
@@ -566,7 +759,7 @@ export function EntityInspectorDrawer({
                 <Link2 className="h-3 w-3" /> Связанные объекты на доске ({neighbors.length})
               </div>
               {neighbors.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-white/[0.08] p-4 text-center text-xs text-zinc-500">
+                <p className="rounded-xl border border-dashed border-white/[0.08] p-3.5 text-center text-xs text-zinc-500">
                   Связей пока нет. Нажмите «Проверить» или «Pivot», чтобы найти связанные объекты.
                 </p>
               ) : (
@@ -576,7 +769,7 @@ export function EntityInspectorDrawer({
                       key={`${nb.peer.id}-${idx}`}
                       type="button"
                       onClick={() => onSelectNode(nb.peer.id)}
-                      className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-left transition hover:border-[#6c8cd5]/40 hover:bg-[#6c8cd5]/[0.07]"
+                      className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-left transition hover:border-white/[0.16] hover:bg-white/[0.05]"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
@@ -605,15 +798,19 @@ export function EntityInspectorDrawer({
                   <span className="flex items-center gap-1.5">
                     <AlertTriangle className="h-3 w-3 text-amber-400" /> Ключевые находки ({findings.length})
                   </span>
-                  <button type="button" onClick={() => setTab('findings')} className="text-[#98aee2] hover:text-white">
+                  <button type="button" onClick={() => setTab('findings')} className="text-zinc-400 hover:text-white">
                     Все →
                   </button>
                 </div>
                 {findings.slice(0, 3).map((f) => (
-                  <div key={f.id} className="rounded-xl border border-amber-500/20 bg-amber-500/[0.05] p-2.5 text-xs">
+                  <div key={f.id} className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-white">{f.title}</span>
-                      <span className="font-mono text-[10px] text-amber-300">{f.severity}</span>
+                      <span className="truncate font-medium text-zinc-100">
+                        {f.title.replace(/^INFO signal from\s+/i, '').replace(/^signal from\s+/i, '')}
+                      </span>
+                      <span className={cn('shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-medium', severityBadgeClasses(f.severity))}>
+                        {f.severity}
+                      </span>
                     </div>
                     <p className="mt-1 break-words text-[11px] leading-4 text-zinc-400">{f.description}</p>
                   </div>
