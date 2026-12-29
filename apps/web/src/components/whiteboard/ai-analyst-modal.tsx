@@ -509,14 +509,14 @@ export function AiAnalystModal({
           model: activeModel,
         });
       }
-      const composed = buildPromptWithContext(userText, pins);
+      const composed = buildPromptWithContext(userText, pins).slice(0, 23_500);
       return api.runAiAgent(investigationId, {
         prompt: composed,
         provider,
         language,
-        model: activeModel,
+        model: activeModel || undefined,
         maxIterations: 12,
-        previousInteractionId: interactionId ?? undefined,
+        previousInteractionId: interactionId || undefined,
       });
     },
     onSuccess: (data) => {

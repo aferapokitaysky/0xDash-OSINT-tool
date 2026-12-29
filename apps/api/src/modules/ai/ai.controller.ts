@@ -12,19 +12,27 @@ import { AiService, AnalyzeInvestigationDto } from './ai.service';
 
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._:/-]{1,80}$/;
 
+const optionalSafeModel = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+  z.string().regex(SAFE_MODEL_RE).optional(),
+);
+
 const analyzeInvestigationSchema = z.object({
   provider: z.enum(['gemini', 'ollama']).optional(),
   language: z.enum(['ru', 'en']).optional(),
-  model: z.string().regex(SAFE_MODEL_RE).optional(),
+  model: optionalSafeModel,
 });
 
 const agentRunSchema = z.object({
-  prompt: z.string().min(1).max(4000),
+  prompt: z.string().trim().min(1).max(24_000),
   provider: z.enum(['gemini', 'ollama']).optional(),
   language: z.enum(['ru', 'en']).optional(),
-  model: z.string().regex(SAFE_MODEL_RE).optional(),
+  model: optionalSafeModel,
   maxIterations: z.number().int().min(1).max(16).optional(),
-  previousInteractionId: z.string().min(1).max(200).optional(),
+  previousInteractionId: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().min(1).max(200).optional(),
+  ),
 });
 
 const aiConfigSchema = z.object({

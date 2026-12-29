@@ -125,7 +125,7 @@ class AnalyzeRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     investigationId: str = Field(..., min_length=1, max_length=64, pattern=_SAFE_ID_PATTERN)
-    prompt: str | None = Field(default=None, max_length=4000)
+    prompt: str | None = Field(default=None, max_length=24000)
     provider: Literal["gemini", "ollama", "auto"] = "auto"
     model: str | None = Field(default=None, max_length=80, pattern=_SAFE_MODEL_PATTERN)
     language: Literal["ru", "en"] = "ru"
@@ -137,7 +137,7 @@ class AgentRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     investigationId: str = Field(..., min_length=1, max_length=64, pattern=_SAFE_ID_PATTERN)
-    prompt: str = Field(..., min_length=1, max_length=4000)
+    prompt: str = Field(..., min_length=1, max_length=24000)
     provider: Literal["gemini", "ollama", "auto"] = "auto"
     model: str | None = Field(default=None, max_length=80, pattern=_SAFE_MODEL_PATTERN)
     language: Literal["ru", "en"] = "ru"
