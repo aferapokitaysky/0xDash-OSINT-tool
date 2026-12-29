@@ -91,6 +91,13 @@ export function useEnrichmentUpdates(
   return { updates, connected, connectionError, reconnectAttempt };
 }
 
+export interface BoardUpdatedEvent {
+  investigationId: string;
+  reason?: string;
+  entityId?: string;
+  at?: number;
+}
+
 export function useBoardLiveUpdates(
   investigationId: string | undefined,
   entityIds: string[],
@@ -98,6 +105,7 @@ export function useBoardLiveUpdates(
     onProviderCompleted?: (event: EnrichmentUpdate) => void;
     onEnrichmentCompleted?: (event: EnrichmentUpdate) => void;
     onAlertCreated?: (event: LiveAlertEvent) => void;
+    onBoardUpdated?: (event: BoardUpdatedEvent) => void;
   },
 ) {
   const [connected, setConnected] = useState(false);
@@ -174,6 +182,9 @@ export function useBoardLiveUpdates(
     });
     socket.on('alert.created', (ev: LiveAlertEvent) => {
       handlersRef.current.onAlertCreated?.(ev);
+    });
+    socket.on('board.updated', (ev: BoardUpdatedEvent) => {
+      handlersRef.current.onBoardUpdated?.(ev);
     });
 
     return () => {

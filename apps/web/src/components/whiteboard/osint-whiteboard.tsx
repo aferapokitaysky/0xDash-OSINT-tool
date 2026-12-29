@@ -552,9 +552,38 @@ export function OsintWhiteboard({
     [pushNotification],
   );
 
-  // Live WebSocket updates for all entities on the board + investigation alerts
+  // Live WebSocket updates for all entities on the board + investigation alerts + real-time AI/board mutations
   const boardEntityIds = useMemo(() => graph.nodes.map((n) => n.id), [graph.nodes]);
   const liveRefreshTimerRef = useRef<number | null>(null);
+  const boardSyncTimerRef = useRef<number | null>(null);
+  const lastLocalSaveAtRef = useRef<number>(0);
+  const knownNodeIdsRef = useRef<Set<string>>(new Set(graph.nodes.map((n) => n.id)));
+  useEffect(() => {
+    knownNodeIdsRef.current = new Set(graph.nodes.map((n) => n.id));
+  }, [graph.nodes]);
+
+  const pullFreshGraphFromServer = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      try {
+        const fresh = await api.graph(investigation.id);
+        const prevKnown = knownNodeIdsRef.current;
+        const addedNodes = fresh.nodes.filter((n) => !prevKnown.has(n.id));
+        syncOverlayFromServer(fresh);
+        queryClient.setQueryData(['graph', investigation.id], fresh);
+        queryClient.invalidateQueries({ queryKey: ['investigation', investigation.id] });
+        if (addedNodes.length > 0) {
+          showToast(`На доске появилось новых блоков: +${addedNodes.length}`, 'success');
+        } else if (!opts?.silent) {
+          showToast('Доска синхронизирована с AI-ассистентом', 'success');
+        }
+      } catch {
+        onRefresh();
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [investigation.id, queryClient, onRefresh, showToast],
+  );
+
   useBoardLiveUpdates(investigation.id, boardEntityIds, {
     onProviderCompleted: () => {
       if (liveRefreshTimerRef.current) window.clearTimeout(liveRefreshTimerRef.current);
@@ -567,6 +596,16 @@ export function OsintWhiteboard({
     },
     onAlertCreated: (ev) => {
       showToast(`Новый алерт (${ev.severity}): ${ev.title}`, 'info');
+    },
+    onBoardUpdated: (ev) => {
+      // Ignore echoes of our own recent drag/save events, but always accept entity.attached or remote/AI graph saves
+      if (ev.reason === 'graph.saved' && Date.now() - lastLocalSaveAtRef.current < 1600) {
+        return;
+      }
+      if (boardSyncTimerRef.current) window.clearTimeout(boardSyncTimerRef.current);
+      boardSyncTimerRef.current = window.setTimeout(() => {
+        void pullFreshGraphFromServer({ silent: true });
+      }, 220);
     },
   });
 
@@ -609,7 +648,9 @@ export function OsintWhiteboard({
 
   const queueSave = useCallback((payload: BoardSnapshot & { snapshots: BoardSavedSnapshot[]; zoom: number; pan: { x: number; y: number } }, version: number) => {
     const save = saveChainRef.current.catch(() => {}).then(async () => {
+      lastLocalSaveAtRef.current = Date.now();
       await api.saveGraph(investigation.id, payload as unknown as Record<string, unknown>);
+      lastLocalSaveAtRef.current = Date.now();
       bcRef.current?.ch.postMessage({ type: 'updated', peerId: bcRef.current.peerId });
       if (saveVersionRef.current === version) setSaveStatus('saved');
     });
@@ -677,7 +718,7 @@ export function OsintWhiteboard({
     }
     pendingSaveRef.current = null;
     const extra = fresh as InvestigationGraph & { pinnedIds?: string[]; dismissedLinkKeys?: string[] };
-    setPositions(fresh.positions ?? {});
+    setPositions((prev) => ({ ...prev, ...(fresh.positions ?? {}) }));
     setNotes(fresh.notes ?? []);
     setMaps(fresh.maps ?? []);
     setManualEdges(fresh.manualEdges ?? []);
@@ -2515,17 +2556,10 @@ export function OsintWhiteboard({
           showToast('Создан AI-журнал справа от графа (дальнейшие итерации будут дописываться сюда)', 'success');
         }}
         onBoardMutated={() => {
-          void (async () => {
-            try {
-              const fresh = await api.graph(investigation.id);
-              syncOverlayFromServer(fresh);
-              queryClient.setQueryData(['graph', investigation.id], fresh);
-              queryClient.invalidateQueries({ queryKey: ['investigation', investigation.id] });
-            } catch {
-              onRefresh();
-            }
-            showToast('Доска синхронизирована с AI-ассистентом', 'success');
-          })();
+          void pullFreshGraphFromServer({ silent: false });
+        }}
+        onLiveSync={() => {
+          void pullFreshGraphFromServer({ silent: true });
         }}
         onClose={() => setAiOpen(false)}
       />

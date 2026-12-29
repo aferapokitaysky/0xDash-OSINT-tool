@@ -1,13 +1,15 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Role, SessionUser } from '@osint/types';
 import { AccessControlService } from '../../common/access-control.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { EventsGateway } from '../events/events.gateway';
 
 @Injectable()
 export class GraphService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly accessControl: AccessControlService,
+    @Optional() private readonly eventsGateway?: EventsGateway,
   ) {}
 
   private async assertAccess(investigationId: string, user?: SessionUser) {
@@ -76,7 +78,7 @@ export class GraphService {
   async saveState(investigationId: string, data: any, user?: SessionUser) {
     await this.assertAccess(investigationId, user);
 
-    return this.prisma.graphState.upsert({
+    const saved = await this.prisma.graphState.upsert({
       where: { investigationId },
       update: { data },
       create: {
@@ -84,6 +86,14 @@ export class GraphService {
         data,
       },
     });
+
+    this.eventsGateway?.emitToRoom(`investigation:${investigationId}`, 'board.updated', {
+      investigationId,
+      reason: 'graph.saved',
+      at: Date.now(),
+    });
+
+    return saved;
   }
 
   async getState(investigationId: string, user?: SessionUser) {

@@ -160,6 +160,7 @@ export function AiAnalystModal({
   onClearPins,
   onAddNote,
   onBoardMutated,
+  onLiveSync,
   onClose,
 }: {
   open: boolean;
@@ -174,6 +175,7 @@ export function AiAnalystModal({
   onClearPins: () => void;
   onAddNote: (title: string, body: string) => void;
   onBoardMutated?: () => void;
+  onLiveSync?: () => void;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -612,6 +614,15 @@ export function AiAnalystModal({
       onBoardMutated?.();
     },
   });
+
+  // Real-time fallback sync while AI agent is actively running (complements instant WebSocket board.updated events)
+  useEffect(() => {
+    if (!sendMut.isPending || !onLiveSync) return;
+    const timer = window.setInterval(() => {
+      onLiveSync();
+    }, 1800);
+    return () => window.clearInterval(timer);
+  }, [sendMut.isPending, onLiveSync]);
 
   function submitMessage(textOverride?: string, mode: 'agent' | 'analyze' = 'agent') {
     const clean = (textOverride ?? draft).trim();
