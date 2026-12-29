@@ -238,7 +238,7 @@ const ENTITY_PICKER_META: Record<
   ASN: { label: 'ASN', placeholder: 'AS14956', iconColor: 'text-indigo-400' },
   COMPANY: { label: 'Компания', placeholder: 'Название компании или LEI', iconColor: 'text-amber-400' },
   PERSON: { label: 'Персона', placeholder: 'Имя Фамилия', iconColor: 'text-orange-400' },
-  SOCIAL_PROFILE: { label: 'Соцпрофиль', placeholder: 'https://t.me/username или ссылка', iconColor: 'text-pink-400' },
+  SOCIAL_PROFILE: { label: 'Соцсеть', placeholder: 'https://t.me/username или ссылка', iconColor: 'text-pink-400' },
 };
 
 export function OsintWhiteboard({
@@ -4579,10 +4579,8 @@ export function OsintWhiteboard({
                       )}
                     </div>
                   </div>
-                  <div className="relative mt-1.5">
-                    <ActiveKindIcon
-                      className={`pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 ${activeMeta.iconColor}`}
-                    />
+                  <div className="mt-1.5 flex items-center gap-2.5 rounded-xl border border-white/[0.1] bg-[#101014] px-3 py-2.5 transition focus-within:border-[#6c8cd5] focus-within:ring-2 focus-within:ring-[#6c8cd5]/20">
+                    <ActiveKindIcon className={`h-4 w-4 shrink-0 ${activeMeta.iconColor}`} />
                     <input
                       autoFocus
                       value={newValue}
@@ -4593,7 +4591,7 @@ export function OsintWhiteboard({
                         if (detected) setNewKind(detected);
                       }}
                       placeholder={activeMeta.placeholder}
-                      className="field pl-9 font-mono text-xs"
+                      className="w-full bg-transparent font-mono text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
                     />
                   </div>
                 </div>
