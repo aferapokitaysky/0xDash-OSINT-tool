@@ -1,10 +1,11 @@
 import { parseLimit, sliceCursorPage } from '../../common/pagination';
-import { BadRequestException, Injectable, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, ForbiddenException, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccessControlService } from '../../common/access-control.service';
 import { ProvidersService } from '../providers/providers.service';
 import { ProviderRegistry } from '../providers/provider.registry';
 import { GraphService } from './graph.service';
+import { EventsGateway } from '../events/events.gateway';
 import { AttachEntityDto, CreateInvestigationDto, SessionUser } from '@osint/types';
 
 @Injectable()
@@ -15,6 +16,7 @@ export class InvestigationsService {
     private readonly providersService: ProvidersService,
     private readonly providerRegistry: ProviderRegistry,
     private readonly graphService: GraphService,
+    @Optional() private readonly eventsGateway?: EventsGateway,
   ) {}
 
   async create(dto: CreateInvestigationDto, user: SessionUser) {
@@ -173,6 +175,13 @@ export class InvestigationsService {
         targetId: entity.id,
         metadata: { investigationId, kind: entity.kind, value: entity.value },
       },
+    });
+
+    this.eventsGateway?.emitToRoom(`investigation:${investigationId}`, 'board.updated', {
+      investigationId,
+      reason: 'entity.attached',
+      entityId: entity.id,
+      at: Date.now(),
     });
 
     return link;

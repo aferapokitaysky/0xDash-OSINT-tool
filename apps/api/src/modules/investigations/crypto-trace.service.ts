@@ -100,9 +100,6 @@ const KNOWN_ATTRIBUTION: Record<
   '0x7a250d5630b4cf539739df2c5dacb4c659f2488d': { label: 'Uniswap V2 Router', category: 'dex' },
   '0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45': { label: 'Uniswap V3 Router', category: 'dex' },
   '0x1111111254eeb25477b68fb85ed929f73a960582': { label: '1inch Aggregation Router', category: 'dex' },
-  // TRON Exchange Wallets
-  'tkzxd9q2b1z4r5g2k9r4t8u7y6x5w4v3u2': { label: 'Binance TRON Hot Wallet', category: 'exchange' },
-  'tqmz4s2f8x7y6z5a4b3c2d1e0f9g8h7i6j': { label: 'OKX TRON Hot Wallet', category: 'exchange' },
   // BTC Binance Cold/Hot
   '34xp4vrocgjym3xr7ycvpfhocnxv4twseo': { label: 'Binance BTC Cold Wallet', category: 'exchange' },
   'bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h': { label: 'Binance BTC Hot Wallet', category: 'exchange' },

@@ -1,8 +1,9 @@
 import { parseLimit, sliceCursorPage } from '../../common/pagination';
-import { Injectable, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { Injectable, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccessControlService } from '../../common/access-control.service';
-import { SessionUser } from '@osint/types';
+import { EntityKind, SessionUser } from '@osint/types';
 
 @Injectable()
 export class EntitiesService {
@@ -115,5 +116,62 @@ export class EntitiesService {
     }
 
     return entity;
+  }
+
+  async update(
+    id: string,
+    dto: { value?: string; kind?: EntityKind; notes?: string | null; investigationId?: string },
+    user: SessionUser,
+  ) {
+    const existing = await this.prisma.entity.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException(`Entity ${id} not found`);
+    }
+    const allowed = await this.accessControl.canAccessEntity(user, id);
+    if (!allowed) {
+      throw new ForbiddenException('Access denied to this entity');
+    }
+
+    const nextValue = dto.value !== undefined ? dto.value.trim() : existing.value;
+    const nextKind = dto.kind ?? (existing.kind as EntityKind);
+    const nextNormalized = nextValue.toLowerCase();
+
+    let updated = existing;
+    if (nextValue !== existing.value || nextKind !== existing.kind) {
+      try {
+        updated = await this.prisma.entity.update({
+          where: { id },
+          data: {
+            value: nextValue,
+            kind: nextKind as any,
+            normalized: nextNormalized,
+          },
+        });
+      } catch (err) {
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+          throw new ConflictException('Объект с таким типом и значением уже существует');
+        }
+        throw err;
+      }
+    }
+
+    if (dto.notes !== undefined && dto.investigationId) {
+      const canCase = await this.accessControl.canAccessInvestigation(user, dto.investigationId);
+      if (!canCase) {
+        throw new ForbiddenException('Access denied to this investigation');
+      }
+      await this.prisma.investigationEntity.upsert({
+        where: { investigationId_entityId: { investigationId: dto.investigationId, entityId: id } },
+        create: {
+          investigationId: dto.investigationId,
+          entityId: id,
+          addedById: user.id,
+          notes: dto.notes ?? null,
+        },
+        update: { notes: dto.notes ?? null },
+      });
+    }
+
+    return updated;
   }
 }

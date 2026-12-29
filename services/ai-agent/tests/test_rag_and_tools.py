@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import sys
-import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from typing import Any
 
@@ -75,15 +75,25 @@ class _FakeAsyncHttpClient:
         self.requests.append((method, path, kwargs))
         if method == "GET" and path.endswith("/graph"):
             return _FakeResponse(200, self.graph_state)
-        if method == "POST" and path.endswith("/graph"):
+        if method == "POST" and path.endswith("/graph") and "/transfers/" not in path:
             saved = kwargs.get("json") or {}
             self.graph_state = {**saved, "nodes": self.graph_state["nodes"], "edges": self.graph_state["edges"]}
             return _FakeResponse(200, {"ok": True})
         if method == "POST" and path.endswith("/entities"):
             body = kwargs.get("json") or {}
+            self.graph_state["nodes"].append({"id": "ent-2", "kind": body["kind"], "label": body["value"]})
             return _FakeResponse(201, {"entity": {"id": "ent-2", "kind": body["kind"], "value": body["value"]}})
         if method == "POST" and path.endswith("/correlate-hidden"):
             return _FakeResponse(200, {"createdEdges": 2})
+        if path.endswith("/wallet-monitors"):
+            if method == "POST":
+                return _FakeResponse(201, {"id": "monitor-1", "status": "PENDING", **kwargs["json"]})
+            if method == "GET":
+                return _FakeResponse(200, [{"id": "monitor-1", "status": "SYNCING", "backfillDone": False}])
+        if method == "GET" and path.endswith("/wallet-monitors/monitor-1/transfers"):
+            return _FakeResponse(200, {"items": [{"id": "tx-1", "source": "native", "externalId": "hash-1", "occurredAt": "2026-01-01T00:00:00Z", "data": {"detail": "x" * 2000}}], "total": 51, "nextCursor": "tx-1"})
+        if method == "POST" and path.endswith("/wallet-monitors/monitor-1/transfers/tx-1/graph"):
+            return _FakeResponse(201, {"transactionEntityId": "hash-entity", "participants": 2, "edges": 2, "omitted": 0})
         if method == "POST" and path == "/watchlists":
             return _FakeResponse(201, {"id": "wl-1", **(kwargs.get("json") or {})})
         return _FakeResponse(404, {"error": "not found"})
@@ -111,14 +121,13 @@ class TestRagEngine(unittest.TestCase):
         self.assertEqual(cache.get("alpha"), [1.0, 0.0])
         self.assertEqual(cache.get("gamma"), [0.5, 0.5])
 
-        # Verify TTL expiry
+        # Срок жизни проверяется без зависимости от точности системного таймера.
         short_cache = EmbeddingCache(max_entries=4, ttl_seconds=1.0)
-        short_cache._store["k"] = (time.monotonic() - 0.1, [1.0])
-        # Force a real key expiration
-        short_cache.ttl_seconds = 0.001
-        short_cache.set("ephemeral", [9.0])
-        time.sleep(0.01)
-        self.assertIsNone(short_cache.get("ephemeral"))
+        with patch("app.rag.time.monotonic", return_value=100.0):
+            short_cache.set("ephemeral", [9.0])
+            self.assertEqual(short_cache.get("ephemeral"), [9.0])
+        with patch("app.rag.time.monotonic", return_value=102.0):
+            self.assertIsNone(short_cache.get("ephemeral"))
 
     def test_keyword_bm25_fallback_ranking(self) -> None:
         engine = HybridRagEngine(api_base_url="http://api:4000/api/v1", gemini_api_key=None)
@@ -225,6 +234,46 @@ class TestAgentParsingAndModels(unittest.TestCase):
 
 
 class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
+    async def test_wallet_monitor_tools_use_case_api_and_expose_pagination(self) -> None:
+        client = _FakeAsyncHttpClient()
+        async with OxDashToolkit(api_base_url="http://api:4000/api/v1", investigation_id="inv-42", auth_header="Bearer test-token", http_client=client) as toolkit:
+            started = await toolkit.execute_tool(1, "start_wallet_monitor", {"entity_id": "ent-1", "chain": "btc"})
+            self.assertEqual(started["monitor"]["status"], "PENDING")
+            self.assertEqual(client.requests[-1][2]["json"], {"entityId": "ent-1", "chain": "BTC"})
+            self.assertEqual(client.requests[-1][2]["headers"]["Authorization"], "Bearer test-token")
+            self.assertFalse(toolkit.board_mutated)
+            monitors = await toolkit.execute_tool(2, "list_wallet_monitors", {"entity_id": "ent-1"})
+            self.assertFalse(monitors["monitors"][0]["backfillDone"])
+            self.assertEqual(client.requests[-1][2]["params"], {"entityId": "ent-1"})
+            history = await toolkit.execute_tool(3, "get_wallet_monitor_history", {"monitor_id": "monitor-1", "cursor": "tx-0"})
+            self.assertEqual(client.requests[-1][2]["params"], {"cursor": "tx-0"})
+            self.assertEqual(history["nextCursor"], "tx-1")
+            self.assertEqual(history["total"], 51)
+            self.assertTrue(history["items"][0]["dataMayBeTruncated"])
+            graph = await toolkit.execute_tool(4, "add_wallet_transaction_to_graph", {"monitor_id": "monitor-1", "transfer_id": "tx-1"})
+            self.assertEqual(graph["graph"]["edges"], 2)
+            self.assertTrue(toolkit.board_mutated)
+
+    async def test_wallet_monitor_tools_reject_invalid_identifiers_and_networks(self) -> None:
+        client = _FakeAsyncHttpClient()
+        async with OxDashToolkit(api_base_url="http://api:4000/api/v1", investigation_id="inv-42", http_client=client) as toolkit:
+            invalid_id = await toolkit.execute_tool(1, "get_wallet_monitor_history", {"monitor_id": "../other"})
+            invalid_chain = await toolkit.execute_tool(2, "start_wallet_monitor", {"entity_id": "ent-1", "chain": "auto"})
+            self.assertFalse(invalid_id["ok"])
+            self.assertFalse(invalid_chain["ok"])
+            self.assertEqual(client.requests, [])
+
+    async def test_wallet_monitor_start_reports_api_access_error(self) -> None:
+        class DeniedClient(_FakeAsyncHttpClient):
+            async def request(self, method: str, path: str, **kwargs: Any) -> _FakeResponse:
+                return _FakeResponse(403, {"message": "Forbidden"})
+
+        async with OxDashToolkit(api_base_url="http://api:4000/api/v1", investigation_id="inv-42", http_client=DeniedClient()) as toolkit:
+            result = await toolkit.execute_tool(1, "start_wallet_monitor", {"entity_id": "ent-1", "chain": "BTC"})
+            self.assertFalse(result["ok"])
+            self.assertIn("403", result["error"])
+            self.assertFalse(toolkit.board_mutated)
+
     def test_tool_declarations_schema_validity(self) -> None:
         expected_names = {
             "rag_search_database",
@@ -235,6 +284,10 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             "add_board_note",
             "correlate_hidden_links",
             "create_watchlist_rule",
+            "start_wallet_monitor",
+            "list_wallet_monitors",
+            "get_wallet_monitor_history",
+            "add_wallet_transaction_to_graph",
             "list_available_providers",
             "get_entity_dossier",
             "create_or_update_cluster",
@@ -267,6 +320,11 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
         x, y = compute_free_note_position(state)
         self.assertFalse(abs(x - 120.0) < 280.0 and abs(y - 120.0) < 180.0)
 
+    def test_compute_free_note_position_respects_large_moved_note(self) -> None:
+        state = {"positions": {"note-1": {"x": 0, "y": 0}}, "notes": [{"id": "note-1", "x": 500, "y": 500, "w": 2000, "h": 900}]}
+        x, y = compute_free_note_position(state, card_w=580, card_h=360, padding=40)
+        self.assertFalse(x < 2000 and x + 580 > 0 and y < 900 and y + 360 > 0)
+
     async def test_toolkit_mutations_and_action_trace(self) -> None:
         fake_http = _FakeAsyncHttpClient()
         async with OxDashToolkit(
@@ -286,6 +344,8 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(res_edge["ok"])
             self.assertFalse(res_edge["deduplicated"])
+            self.assertEqual(res_edge["edge"]["sourceName"], "ai-copilot")
+            self.assertNotIn("confidence", res_edge["edge"])
 
             # Duplicate edge should deduplicate
             res_edge_dup = await toolkit.execute_tool(
@@ -305,6 +365,81 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(len(toolkit.actions), 4)
             self.assertTrue(all(a["ok"] for a in toolkit.actions))
+
+    async def test_relation_rejects_missing_board_card(self) -> None:
+        fake_http = _FakeAsyncHttpClient()
+        async with OxDashToolkit(
+            api_base_url="http://api:4000/api/v1",
+            investigation_id="inv-42",
+            auth_header="Bearer test-token",
+            http_client=fake_http,
+        ) as toolkit:
+            with self.assertRaisesRegex(ValueError, "Обе карточки"):
+                await toolkit.add_graph_relation("ent-1", "missing", "related")
+            self.assertFalse(toolkit.board_mutated)
+            self.assertFalse(any(method == "POST" and path.endswith("/graph") for method, path, _ in fake_http.requests))
+
+    async def test_context_note_is_connected_to_card_and_kept_out_of_journal(self) -> None:
+        fake_http = _FakeAsyncHttpClient()
+        async with OxDashToolkit(
+            api_base_url="http://api:4000/api/v1",
+            investigation_id="inv-42",
+            auth_header="Bearer test-token",
+            http_client=fake_http,
+        ) as toolkit:
+            result = await toolkit.add_board_note("Источник", "Проверить данные", linked_card_id="ent-1")
+            note = result["note"]
+            self.assertEqual(note["kind"], "note")
+            self.assertEqual(note["title"], "Источник")
+            self.assertEqual(fake_http.graph_state["manualEdges"][0]["source"], "ent-1")
+            self.assertEqual(fake_http.graph_state["manualEdges"][0]["target"], note["id"])
+            self.assertNotEqual((note["x"], note["y"]), (120.0, 120.0))
+            await toolkit.add_board_note("Журнал", "Итог")
+            self.assertEqual(len(fake_http.graph_state["notes"]), 2)
+            self.assertNotIn("Итог", fake_http.graph_state["notes"][0]["body"])
+            self.assertEqual(fake_http.graph_state["notes"][1]["kind"], "ai-report")
+
+    async def test_context_note_rejects_missing_card_without_modifying_board(self) -> None:
+        fake_http = _FakeAsyncHttpClient()
+        async with OxDashToolkit(
+            api_base_url="http://api:4000/api/v1",
+            investigation_id="inv-42",
+            auth_header="Bearer test-token",
+            http_client=fake_http,
+        ) as toolkit:
+            with self.assertRaisesRegex(ValueError, "не найдена"):
+                await toolkit.add_board_note("Источник", "Данные", linked_card_id="missing")
+            self.assertFalse(toolkit.board_mutated)
+            self.assertFalse(any(method == "POST" and path.endswith("/graph") for method, path, _ in fake_http.requests))
+
+    async def test_oversized_note_is_rejected_without_modifying_board(self) -> None:
+        fake_http = _FakeAsyncHttpClient()
+        async with OxDashToolkit(
+            api_base_url="http://api:4000/api/v1",
+            investigation_id="inv-42",
+            auth_header="Bearer test-token",
+            http_client=fake_http,
+        ) as toolkit:
+            with self.assertRaisesRegex(ValueError, "split it into multiple notes"):
+                await toolkit.add_board_note("Запись", "а" * 8001)
+            self.assertFalse(toolkit.board_mutated)
+            self.assertFalse(any(method == "POST" and path.endswith("/graph") for method, path, _ in fake_http.requests))
+
+    async def test_full_ai_journal_preserves_previous_content(self) -> None:
+        fake_http = _FakeAsyncHttpClient()
+        old_body = "Предыдущая запись " * 1450
+        fake_http.graph_state["notes"] = [{"id": "note-old", "kind": "ai-report", "body": old_body}]
+        async with OxDashToolkit(
+            api_base_url="http://api:4000/api/v1",
+            investigation_id="inv-42",
+            auth_header="Bearer test-token",
+            http_client=fake_http,
+        ) as toolkit:
+            result = await toolkit.add_board_note("Новая запись", "Новые данные")
+            self.assertFalse(result["appended"])
+            notes = fake_http.graph_state["notes"]
+            self.assertEqual(notes[0]["body"], old_body)
+            self.assertIn("Новые данные", notes[1]["body"])
 
     async def test_anti_jailbreak_and_security_guards(self) -> None:
         from app.agent import detect_jailbreak_attempt, load_agent_charter

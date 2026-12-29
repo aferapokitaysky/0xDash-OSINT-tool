@@ -13,7 +13,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import __version__
-from app.agent import resolve_gemini_model, run_gemini_agent, run_ollama_analysis
+from app.agent import (
+    GeminiQuotaExhaustedError,
+    resolve_gemini_model,
+    run_gemini_agent,
+    run_ollama_analysis,
+)
 from app.rag import EMBEDDING_MODEL, EmbeddingCache, HybridRagEngine
 
 logging.basicConfig(
@@ -125,7 +130,7 @@ class AnalyzeRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     investigationId: str = Field(..., min_length=1, max_length=64, pattern=_SAFE_ID_PATTERN)
-    prompt: str | None = Field(default=None, max_length=4000)
+    prompt: str | None = Field(default=None, max_length=24000)
     provider: Literal["gemini", "ollama", "auto"] = "auto"
     model: str | None = Field(default=None, max_length=80, pattern=_SAFE_MODEL_PATTERN)
     language: Literal["ru", "en"] = "ru"
@@ -137,7 +142,7 @@ class AgentRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     investigationId: str = Field(..., min_length=1, max_length=64, pattern=_SAFE_ID_PATTERN)
-    prompt: str = Field(..., min_length=1, max_length=4000)
+    prompt: str = Field(..., min_length=1, max_length=24000)
     provider: Literal["gemini", "ollama", "auto"] = "auto"
     model: str | None = Field(default=None, max_length=80, pattern=_SAFE_MODEL_PATTERN)
     language: Literal["ru", "en"] = "ru"
@@ -276,6 +281,9 @@ async def analyze(
         )
     except HTTPException:
         raise
+    except GeminiQuotaExhaustedError as exc:
+        logger.warning("Gemini quota exhausted during analyze for %s: %s", req.investigationId, exc)
+        raise HTTPException(status_code=429, detail=str(exc))
     except Exception:  # noqa: BLE001
         logger.exception("Analysis failed for investigation %s", req.investigationId)
         raise HTTPException(status_code=502, detail="AI analysis failed due to upstream provider error")
@@ -330,6 +338,9 @@ async def agent_run(
         )
     except HTTPException:
         raise
+    except GeminiQuotaExhaustedError as exc:
+        logger.warning("Gemini quota exhausted during agent_run for %s: %s", req.investigationId, exc)
+        raise HTTPException(status_code=429, detail=str(exc))
     except Exception:  # noqa: BLE001
         logger.exception("Autonomous agent failed for investigation %s", req.investigationId)
         raise HTTPException(status_code=502, detail="AI agent execution failed due to upstream provider error")

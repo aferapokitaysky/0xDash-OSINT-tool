@@ -160,6 +160,7 @@ export function AiAnalystModal({
   onClearPins,
   onAddNote,
   onBoardMutated,
+  onLiveSync,
   onClose,
 }: {
   open: boolean;
@@ -174,6 +175,7 @@ export function AiAnalystModal({
   onClearPins: () => void;
   onAddNote: (title: string, body: string) => void;
   onBoardMutated?: () => void;
+  onLiveSync?: () => void;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -203,6 +205,7 @@ export function AiAnalystModal({
   const [draft, setDraft] = useState('');
   const [interactionId, setInteractionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const hydratedInvRef = useRef<string | null>(null);
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [notedMsgId, setNotedMsgId] = useState<string | null>(null);
@@ -297,6 +300,60 @@ export function AiAnalystModal({
     queryKey: ['ai-status'],
     queryFn: () => api.aiStatus(),
   });
+
+  const chatHistoryQuery = useQuery({
+    queryKey: ['ai-chat', investigationId],
+    queryFn: () => api.getAiChatHistory(investigationId),
+    enabled: Boolean(investigationId),
+    staleTime: 30_000,
+  });
+
+  // Reset local chat state when switching to a different investigation
+  useEffect(() => {
+    hydratedInvRef.current = null;
+    setMessages([]);
+    setInteractionId(null);
+  }, [investigationId]);
+
+  // Hydrate messages & interactionId from PostgreSQL once loaded for the current investigation
+  useEffect(() => {
+    if (!chatHistoryQuery.data || hydratedInvRef.current === investigationId) return;
+    hydratedInvRef.current = investigationId;
+    const restored = (chatHistoryQuery.data.messages ?? []) as unknown as ChatMessage[];
+    if (restored.length > 0) {
+      setMessages(restored);
+    }
+    if (chatHistoryQuery.data.interactionId) {
+      setInteractionId(chatHistoryQuery.data.interactionId);
+    }
+  }, [chatHistoryQuery.data, investigationId]);
+
+  function persistChatToDb(nextMessages: ChatMessage[], nextInteractionId: string | null) {
+    if (!investigationId) return;
+    api
+      .saveAiChatHistory(investigationId, {
+        messages: nextMessages.slice(-100) as unknown as Array<{
+          id: string;
+          role: 'user' | 'assistant';
+          text: string;
+          pinned?: Array<Record<string, unknown>>;
+          result?: AiAnalysisResult;
+          createdAt: string;
+          error?: string;
+        }>,
+        interactionId: nextInteractionId,
+      })
+      .then(() => {
+        queryClient.setQueryData(['ai-chat', investigationId], {
+          messages: nextMessages.slice(-100),
+          interactionId: nextInteractionId,
+          updatedAt: new Date().toISOString(),
+        });
+      })
+      .catch(() => {
+        // ignore transient network errors on background save
+      });
+  }
 
   const modelsQuery = useQuery({
     queryKey: ['ai-models'],
@@ -509,58 +566,82 @@ export function AiAnalystModal({
           model: activeModel,
         });
       }
-      const composed = buildPromptWithContext(userText, pins);
+      const composed = buildPromptWithContext(userText, pins).slice(0, 23_500);
       return api.runAiAgent(investigationId, {
         prompt: composed,
         provider,
         language,
-        model: activeModel,
+        model: activeModel || undefined,
         maxIterations: 12,
-        previousInteractionId: interactionId ?? undefined,
+        previousInteractionId: interactionId || undefined,
       });
     },
     onSuccess: (data) => {
+      const nextInteraction = data.interactionId || interactionId;
       if (data.interactionId) setInteractionId(data.interactionId);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `ai-${Date.now()}`,
-          role: 'assistant',
-          text: data.summary,
-          result: data,
-          createdAt: data.generatedAt || new Date().toISOString(),
-        },
-      ]);
+      setMessages((prev) => {
+        const next: ChatMessage[] = [
+          ...prev,
+          {
+            id: `ai-${Date.now()}`,
+            role: 'assistant',
+            text: data.summary,
+            result: data,
+            createdAt: data.generatedAt || new Date().toISOString(),
+          },
+        ];
+        persistChatToDb(next, nextInteraction);
+        return next;
+      });
       if (data.boardMutated) onBoardMutated?.();
     },
     onError: (err) => {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `err-${Date.now()}`,
-          role: 'assistant',
-          text: '',
-          error: err instanceof Error ? err.message : 'Не удалось выполнить запрос к AI-ассистенту',
-          createdAt: new Date().toISOString(),
-        },
-      ]);
+      setMessages((prev) => {
+        const next: ChatMessage[] = [
+          ...prev,
+          {
+            id: `err-${Date.now()}`,
+            role: 'assistant',
+            text: '',
+            error: err instanceof Error ? err.message : 'Не удалось выполнить запрос к AI-ассистенту',
+            createdAt: new Date().toISOString(),
+          },
+        ];
+        persistChatToDb(next, interactionId);
+        return next;
+      });
+      // Refresh board in case the agent already created entities/clusters before failing
+      onBoardMutated?.();
     },
   });
+
+  // Real-time fallback sync while AI agent is actively running (complements instant WebSocket board.updated events)
+  useEffect(() => {
+    if (!sendMut.isPending || !onLiveSync) return;
+    const timer = window.setInterval(() => {
+      onLiveSync();
+    }, 1800);
+    return () => window.clearInterval(timer);
+  }, [sendMut.isPending, onLiveSync]);
 
   function submitMessage(textOverride?: string, mode: 'agent' | 'analyze' = 'agent') {
     const clean = (textOverride ?? draft).trim();
     if (!clean || sendMut.isPending || neitherConfigured || !selectedProviderConfigured) return;
     const currentPins = [...pinnedItems];
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `usr-${Date.now()}`,
-        role: 'user',
-        text: clean,
-        pinned: currentPins,
-        createdAt: new Date().toISOString(),
-      },
-    ]);
+    setMessages((prev) => {
+      const next: ChatMessage[] = [
+        ...prev,
+        {
+          id: `usr-${Date.now()}`,
+          role: 'user',
+          text: clean,
+          pinned: currentPins,
+          createdAt: new Date().toISOString(),
+        },
+      ];
+      persistChatToDb(next, interactionId);
+      return next;
+    });
     if (!textOverride) setDraft('');
     setPickerOpen(false);
     setModelMenuOpen(false);
@@ -649,8 +730,14 @@ export function AiAnalystModal({
                 onClick={() => {
                   setMessages([]);
                   setInteractionId(null);
+                  api.clearAiChatHistory(investigationId).catch(() => undefined);
+                  queryClient.setQueryData(['ai-chat', investigationId], {
+                    messages: [],
+                    interactionId: null,
+                    updatedAt: null,
+                  });
                 }}
-                title="Новый диалог"
+                title="Новый диалог (очистить историю)"
                 className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
               >
                 <Trash2 className="h-3.5 w-3.5" />

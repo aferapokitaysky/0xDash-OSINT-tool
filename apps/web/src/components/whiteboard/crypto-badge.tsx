@@ -17,6 +17,8 @@ export type CryptoNetworkId =
   | 'sol'
   | 'ltc'
   | 'doge'
+  | 'dash'
+  | 'bch'
   | 'ton'
   | 'ens';
 
@@ -148,6 +150,18 @@ export const CRYPTO_NETWORKS: Record<CryptoNetworkId, CryptoNetworkInfo> = {
     explorerLabel: 'Blockchair DOGE',
     explorerUrl: (a) => `https://blockchair.com/dogecoin/address/${encodeURIComponent(a)}`,
   },
+  dash: {
+    id: 'dash', symbol: 'DASH', name: 'Dash', color: '#008DE4',
+    bgClass: 'border-[#008DE4]/40 bg-[#008DE4]/15 text-[#7ACDFF]',
+    explorerLabel: 'Dash Blockbook',
+    explorerUrl: (a) => `https://blockbook.dash.zelcore.io/address/${encodeURIComponent(a)}`,
+  },
+  bch: {
+    id: 'bch', symbol: 'BCH', name: 'Bitcoin Cash', color: '#8DC351',
+    bgClass: 'border-[#8DC351]/40 bg-[#8DC351]/15 text-[#B6E782]',
+    explorerLabel: 'Bitcoin Cash Blockbook',
+    explorerUrl: (a) => `https://blockbook.bch.zelcore.io/address/${encodeURIComponent(a)}`,
+  },
   ton: {
     id: 'ton',
     symbol: 'TON',
@@ -182,6 +196,8 @@ function mapChainCode(code: string): CryptoNetworkInfo | null {
   if (c === 'sol' || c === 'solana') return CRYPTO_NETWORKS.sol;
   if (c === 'ltc' || c === 'litecoin') return CRYPTO_NETWORKS.ltc;
   if (c === 'doge' || c === 'dogecoin') return CRYPTO_NETWORKS.doge;
+  if (c === 'dash') return CRYPTO_NETWORKS.dash;
+  if (c === 'bch' || c === 'bitcoin cash') return CRYPTO_NETWORKS.bch;
   if (c === 'ton') return CRYPTO_NETWORKS.ton;
   return null;
 }
@@ -195,6 +211,8 @@ export function detectCryptoNetwork(raw: string): CryptoNetworkInfo | null {
   if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(v)) return CRYPTO_NETWORKS.trx;
   if (/^(?:ltc1[a-z0-9]{25,62}|[LM][a-km-zA-HJ-NP-Z1-9]{26,33})$/.test(v)) return CRYPTO_NETWORKS.ltc;
   if (/^D[5-9A-HJ-NP-U][1-9A-HJ-NP-Za-km-z]{32}$/.test(v)) return CRYPTO_NETWORKS.doge;
+  if (/^bitcoincash:[qp][ac-hj-np-z02-9]{41,61}$/.test(v)) return CRYPTO_NETWORKS.bch;
+  if (/^[X79A][1-9A-HJ-NP-Za-km-z]{33}$/.test(v)) return null;
   if (/^(?:EQ|UQ)[A-Za-z0-9_-]{46}$/.test(v)) return CRYPTO_NETWORKS.ton;
   if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v) && /[0-9]/.test(v) && /[a-z]/.test(v) && /[A-Z]/.test(v)) {
     return CRYPTO_NETWORKS.sol;
@@ -350,6 +368,20 @@ export function CryptoLogo({ network, size = 16 }: { network: CryptoNetworkId; s
         <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className="shrink-0" aria-label="Dogecoin">
           <circle cx="16" cy="16" r="16" fill="#C2A633" />
           <path d="M11 8.5h5.2c4.5 0 7.3 2.8 7.3 7.5s-2.8 7.5-7.3 7.5H11V17.4H9v-2.6h2V8.5zm3.2 2.9v3.4h3.5v2.6h-3.5v3.2h2c2.5 0 4-1.5 4-4.6s-1.5-4.6-4-4.6h-2z" fill="#FFFFFF" />
+        </svg>
+      );
+    case 'dash':
+      return (
+        <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className="shrink-0" aria-label="Dash">
+          <circle cx="16" cy="16" r="16" fill="#008DE4" />
+          <text x="16" y="22" textAnchor="middle" fontSize="18" fontWeight="bold" fill="white">D</text>
+        </svg>
+      );
+    case 'bch':
+      return (
+        <svg width={size} height={size} viewBox="0 0 32 32" fill="none" className="shrink-0" aria-label="Bitcoin Cash">
+          <circle cx="16" cy="16" r="16" fill="#8DC351" />
+          <text x="16" y="22" textAnchor="middle" fontSize="18" fontWeight="bold" fill="white">B</text>
         </svg>
       );
     case 'ton':

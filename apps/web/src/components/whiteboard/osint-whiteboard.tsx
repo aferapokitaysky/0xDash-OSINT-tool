@@ -136,137 +136,9 @@ import {
   extractEntityIntel,
   shortProviderName,
   type EntityIntelSummary,
-  type IntelTone,
 } from './osint-result-summary';
-
-function intelChipClasses(tone: IntelTone): string {
-  switch (tone) {
-    case 'emerald':
-      return 'border-emerald-400/25 bg-emerald-500/12 text-emerald-300';
-    case 'amber':
-      return 'border-amber-400/25 bg-amber-500/12 text-amber-300';
-    case 'rose':
-      return 'border-rose-400/30 bg-rose-500/14 text-rose-300';
-    case 'blue':
-      return 'border-sky-400/25 bg-sky-500/12 text-sky-300';
-    case 'violet':
-      return 'border-violet-400/25 bg-violet-500/12 text-violet-300';
-    default:
-      return 'border-white/10 bg-white/[0.06] text-zinc-300';
-  }
-}
-
-function renderInlineMarkdown(text: string): React.ReactNode[] {
-  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s)<>]+)/g);
-  return tokens.map((tok, i) => {
-    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
-      return <strong key={i} className="font-semibold text-white">{tok.slice(2, -2)}</strong>;
-    }
-    if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
-      return (
-        <code key={i} className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-[11px] text-[#b4c8f5]">
-          {tok.slice(1, -1)}
-        </code>
-      );
-    }
-    if (/^https?:\/\//i.test(tok)) {
-      const safe = safeHttpUrl(tok);
-      if (safe) {
-        return (
-          <a
-            key={i}
-            href={safe}
-            target="_blank"
-            rel="noopener noreferrer"
-            onPointerDown={(e) => e.stopPropagation()}
-            className="text-[#8cb0f8] underline decoration-[#8cb0f8]/40 underline-offset-2 hover:text-white"
-          >
-            {tok}
-          </a>
-        );
-      }
-    }
-    return <React.Fragment key={i}>{tok}</React.Fragment>;
-  });
-}
-
-function renderAiReportMarkdown(
-  body: string,
-  onToggleCheckbox?: (lineIndex: number) => void,
-): React.ReactNode {
-  const lines = body.split(/\r?\n/);
-  return (
-    <div className="space-y-1.5 text-[12px] leading-relaxed text-zinc-200 select-text">
-      {lines.map((rawLine, idx) => {
-        const line = rawLine.trim();
-        if (!line) return <div key={idx} className="h-1.5" />;
-        if (/^-{3,}$/.test(line)) {
-          return <hr key={idx} className="my-2.5 border-white/[0.1]" />;
-        }
-        const taskMatch = line.match(/^[-•*]\s+\[([ xX])\]\s+(.*)$/);
-        if (taskMatch) {
-          const checked = taskMatch[1].toLowerCase() === 'x';
-          return (
-            <label
-              key={idx}
-              onPointerDown={(e) => e.stopPropagation()}
-              className="flex cursor-pointer items-start gap-2 rounded-md px-1 py-0.5 transition hover:bg-white/[0.04]"
-            >
-              <input
-                type="checkbox"
-                checked={checked}
-                onChange={() => onToggleCheckbox?.(idx)}
-                className="mt-1 h-3.5 w-3.5 shrink-0 accent-emerald-400"
-              />
-              <span className={`min-w-0 flex-1 ${checked ? 'text-zinc-500 line-through' : 'text-zinc-200'}`}>
-                {renderInlineMarkdown(taskMatch[2])}
-              </span>
-            </label>
-          );
-        }
-        if (line.startsWith('### ')) {
-          return (
-            <h4 key={idx} className="pt-2 text-[11.5px] font-semibold uppercase tracking-wider text-[#98aee2]">
-              {renderInlineMarkdown(line.slice(4))}
-            </h4>
-          );
-        }
-        if (line.startsWith('## ')) {
-          return (
-            <h3 key={idx} className="border-b border-white/[0.07] pb-1 pt-2.5 text-[13px] font-semibold text-white">
-              {renderInlineMarkdown(line.slice(3))}
-            </h3>
-          );
-        }
-        if (line.startsWith('# ')) {
-          return (
-            <h2 key={idx} className="pt-1 text-[14px] font-semibold text-white">
-              {renderInlineMarkdown(line.slice(2))}
-            </h2>
-          );
-        }
-        if (/^[-•*]\s+/.test(line)) {
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-1">
-              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#6c8cd5]" />
-              <span className="min-w-0 flex-1">{renderInlineMarkdown(line.replace(/^[-•*]\s+/, ''))}</span>
-            </div>
-          );
-        }
-        if (/^\d+[.)]\s+/.test(line)) {
-          const m = line.match(/^(\d+[.)])\s+(.*)$/);
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-1">
-              <span className="shrink-0 font-mono text-[11px] font-semibold text-[#98aee2]">{m?.[1]}</span>
-              <span className="min-w-0 flex-1">{renderInlineMarkdown(m?.[2] ?? line)}</span>
-            </div>
-          );
-        }
-        return <p key={idx} className="text-zinc-300">{renderInlineMarkdown(line)}</p>;
-      })}
-    </div>
-  );
-}
+import { intelChipClasses, renderAiReportMarkdown } from './whiteboard-markdown';
+import { UnifiedReportCard } from './unified-report-card';
 
 interface Props {
   investigation: Investigation;
@@ -680,9 +552,38 @@ export function OsintWhiteboard({
     [pushNotification],
   );
 
-  // Live WebSocket updates for all entities on the board + investigation alerts
+  // Live WebSocket updates for all entities on the board + investigation alerts + real-time AI/board mutations
   const boardEntityIds = useMemo(() => graph.nodes.map((n) => n.id), [graph.nodes]);
   const liveRefreshTimerRef = useRef<number | null>(null);
+  const boardSyncTimerRef = useRef<number | null>(null);
+  const lastLocalSaveAtRef = useRef<number>(0);
+  const knownNodeIdsRef = useRef<Set<string>>(new Set(graph.nodes.map((n) => n.id)));
+  useEffect(() => {
+    knownNodeIdsRef.current = new Set(graph.nodes.map((n) => n.id));
+  }, [graph.nodes]);
+
+  const pullFreshGraphFromServer = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      try {
+        const fresh = await api.graph(investigation.id);
+        const prevKnown = knownNodeIdsRef.current;
+        const addedNodes = fresh.nodes.filter((n) => !prevKnown.has(n.id));
+        syncOverlayFromServer(fresh);
+        queryClient.setQueryData(['graph', investigation.id], fresh);
+        queryClient.invalidateQueries({ queryKey: ['investigation', investigation.id] });
+        if (addedNodes.length > 0) {
+          showToast(`На доске появилось новых блоков: +${addedNodes.length}`, 'success');
+        } else if (!opts?.silent) {
+          showToast('Доска синхронизирована с AI-ассистентом', 'success');
+        }
+      } catch {
+        onRefresh();
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [investigation.id, queryClient, onRefresh, showToast],
+  );
+
   useBoardLiveUpdates(investigation.id, boardEntityIds, {
     onProviderCompleted: () => {
       if (liveRefreshTimerRef.current) window.clearTimeout(liveRefreshTimerRef.current);
@@ -695,6 +596,16 @@ export function OsintWhiteboard({
     },
     onAlertCreated: (ev) => {
       showToast(`Новый алерт (${ev.severity}): ${ev.title}`, 'info');
+    },
+    onBoardUpdated: (ev) => {
+      // Ignore echoes of our own recent drag/save events, but always accept entity.attached or remote/AI graph saves
+      if (ev.reason === 'graph.saved' && Date.now() - lastLocalSaveAtRef.current < 1600) {
+        return;
+      }
+      if (boardSyncTimerRef.current) window.clearTimeout(boardSyncTimerRef.current);
+      boardSyncTimerRef.current = window.setTimeout(() => {
+        void pullFreshGraphFromServer({ silent: true });
+      }, 220);
     },
   });
 
@@ -737,7 +648,9 @@ export function OsintWhiteboard({
 
   const queueSave = useCallback((payload: BoardSnapshot & { snapshots: BoardSavedSnapshot[]; zoom: number; pan: { x: number; y: number } }, version: number) => {
     const save = saveChainRef.current.catch(() => {}).then(async () => {
+      lastLocalSaveAtRef.current = Date.now();
       await api.saveGraph(investigation.id, payload as unknown as Record<string, unknown>);
+      lastLocalSaveAtRef.current = Date.now();
       bcRef.current?.ch.postMessage({ type: 'updated', peerId: bcRef.current.peerId });
       if (saveVersionRef.current === version) setSaveStatus('saved');
     });
@@ -796,6 +709,28 @@ export function OsintWhiteboard({
     setDismissedSuggestions(snap.dismissedLinkKeys ?? []);
     scheduleSave(snap);
   }, [scheduleSave]);
+
+  // Sync server-mutated overlay (e.g. notes, clusters, manualEdges, positions created by AI agent)
+  const syncOverlayFromServer = useCallback((fresh: InvestigationGraph) => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingSaveRef.current = null;
+    const extra = fresh as InvestigationGraph & { pinnedIds?: string[]; dismissedLinkKeys?: string[] };
+    setPositions((prev) => ({ ...prev, ...(fresh.positions ?? {}) }));
+    setNotes(fresh.notes ?? []);
+    setMaps(fresh.maps ?? []);
+    setManualEdges(fresh.manualEdges ?? []);
+    setHiddenIds(fresh.hiddenIds ?? []);
+    setCardColors(fresh.cardColors ?? {});
+    setCardConfidence(fresh.cardConfidence ?? {});
+    setClusters(fresh.clusters ?? []);
+    setStrokes(fresh.strokes ?? []);
+    if (extra.pinnedIds) setPinnedIds(extra.pinnedIds);
+    if (extra.dismissedLinkKeys) setDismissedSuggestions(extra.dismissedLinkKeys);
+    if (fresh.snapshots) setSavedSnapshots(fresh.snapshots);
+  }, []);
 
   const undo = useCallback(() => {
     if (past.length === 0) return;
@@ -937,7 +872,8 @@ export function OsintWhiteboard({
     for (const n of graph.nodes) {
       if (hiddenIds.includes(n.id)) continue;
       const p = resolvedPositions[n.id] ?? { x: 100, y: 100 };
-      map[n.id] = { id: n.id, x: p.x, y: p.y, w: CARD_DIMS.entity.w, h: CARD_DIMS.entity.h };
+      const h = n.kind === 'CRYPTO_WALLET' || n.kind === 'HASH' || n.kind === 'URL' ? 138 : 112;
+      map[n.id] = { id: n.id, x: p.x, y: p.y, w: CARD_DIMS.entity.w, h };
     }
     for (const r of resultCards) {
       const p = resolvedPositions[r.id] ?? { x: 440, y: 100 };
@@ -2529,9 +2465,10 @@ export function OsintWhiteboard({
     const c = clusterColorByCard[id];
     if (!c) return {};
     return {
-      borderColor: `${c}80`,
-      backgroundImage: `linear-gradient(135deg, ${c}24 0%, rgba(24, 24, 27, 0.96) 65%)`,
-      boxShadow: `inset 3px 0 0 ${c}, 0 10px 28px -12px ${c}55`,
+      borderColor: `${c}aa`,
+      backgroundColor: '#141418',
+      backgroundImage: `linear-gradient(135deg, ${c}46 0%, ${c}26 55%, ${c}14 100%)`,
+      boxShadow: `inset 0 0 0 1px ${c}33, 0 8px 24px -12px ${c}55`,
     };
   };
 
@@ -2569,7 +2506,7 @@ export function OsintWhiteboard({
         onAddNote={(title, body) => {
           const now = new Date();
           const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-          const existingAi = notes.find((n) => n.kind === 'ai-report' || (n.kind !== 'analyst-pad' && aiCreatedSet.has(n.id)));
+          const existingAi = notes.find((n) => n.kind === 'ai-report' || (!n.kind && aiCreatedSet.has(n.id)));
           if (existingAi) {
             const section = `### ${stamp} · ${title}\n\n${body}`;
             const mergedBody = existingAi.body.trim() ? `${existingAi.body.trim()}\n\n---\n\n${section}` : section;
@@ -2620,8 +2557,10 @@ export function OsintWhiteboard({
           showToast('Создан AI-журнал справа от графа (дальнейшие итерации будут дописываться сюда)', 'success');
         }}
         onBoardMutated={() => {
-          onRefresh();
-          showToast('AI-ассистент обновил доску', 'success');
+          void pullFreshGraphFromServer({ silent: false });
+        }}
+        onLiveSync={() => {
+          void pullFreshGraphFromServer({ silent: true });
         }}
         onClose={() => setAiOpen(false)}
       />
@@ -3124,42 +3063,34 @@ export function OsintWhiteboard({
             )}
           </svg>
 
-          {/* 0. Cluster Frames (drawn behind cards) */}
+          {/* 0. Cluster Badges (cards themselves carry the cluster tint & downstream propagation) */}
           {clusters.map((cluster) => {
             const members = cluster.cardIds.map((cid) => geometries[cid]).filter(Boolean);
             if (members.length === 0) return null;
-            const pad = 26;
-            const x = Math.min(...members.map((m) => m.x)) - pad;
-            const y = Math.min(...members.map((m) => m.y)) - pad - 18;
-            const maxX = Math.max(...members.map((m) => m.x + m.w)) + pad;
-            const maxY = Math.max(...members.map((m) => m.y + m.h)) + pad;
+            // Anchor badge directly above the topmost-leftmost card of the cluster (no blurry outer box around cards)
+            const anchor = members.reduce((best, cur) =>
+              cur.y < best.y - 24 || (Math.abs(cur.y - best.y) <= 24 && cur.x < best.x) ? cur : best,
+            );
+            const x = anchor.x;
+            const y = anchor.y - 28;
             return (
               <div
                 key={cluster.id}
-                style={{
-                  left: x,
-                  top: y,
-                  width: maxX - x,
-                  height: maxY - y,
-                  borderColor: `${cluster.color}88`,
-                  backgroundColor: `${cluster.color}1c`,
-                  boxShadow: `inset 0 0 44px -14px ${cluster.color}48, 0 0 28px -12px ${cluster.color}38`,
-                }}
-                className="pointer-events-none absolute rounded-2xl border-[1.5px] border-dashed z-0 transition-colors duration-200"
+                style={{ left: x, top: y }}
+                className="pointer-events-none absolute z-20"
               >
                 <div
-                  className="pointer-events-auto absolute -top-3.5 left-3 flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow"
+                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow-md whitespace-nowrap"
                   style={{
                     backgroundColor: '#17171c',
-                    borderColor: `${cluster.color}aa`,
-                    boxShadow: `0 0 14px -3px ${cluster.color}66`,
+                    borderColor: `${cluster.color}99`,
                   }}
                 >
                   <button
                     type="button"
                     onClick={() => cycleClusterColor(cluster.id)}
                     title="Сменить цвет кластера и всех дочерних блоков"
-                    className="h-2.5 w-2.5 rounded-full ring-1 ring-white/30 transition hover:scale-125"
+                    className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/30 transition hover:scale-125"
                     style={{ backgroundColor: cluster.color }}
                   />
                   {aiCreatedSet.has(cluster.id) && (
@@ -3167,7 +3098,12 @@ export function OsintWhiteboard({
                       <GeminiStarIcon className="h-3 w-3" />
                     </span>
                   )}
-                  <span>{cluster.name}</span>
+                  <span className="max-w-[260px] truncate">{cluster.name}</span>
+                  {members.length > 1 && (
+                    <span className="rounded-full bg-white/[0.08] px-1.5 py-0 text-[9.5px] font-mono text-zinc-300">
+                      {members.length}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => removeCluster(cluster.id)}
@@ -3235,7 +3171,7 @@ export function OsintWhiteboard({
                         onClick={() => triggerEnrich([node.id])}
                         disabled={isEnriching}
                         title="Запустить все подходящие OSINT-провайдеры по карточке"
-                        className="flex items-center gap-1.5 rounded-full border border-[#6c8cd5]/40 bg-[#6c8cd5]/25 px-2.5 py-1 text-[11px] font-semibold text-[#d2e2ff] transition hover:bg-[#6c8cd5]/40 hover:text-white"
+                        className="flex items-center gap-1.5 rounded-full bg-[#5c7ec9] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#6d8fd9]"
                       >
                         {isEnriching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
                         <span>Проверить</span>
@@ -3245,9 +3181,9 @@ export function OsintWhiteboard({
                           onClick={() => triggerEnrich([node.id], ['breach-databases-all'])}
                           disabled={isEnriching}
                           title="Проверить по 6 бесплатным базам утечек (XposedOrNot, LeakCheck, Hudson Rock, COMB, EmailRep, Psbdmp)"
-                          className="flex items-center gap-1 rounded-full border border-rose-400/30 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-300 transition hover:bg-rose-500/28 hover:text-rose-100"
+                          className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-white/[0.09] hover:text-white"
                         >
-                          <ShieldAlert className="h-3.5 w-3.5" />
+                          <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
                           <span>Утечки</span>
                         </button>
                       )}
@@ -3256,21 +3192,21 @@ export function OsintWhiteboard({
                           <button
                             onClick={() => setCryptoTraceEntity(node)}
                             title="Трассировка переводов (1–3 хопа), поиск бирж/миксеров и постановка кошелька на трекинг"
-                            className="flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/28 hover:text-emerald-100"
+                            className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-white/[0.09] hover:text-white"
                           >
-                            <Radar className="h-3.5 w-3.5" />
+                            <Radar className="h-3.5 w-3.5 text-emerald-400" />
                             <span>Потоки</span>
                           </button>
                           <button
                             onClick={() => void quickBranchWallet(node)}
                             disabled={quickTracingId === node.id}
                             title="Быстро найти прямых контрагентов кошелька (+1 хоп) и вынести стрелками на граф"
-                            className="flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/28 hover:text-amber-100"
+                            className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-white/[0.09] hover:text-white"
                           >
                             {quickTracingId === node.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
                             ) : (
-                              <GitBranch className="h-3.5 w-3.5" />
+                              <GitBranch className="h-3.5 w-3.5 text-amber-400" />
                             )}
                             <span>+1 хоп</span>
                           </button>
@@ -3286,15 +3222,15 @@ export function OsintWhiteboard({
                             ? 'Открыть ленту соцсетей и упоминаний в поиске (2×клик)'
                             : 'Открыть полное досье и данные карточки (2×клик)'
                         }
-                        className="flex items-center gap-1 rounded-full border border-sky-400/25 bg-sky-500/12 px-2.5 py-1 text-[11px] font-medium text-sky-200 transition hover:bg-sky-500/24 hover:text-white"
+                        className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-white/[0.09] hover:text-white"
                       >
-                        <FileText className="h-3.5 w-3.5" />
+                        <FileText className="h-3.5 w-3.5 text-zinc-400" />
                         <span>{node.kind === 'USERNAME' || node.kind === 'SOCIAL_PROFILE' ? 'Лента' : 'Инфо'}</span>
                       </button>
                       <button
                         onClick={() => pinToAiChat([{ kind: 'entity', id: node.id, label: node.label, entityKind: node.kind }])}
                         title="Прикрепить карточку в чат Gemini AI для анализа и авто-расследования"
-                        className="flex items-center gap-1 rounded-full border border-[#6c8cd5]/35 bg-gradient-to-r from-[#4285F4]/20 via-[#9b72cb]/20 to-[#d96570]/15 px-2.5 py-1 text-[11px] font-medium text-[#d6e2ff] transition hover:from-[#4285F4]/35 hover:via-[#9b72cb]/35 hover:text-white"
+                        className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-white/[0.09] hover:text-white"
                       >
                         <GeminiStarIcon className="h-3.5 w-3.5" />
                         <span>В AI</span>
@@ -3457,359 +3393,42 @@ export function OsintWhiteboard({
               );
             })}
 
-          {/* 2. Unified Tabbed OSINT Report Hub Cards (1 clean card per entity: ★ Главное + per-provider tabs + collapse/delete) */}
-          {resultCards.map((rc) => {
-            const pos = resolvedPositions[rc.id] ?? { x: 400, y: 100 };
-            const selected = selectedSet.has(rc.id);
-            const isCollapsed = Boolean(collapsedReportCards[rc.id]);
-            const repeatedFields = repeatedFieldsByEntity.get(rc.entityId) ?? [];
-            const rawActiveTab = activeReportTabs[rc.id] ?? 'summary';
-            const activeResult =
-              rawActiveTab === 'summary'
-                ? null
-                : rc.results.find((r) => r.id === rawActiveTab) ?? null;
-            const activeTab = activeResult ? activeResult.id : 'summary';
-            const showRaw = activeResult ? Boolean(rawJsonCards[activeResult.id]) : false;
-            const activeRows = activeResult ? flattenEntries(activeResult.data) : [];
-            const totalDurationMs = rc.results.reduce((acc, r) => acc + (r.durationMs || 0), 0);
-
-            return (
-              <div
-                key={rc.id}
-                data-board-card-id={rc.id}
-                onPointerDown={(e) => startCardDrag(e, rc.id)}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  setInspectEntityId(rc.entityId);
-                }}
-                onContextMenu={(e) => onCardContextMenu(e, rc.id)}
-                style={{ left: pos.x, top: pos.y, width: 344, ...clusterCardStyle(rc.id) }}
-                className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(rc.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(rc.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(rc.id) ? 'ring-2 ring-[#6c8cd5] z-20' : 'z-10'
-                  }`}
-              >
-                {pinnedIds.includes(rc.id) && <span title="Закреплено при расстановке" className="absolute -right-2 -top-2 z-20 rounded-full bg-[#6c8cd5] p-1 text-white"><Pin className="h-3 w-3" /></span>}
-                {selected && renderHandles(rc.id)}
-
-                {/* Header */}
-                <div className={`${isCollapsed ? '' : 'border-b border-white/[0.07]'} px-3 py-2 cursor-move`}>
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <Database className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />
-                      <span className="truncate text-[11.5px] font-semibold text-zinc-100">
-                        {rc.results.length === 1
-                          ? shortProviderName(rc.results[0].provider)
-                          : `Сводка · ${rc.results.length} пров.`}
-                      </span>
-                      <span className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-semibold uppercase ${
-                        rc.summary.okCount > 0
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : 'bg-rose-500/15 text-rose-300'
-                      }`}>
-                        {rc.summary.okCount}/{rc.summary.totalCount} OK
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-0.5" onPointerDown={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        onClick={() => setCollapsedReportCards((p) => ({ ...p, [rc.id]: !isCollapsed }))}
-                        title={isCollapsed ? 'Развернуть сводку' : 'Свернуть до одной строки'}
-                        className="rounded p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
-                      >
-                        {isCollapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setExpandedReportNodes((prev) => ({ ...prev, [rc.id.slice('res-bundle-'.length)]: false }));
-                        }}
-                        title="Спрятать карточку обратно в бейдж на сущности (данные сохранятся)"
-                        className="rounded p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
-                      >
-                        <EyeOff className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeCards([rc.id])}
-                        title="Удалить все отчёты этой сущности с доски"
-                        className="rounded p-1 text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {isCollapsed ? (
-                    rc.summary.chips.length > 0 && (
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                        {rc.summary.chips.map((chip) => (
-                          <span
-                            key={chip.id}
-                            title={chip.title ?? chip.label}
-                            className={`inline-flex max-w-[120px] items-center truncate rounded border px-1.5 py-0.5 font-mono text-[9.5px] ${intelChipClasses(chip.tone)}`}
-                          >
-                            {chip.label}
-                          </span>
-                        ))}
-                      </div>
-                    )
-                  ) : (
-                    <>
-                      <div className="mt-0.5 flex items-center justify-between font-mono text-[9.5px] text-zinc-500">
-                        <span className="truncate">{rc.entityValue}</span>
-                        <span className="shrink-0">{totalDurationMs}ms</span>
-                      </div>
-                      {/* Tabs: ★ Главное + individual providers (each with quick remove ×) */}
-                      <div
-                        className="wb-scroll mt-2 flex items-center gap-1 overflow-x-auto pb-0.5"
-                        onPointerDown={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setActiveReportTabs((p) => ({ ...p, [rc.id]: 'summary' }))}
-                          className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium transition ${
-                            activeTab === 'summary'
-                              ? 'bg-[#6c8cd5]/25 text-white border border-[#6c8cd5]/45'
-                              : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 border border-transparent'
-                          }`}
-                        >
-                          <Sparkles className="h-2.5 w-2.5 text-[#98aee2]" />
-                          <span>Главное</span>
-                        </button>
-                        {rc.results.map((res) => {
-                          const isTabActive = activeTab === res.id;
-                          return (
-                            <div
-                              key={res.id}
-                              className={`inline-flex shrink-0 items-center rounded-md border text-[10px] transition ${
-                                isTabActive
-                                  ? 'border-white/20 bg-white/[0.12] text-white font-medium'
-                                  : 'border-transparent text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => setActiveReportTabs((p) => ({ ...p, [rc.id]: res.id }))}
-                                className="flex items-center gap-1 px-2 py-1"
-                                title={`${res.provider} (${res.status}) · ${res.durationMs}ms`}
-                              >
-                                <span
-                                  className={`h-1.5 w-1.5 rounded-full ${
-                                    res.status === 'OK' ? 'bg-emerald-400' : res.status === 'ERROR' ? 'bg-rose-400' : 'bg-zinc-500'
-                                  }`}
-                                />
-                                <span>{shortProviderName(res.provider)}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  removeCards([`res-${res.id}`]);
-                                }}
-                                title={`Удалить отчёт ${res.provider}`}
-                                className="pr-1.5 pl-0.5 py-1 text-zinc-500 hover:text-rose-300"
-                              >
-                                <X className="h-2.5 w-2.5" />
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                {/* Body */}
-                {!isCollapsed && (
-                  <>
-                    <div className="wb-scroll max-h-[205px] overflow-y-auto px-3 py-2 text-[11px] select-none">
-                      {activeTab === 'summary' ? (
-                        <div className="space-y-2">
-                          {rc.summary.avatarUrl && (
-                            <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/30 p-1.5">
-                              <img src={rc.summary.avatarUrl} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-9 w-9 rounded-full object-cover border border-white/15" loading="lazy" />
-                              <div className="min-w-0">
-                                <div className="truncate text-[11px] font-medium text-white">{rc.entityValue}</div>
-                                <div className="truncate font-mono text-[9.5px] text-zinc-400">Найден аватар профиля</div>
-                              </div>
-                            </div>
-                          )}
-                          {rc.summary.screenshotUrl && (
-                            <a href={rc.summary.screenshotUrl} target="_blank" rel="noopener noreferrer" onPointerDown={(e) => e.stopPropagation()} className="block overflow-hidden rounded-lg border border-white/10 bg-black/40">
-                              <img src={rc.summary.screenshotUrl} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-24 w-full object-cover object-top" loading="lazy" />
-                            </a>
-                          )}
-                          {rc.summary.chips.length > 0 && (
-                            <div className="flex flex-wrap gap-1">
-                              {rc.summary.chips.map((chip) => (
-                                <span
-                                  key={chip.id}
-                                  title={chip.title ?? chip.label}
-                                  className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium ${intelChipClasses(chip.tone)}`}
-                                >
-                                  {chip.label}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                          {rc.summary.highlights.length === 0 ? (
-                            <p className="py-2 text-center text-[11px] text-zinc-500">
-                              Нет ключевых фактов — откройте вкладку провайдера сверху
-                            </p>
-                          ) : (
-                            <dl className="space-y-1.5">
-                              {rc.summary.highlights.map((h, idx) => (
-                                <div
-                                  key={`${h.key}-${idx}`}
-                                  className="group/row flex items-start justify-between gap-2 border-b border-white/[0.05] pb-1.5 last:border-0"
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <dt className="flex items-center gap-1.5 font-mono text-[9.5px] text-zinc-500">
-                                      <span className="truncate">{h.label}</span>
-                                      <span className="shrink-0 rounded bg-white/[0.05] px-1 text-[8.5px] text-zinc-400">
-                                        {shortProviderName(h.provider)}
-                                      </span>
-                                    </dt>
-                                    <dd className="mt-0.5 break-all font-mono text-[11px] text-zinc-100">
-                                      {h.href ? (
-                                        <a
-                                          href={h.href}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          onPointerDown={(e) => e.stopPropagation()}
-                                          className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
-                                        >
-                                          {h.value}
-                                        </a>
-                                      ) : (
-                                        h.value
-                                      )}
-                                    </dd>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onPointerDown={(e) => e.stopPropagation()}
-                                    onClick={() => {
-                                      void navigator.clipboard?.writeText(h.href ?? h.value);
-                                      showToast(`Скопировано: ${h.label}`);
-                                    }}
-                                    title="Скопировать значение"
-                                    className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/row:opacity-100"
-                                  >
-                                    <Copy className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              ))}
-                            </dl>
-                          )}
-                        </div>
-                      ) : activeResult ? (
-                        <div>
-                          <div className="mb-2 flex items-center justify-between text-[10px]" onPointerDown={(e) => e.stopPropagation()}>
-                            <div className="flex items-center gap-3">
-                              <button
-                                type="button"
-                                onClick={() => setRawJsonCards((p) => ({ ...p, [activeResult.id]: false }))}
-                                className={`pb-0.5 transition ${!showRaw ? 'border-b border-zinc-200 text-zinc-100 font-medium' : 'text-zinc-500 hover:text-zinc-300'}`}
-                              >
-                                Structured
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setRawJsonCards((p) => ({ ...p, [activeResult.id]: true }))}
-                                className={`pb-0.5 transition ${showRaw ? 'border-b border-zinc-200 text-zinc-100 font-medium' : 'text-zinc-500 hover:text-zinc-300'}`}
-                              >
-                                Raw JSON
-                              </button>
-                            </div>
-                            <span className="font-mono text-[9.5px] text-zinc-500">
-                              {activeResult.durationMs}ms · {activeRows.length} пол.
-                            </span>
-                          </div>
-                          {activeResult.error ? (
-                            <p className="font-mono text-[10px] text-rose-300/90">{activeResult.error}</p>
-                          ) : showRaw ? (
-                            <pre
-                              onPointerDown={(e) => e.stopPropagation()}
-                              className="wb-selectable cursor-text whitespace-pre-wrap break-all font-mono text-[10px] text-zinc-300"
-                            >
-                              {JSON.stringify(activeResult.data ?? {}, null, 2)}
-                            </pre>
-                          ) : activeRows.length === 0 ? (
-                            <p className="text-zinc-500">Нет структурированных данных</p>
-                          ) : (
-                            <dl className="space-y-1.5">
-                              {activeRows.map(([k, v], i) => (
-                                <div
-                                  key={`${k}-${i}`}
-                                  className="group/row flex items-start justify-between gap-2 border-b border-white/[0.04] pb-1 last:border-0"
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <dt className="truncate font-mono text-[9.5px] text-zinc-500" title={k}>
-                                      {k}
-                                      {(() => {
-                                        const match = repeatedFields.find(
-                                          (entry) =>
-                                            entry.field.toLowerCase() === k.toLowerCase() &&
-                                            entry.value.trim().toLowerCase() === v.trim().toLowerCase(),
-                                        );
-                                        return match ? (
-                                          <span className="ml-1 text-[#98aee2]" title={`То же значение: ${match.providers.join(', ')}`}>
-                                            · {match.providers.length} {pluralRu(match.providers.length, 'источник', 'источника', 'источников')}
-                                          </span>
-                                        ) : null;
-                                      })()}
-                                    </dt>
-                                    <dd className="mt-0.5 break-all font-mono text-[10.5px] text-zinc-200">
-                                      {/^https?:\/\/\S+$/i.test(v) ? (
-                                        <a
-                                          href={v}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          onPointerDown={(e) => e.stopPropagation()}
-                                          className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
-                                        >
-                                          {v}
-                                        </a>
-                                      ) : (
-                                        v
-                                      )}
-                                    </dd>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onPointerDown={(e) => e.stopPropagation()}
-                                    onClick={() => {
-                                      void navigator.clipboard?.writeText(v);
-                                      showToast(`Скопировано: ${k}`);
-                                    }}
-                                    title="Скопировать значение"
-                                    className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/row:opacity-100"
-                                  >
-                                    <Copy className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              ))}
-                            </dl>
-                          )}
-                        </div>
-                      ) : null}
-                    </div>
-                    <div className="flex items-center justify-between border-t border-white/[0.05] px-3 py-1.5 font-mono text-[9.5px] text-zinc-500">
-                      <span>{rc.summary.highlights.length} фактов · {rc.results.length} {pluralRu(rc.results.length, 'отчёт', 'отчёта', 'отчётов')}</span>
-                      <button
-                        type="button"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={() => setInspectEntityId(rc.entityId)}
-                        className="text-[#98aee2] transition hover:text-white"
-                      >
-                        Инспектор →
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })}
+          {/* 2. Unified Tabbed OSINT Report Hub Cards (extracted to unified-report-card.tsx) */}
+          {resultCards.map((rc) => (
+            <UnifiedReportCard
+              key={rc.id}
+              rc={rc}
+              pos={resolvedPositions[rc.id] ?? { x: 400, y: 100 }}
+              selected={selectedSet.has(rc.id)}
+              dimmed={isCardDimmed(rc.id)}
+              pinned={pinnedIds.includes(rc.id)}
+              dropHover={isDropHover(rc.id)}
+              accentBorderClass={accentBorder(rc.id)}
+              clusterStyle={clusterCardStyle(rc.id)}
+              isCollapsed={Boolean(collapsedReportCards[rc.id])}
+              activeTabId={activeReportTabs[rc.id] ?? 'summary'}
+              rawJsonMap={rawJsonCards}
+              repeatedFields={repeatedFieldsByEntity.get(rc.entityId) ?? []}
+              renderHandles={renderHandles}
+              pluralRu={pluralRu}
+              onStartDrag={startCardDrag}
+              onInspect={(eid) => setInspectEntityId(eid)}
+              onContextMenu={onCardContextMenu}
+              onToggleCollapse={() =>
+                setCollapsedReportCards((p) => ({ ...p, [rc.id]: !Boolean(p[rc.id]) }))
+              }
+              onFoldToEntity={() =>
+                setExpandedReportNodes((prev) => ({ ...prev, [rc.entityId]: false }))
+              }
+              onRemoveIds={removeCards}
+              onSelectTab={(tabId) => setActiveReportTabs((p) => ({ ...p, [rc.id]: tabId }))}
+              onSetRawJson={(resId, raw) => setRawJsonCards((p) => ({ ...p, [resId]: raw }))}
+              onCopy={(text, label) => {
+                void navigator.clipboard?.writeText(text);
+                showToast(`Скопировано: ${label}`);
+              }}
+            />
+          ))}
 
           {/* 3. Dark Geo Map Cards (2D / 3D toggle) */}
           {allMaps.map((m) => {
@@ -3979,11 +3598,11 @@ export function OsintWhiteboard({
                       </span>
                     ) : (isAiReport || aiCreatedSet.has(note.id)) && (
                       <span
-                        title="Живой AI-журнал Gemini (новые итерации дописываются сюда)"
+                        title={note.kind === 'note' ? 'Заметка создана ИИ' : 'AI-журнал расследования'}
                         className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-[#c5d6ff]"
                       >
                         <GeminiStarIcon className="h-3 w-3" />
-                        AI-журнал
+                        {note.kind === 'note' ? 'AI-заметка' : 'AI-журнал'}
                       </span>
                     )}
                     {isWorkspace && !isEditing ? (
@@ -4352,26 +3971,31 @@ export function OsintWhiteboard({
                   {pinnedIds.includes(contextMenu.targetId!) ? 'Открепить карточку' : 'Закрепить карточку при расстановке'}
                 </button>
                 {targetNode && (
-                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#141418] px-2.5 py-1.5">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.025] px-2.5 py-1.5">
                     <div className="flex min-w-0 items-center gap-1.5">
-                      {cryptoNet && <CryptoLogo network={cryptoNet.id} size={15} />}
+                      {cryptoNet && <CryptoLogo network={cryptoNet.id} size={14} />}
                       <span className="truncate font-mono text-[10.5px] font-semibold text-zinc-200">
                         {cryptoNet ? `${cryptoNet.name} (${cryptoNet.symbol})` : targetNode.kind}
                       </span>
                     </div>
-                    <span className="shrink-0 font-mono text-[9.5px] text-zinc-500">
-                      {compatibleProviders.filter((p) => p.enabled).length} тул.
-                    </span>
+                    {(() => {
+                      const cnt = compatibleProviders.filter((p) => p.enabled).length;
+                      return (
+                        <span className="shrink-0 font-mono text-[9.5px] text-zinc-500">
+                          {cnt} {pluralRu(cnt, 'провайдер', 'провайдера', 'провайдеров')}
+                        </span>
+                      );
+                    })()}
                   </div>
                 )}
 
                 {selectedEntityNodes.length > 0 && (
-                  <div className="flex gap-1">
+                  <div className="flex gap-1.5">
                     <button
                       type="button"
                       title="Запустить все активные OSINT-провайдеры по выбранной карточке"
                       onClick={() => { void triggerEnrich(selectedEntityNodes.map((n) => n.id)); setContextMenu(null); }}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#6c8cd5] px-2.5 py-2 text-xs font-semibold text-white transition hover:bg-[#7d9ce0]"
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#5c7ec9] px-2.5 py-1.5 text-[11.5px] font-semibold text-white transition hover:bg-[#6d8fd9]"
                     >
                       <Sparkles className="h-3.5 w-3.5" /> Проверить {selectedEntityNodes.length > 1 ? `(${selectedEntityNodes.length})` : ''}
                     </button>
@@ -4380,45 +4004,45 @@ export function OsintWhiteboard({
                         type="button"
                         onClick={() => { setPlaybookEntity(targetNode); setContextMenu(null); }}
                         title="Запустить многошаговый OSINT-плейбук по карточке"
-                        className="flex items-center gap-1 rounded-lg border border-violet-400/30 bg-violet-500/15 px-2.5 py-2 text-[11px] font-medium text-violet-300 transition hover:bg-violet-500/28 hover:text-violet-100"
+                        className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.035] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
                       >
-                        <GitBranch className="h-3.5 w-3.5" /> Плейбук
+                        <GitBranch className="h-3.5 w-3.5 text-zinc-400" /> Плейбук
                       </button>
                     )}
                   </div>
                 )}
 
                 {targetNode && (targetNode.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(targetNode.label)) && (
-                  <div className="mt-1.5 flex gap-1">
+                  <div className="mt-1.5 flex gap-1.5">
                     <button
                       type="button"
                       title="Открыть трассировку переводов (1–3 хопа), поиск бирж/миксеров и трекинг"
                       onClick={() => { setCryptoTraceEntity(targetNode); setContextMenu(null); }}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/28 hover:text-emerald-100"
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.035] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
                     >
-                      <Radar className="h-3.5 w-3.5" /> Трек и переводы…
+                      <Radar className="h-3.5 w-3.5 text-emerald-400" /> Трек и потоки
                     </button>
                     <button
                       type="button"
                       onClick={() => { void quickBranchWallet(targetNode); setContextMenu(null); }}
                       title="Быстро развернуть прямых контрагентов (+1 хоп) прямо на граф"
-                      className="flex items-center gap-1 rounded-lg border border-amber-400/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/28 hover:text-amber-100"
+                      className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.035] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
                     >
-                      <GitBranch className="h-3.5 w-3.5" /> +1 хоп
+                      <GitBranch className="h-3.5 w-3.5 text-amber-400" /> +1 хоп
                     </button>
                   </div>
                 )}
 
                 {/* 1-click Breach Databases Aggregator for Email / Username / Domain / Phone */}
                 {targetNode && (targetNode.kind === 'EMAIL' || targetNode.kind === 'USERNAME' || targetNode.kind === 'DOMAIN' || targetNode.kind === 'PHONE') && (
-                  <div className="mt-1.5 flex gap-1">
+                  <div className="mt-1.5 flex gap-1.5">
                     <button
                       type="button"
                       onClick={() => { void triggerEnrich([targetNode.id], ['breach-databases-all']); setContextMenu(null); }}
                       title="Проверить сразу по 6 бесплатным базам утечек (XposedOrNot, LeakCheck, Hudson Rock, COMB, EmailRep, Psbdmp)"
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-400/30 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-medium text-rose-300 transition hover:bg-rose-500/28 hover:text-rose-100"
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.035] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
                     >
-                      <ShieldAlert className="h-3.5 w-3.5" /> База утечек (6 баз)
+                      <ShieldAlert className="h-3.5 w-3.5 text-rose-400" /> Проверить утечки (6 баз)
                     </button>
                   </div>
                 )}
@@ -5920,7 +5544,12 @@ export function OsintWhiteboard({
             onOpenCryptoTrace={(n) => setCryptoTraceEntity(n)}
             onPinToAi={(n) => pinToAiChat([{ kind: 'entity', id: n.id, label: n.label, entityKind: n.kind }])}
             onAddUrlToBoard={(url, parentId) => {
-              addEntityMut.mutate({ value: url, kind: 'URL', fromId: parentId });
+              addEntityMut.mutate({ value: url, kind: url.startsWith('@') ? 'USERNAME' : 'URL', fromId: parentId });
+            }}
+            onUpdateEntity={async (entityId, patch) => {
+              await api.updateEntity(entityId, { ...patch, investigationId: investigation.id });
+              await queryClient.invalidateQueries({ queryKey: ['graph', investigation.id] });
+              showToast('Карточка обновлена', 'success');
             }}
             onCopy={(text, lbl) => {
               void navigator.clipboard?.writeText(text);

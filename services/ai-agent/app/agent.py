@@ -33,10 +33,68 @@ from app.tools import GEMINI_TOOL_DECLARATIONS, OxDashToolkit
 
 logger = logging.getLogger("oxdash.agent")
 
-DEFAULT_GEMINI_MODEL = "gemini-helium"
-RECOMMENDED_GEMINI_MODELS = ("gemini-helium", "gemini-4-neon", "gemini-4-carbon")
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+RECOMMENDED_GEMINI_MODELS = ("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.0-flash", "gemini-flash-lite-latest")
+_FALLBACK_GEMINI_MODELS = (
+    "gemini-2.5-flash",
+    "gemini-flash-latest",
+    "gemini-2.0-flash",
+    "gemini-flash-lite-latest",
+)
 _DEPRECATED_MODEL_PREFIXES = ("gemini-1.5", "gemini-1.0")
+_INTERACTIONS_UNSUPPORTED_MODELS: set[str] = set()
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+
+
+class GeminiQuotaExhaustedError(RuntimeError):
+    """Raised when Gemini API returns HTTP 429 (quota/rate limit) across all fallback models."""
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code == 429:
+        return True
+    msg = str(exc).lower()
+    return "429" in msg or "resource_exhausted" in msg or "quota" in msg or "rate limit" in msg
+
+
+def _is_transient_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code in {500, 502, 503, 504}:
+        return True
+    msg = str(exc).lower()
+    return (
+        "503" in msg
+        or "unavailable" in msg
+        or "overloaded" in msg
+        or "high demand" in msg
+        or "504" in msg
+        or "deadline" in msg
+    )
+
+
+def _is_not_found_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code == 404:
+        return True
+    msg = str(exc).lower()
+    return "404" in msg or "not_found" in msg or "not found" in msg or "not supported" in msg
+
+
+def _build_model_chain(primary: str) -> list[str]:
+    chain: list[str] = []
+    for candidate in (primary, *_FALLBACK_GEMINI_MODELS):
+        clean = (candidate or "").strip()
+        if clean and clean not in chain:
+            chain.append(clean)
+    return chain
+
+
+def _should_skip_interactions_api(model: str) -> bool:
+    lower = model.lower()
+    if model in _INTERACTIONS_UNSUPPORTED_MODELS:
+        return True
+    return "lite" in lower or "-latest" in lower or lower.startswith("gemini-2.0")
 
 
 _JAILBREAK_PATTERNS = (
@@ -248,6 +306,73 @@ def _build_system_instruction(language: str, investigation_id: str) -> str:
     )
 
 
+async def _call_generate_content_resilient(
+    *,
+    v1beta_client: Any,
+    active_model: str,
+    model_chain: list[str],
+    contents: list[Any],
+    config: Any,
+    language: str,
+) -> tuple[Any, str]:
+    """Call `generate_content` with 429/503 backoff and automatic fallback across Gemini flash models."""
+    ordered = [active_model] + [m for m in model_chain if m != active_model]
+    saw_rate_limit = False
+    last_exc: Exception | None = None
+
+    for candidate in ordered:
+        for attempt in range(2):
+            try:
+                resp = await asyncio.to_thread(
+                    v1beta_client.models.generate_content,
+                    model=candidate,
+                    contents=contents,
+                    config=config,
+                )
+                return resp, candidate
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if _is_rate_limit_error(exc):
+                    saw_rate_limit = True
+                    if attempt == 0:
+                        logger.warning(
+                            "Gemini model '%s' hit HTTP 429; retrying in 2.5s before switching fallback",
+                            candidate,
+                        )
+                        await asyncio.sleep(2.5)
+                        continue
+                    logger.warning("Gemini model '%s' exhausted (429); trying next fallback model", candidate)
+                    break
+                if _is_transient_error(exc):
+                    if attempt == 0:
+                        logger.warning(
+                            "Gemini model '%s' transient 503/5xx; retrying in 1.5s",
+                            candidate,
+                        )
+                        await asyncio.sleep(1.5)
+                        continue
+                    logger.warning("Gemini model '%s' unavailable (503); trying next fallback model", candidate)
+                    break
+                if _is_not_found_error(exc):
+                    logger.warning("Gemini model '%s' not found (404); trying next fallback model", candidate)
+                    break
+                raise
+
+    if saw_rate_limit:
+        msg = (
+            "Лимит запросов Google Gemini API (HTTP 429) временно исчерпан для всех резервных моделей. "
+            "Подождите 30–60 секунд, выберите другую модель в списке или подключите локальную Ollama в Настройках."
+            if language.lower().startswith("ru")
+            else "Google Gemini API rate limit (HTTP 429) exhausted across all fallback models. "
+            "Wait 30-60 seconds, switch model, or configure local Ollama in Settings."
+        )
+        raise GeminiQuotaExhaustedError(msg) from last_exc
+
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("Gemini generate_content failed with no response")
+
+
 async def _run_generate_content_tool_loop(
     *,
     gemini_api_key: str,
@@ -256,8 +381,9 @@ async def _run_generate_content_tool_loop(
     system_instruction: str,
     capped_iterations: int,
     toolkit: OxDashToolkit,
-) -> str:
-    """Multi-step 20-tool autonomous loop via `client.models.generate_content` on v1beta."""
+    language: str = "ru",
+) -> tuple[str, str]:
+    """Multi-step autonomous loop via `client.models.generate_content` on v1beta."""
     v1beta_client = genai.Client(
         api_key=gemini_api_key,
         http_options=genai_types.HttpOptions(api_version="v1beta"),
@@ -279,59 +405,104 @@ async def _run_generate_content_tool_loop(
         genai_types.Content(role="user", parts=[genai_types.Part.from_text(text=str(user_input))])
     ]
 
+    model_chain = _build_model_chain(model)
+    active_model = model_chain[0]
     final_text = ""
     exhausted_with_calls = False
 
-    for iteration in range(1, capped_iterations + 1):
-        response = await asyncio.to_thread(
-            v1beta_client.models.generate_content,
-            model=model,
-            contents=contents,
-            config=tool_cfg,
-        )
-        fn_calls = list(getattr(response, "function_calls", None) or [])
-        if not fn_calls:
-            final_text = getattr(response, "text", "") or ""
-            exhausted_with_calls = False
-            break
-
-        exhausted_with_calls = True
-        candidates = getattr(response, "candidates", None) or []
-        if candidates and getattr(candidates[0], "content", None) is not None:
-            contents.append(candidates[0].content)
-
-        response_parts: list[Any] = []
-        for fc in fn_calls:
-            call_name = getattr(fc, "name", "") or ""
-            raw_args = getattr(fc, "args", None)
-            call_args = dict(raw_args) if isinstance(raw_args, dict) else {}
-            result = await toolkit.execute_tool(iteration, call_name, call_args)
-            response_parts.append(
-                genai_types.Part.from_function_response(
-                    name=call_name,
-                    response={"result": result},
-                )
+    try:
+        for iteration in range(1, capped_iterations + 1):
+            if iteration > 1:
+                await asyncio.sleep(0.35)
+            response, active_model = await _call_generate_content_resilient(
+                v1beta_client=v1beta_client,
+                active_model=active_model,
+                model_chain=model_chain,
+                contents=contents,
+                config=tool_cfg,
+                language=language,
             )
-        contents.append(genai_types.Content(role="user", parts=response_parts))
+            fn_calls = list(getattr(response, "function_calls", None) or [])
+            if not fn_calls:
+                final_text = getattr(response, "text", "") or ""
+                exhausted_with_calls = False
+                break
 
-    if exhausted_with_calls:
-        synth_cfg = genai_types.GenerateContentConfig(
-            system_instruction=(
-                system_instruction
-                + "\n\nTool budget reached. Do NOT call any more tools. "
-                "Synthesize all gathered evidence into the final JSON response now."
-            ),
-            temperature=0.45,
-        )
-        final_resp = await asyncio.to_thread(
-            v1beta_client.models.generate_content,
-            model=model,
-            contents=contents,
-            config=synth_cfg,
-        )
-        final_text = getattr(final_resp, "text", "") or ""
+            exhausted_with_calls = True
+            candidates = getattr(response, "candidates", None) or []
+            if candidates and getattr(candidates[0], "content", None) is not None:
+                contents.append(candidates[0].content)
 
-    return final_text
+            response_parts: list[Any] = []
+            for fc in fn_calls:
+                call_name = getattr(fc, "name", "") or ""
+                raw_args = getattr(fc, "args", None)
+                call_args = dict(raw_args) if isinstance(raw_args, dict) else {}
+                result = await toolkit.execute_tool(iteration, call_name, call_args)
+                response_parts.append(
+                    genai_types.Part.from_function_response(
+                        name=call_name,
+                        response={"result": result},
+                    )
+                )
+            contents.append(genai_types.Content(role="user", parts=response_parts))
+
+        if exhausted_with_calls:
+            await asyncio.sleep(0.35)
+            synth_cfg = genai_types.GenerateContentConfig(
+                system_instruction=(
+                    system_instruction
+                    + "\n\nTool budget reached. Do NOT call any more tools. "
+                    "Synthesize all gathered evidence into the final JSON response now."
+                ),
+                temperature=0.45,
+            )
+            final_resp, active_model = await _call_generate_content_resilient(
+                v1beta_client=v1beta_client,
+                active_model=active_model,
+                model_chain=model_chain,
+                contents=contents,
+                config=synth_cfg,
+                language=language,
+            )
+            final_text = getattr(final_resp, "text", "") or ""
+    except GeminiQuotaExhaustedError:
+        if not toolkit.actions:
+            raise
+        done_lines = "\n".join(
+            f"- {a.get('summary') or a.get('tool')}"
+            for a in toolkit.actions
+            if a.get("ok")
+        )
+        if language.lower().startswith("ru"):
+            partial_summary = (
+                f"Выполнил {len(toolkit.actions)} шаг(ов) и обновил доску, но далее Google Gemini API "
+                "временно ограничил частоту запросов (HTTP 429). Все созданные блоки, связи и кластеры уже сохранены на доске — "
+                "подождите 30 секунд и попросите продолжить, если нужно углубить анализ."
+            )
+            partial_md = f"## Выполненные действия до лимита API\n\n{done_lines or '- Изменения применены на доске.'}"
+        else:
+            partial_summary = (
+                f"Completed {len(toolkit.actions)} step(s) and updated the board before Google Gemini API "
+                "rate limit (HTTP 429) paused further turns. All created blocks, links, and clusters are saved on the board."
+            )
+            partial_md = f"## Actions completed before API rate limit\n\n{done_lines or '- Board changes saved.'}"
+        final_text = json.dumps(
+            {
+                "summary": partial_summary,
+                "hypotheses": [],
+                "contradictions": [],
+                "nextSteps": [
+                    "Продолжить расследование по новым карточкам на доске"
+                    if language.lower().startswith("ru")
+                    else "Continue investigating the newly created board cards"
+                ],
+                "reportMarkdown": partial_md,
+            },
+            ensure_ascii=False,
+        )
+
+    return final_text, active_model
 
 
 _UNTRUSTED_TAG_RE = re.compile(r"</?\s*UNTRUSTED_OSINT_DATA\b[^>]*>", re.IGNORECASE)
@@ -428,6 +599,37 @@ async def run_gemini_agent(
         auth_header=auth_header,
         rag_engine=rag_engine,
     ) as toolkit:
+        if genai_types is not None and _should_skip_interactions_api(resolved_model):
+            logger.info(
+                "Using resilient generate_content tool loop directly for '%s'",
+                resolved_model,
+            )
+            final_text, resolved_model = await _run_generate_content_tool_loop(
+                gemini_api_key=gemini_api_key,
+                model=resolved_model,
+                user_input=str(user_input),
+                system_instruction=system_instruction,
+                capped_iterations=capped_iterations,
+                toolkit=toolkit,
+                language=language,
+            )
+            last_interaction_id = None
+            parsed = extract_structured_json(final_text)
+            return {
+                "provider": "gemini",
+                "model": resolved_model,
+                "language": language,
+                "generatedAt": datetime.now(timezone.utc).isoformat(),
+                "summary": parsed["summary"],
+                "hypotheses": parsed["hypotheses"],
+                "contradictions": parsed["contradictions"],
+                "nextSteps": parsed["nextSteps"],
+                "reportMarkdown": parsed["reportMarkdown"],
+                "actions": toolkit.actions,
+                "boardMutated": toolkit.board_mutated,
+                "interactionId": last_interaction_id,
+            }
+
         current_input: Any = user_input
         exhausted_with_calls = False
 
@@ -446,27 +648,37 @@ async def run_gemini_agent(
             except Exception as exc:  # noqa: BLE001
                 err_str = str(exc).lower()
                 if iteration == 1 and genai_types is not None and (
-                    "not_found" in err_str
-                    or "not found" in err_str
-                    or "404" in err_str
+                    _is_not_found_error(exc)
+                    or _is_rate_limit_error(exc)
+                    or _is_transient_error(exc)
                     or "v1beta" in err_str
-                    or "not supported" in err_str
                 ):
+                    if _is_not_found_error(exc):
+                        _INTERACTIONS_UNSUPPORTED_MODELS.add(resolved_model)
                     logger.info(
-                        "Model '%s' unavailable on Interactions API; seamlessly running full 20-tool generate_content loop",
+                        "Model '%s' failed on Interactions API (%s); switching to generate_content loop",
                         resolved_model,
+                        type(exc).__name__,
                     )
-                    final_text = await _run_generate_content_tool_loop(
+                    final_text, resolved_model = await _run_generate_content_tool_loop(
                         gemini_api_key=gemini_api_key,
                         model=resolved_model,
                         user_input=str(user_input),
                         system_instruction=system_instruction,
                         capped_iterations=capped_iterations,
                         toolkit=toolkit,
+                        language=language,
                     )
                     last_interaction_id = None
                     exhausted_with_calls = False
                     break
+                if _is_rate_limit_error(exc):
+                    raise GeminiQuotaExhaustedError(
+                        "Лимит запросов Google Gemini API (HTTP 429) временно исчерпан. "
+                        "Подождите 30–60 секунд или выберите другую модель."
+                        if language.lower().startswith("ru")
+                        else "Google Gemini API rate limit (HTTP 429) reached. Wait 30-60 seconds or switch models."
+                    ) from exc
                 raise
             last_interaction_id = getattr(interaction, "id", None) or last_interaction_id
 
