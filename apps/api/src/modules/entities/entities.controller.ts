@@ -1,13 +1,21 @@
-import { Controller, Get, Post, Body, Param, UseGuards, Req, Query, UsePipes } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Body, Param, UseGuards, Req, Query, UsePipes } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { EntitiesService } from './entities.service';
 import { ProvidersService } from '../providers/providers.service';
 import { AuthGuard } from '@nestjs/passport';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
-import { Role, enrichmentRequestSchema, EnrichmentRequestDto } from '@osint/types';
+import { EntityKind, Role, enrichmentRequestSchema, EnrichmentRequestDto } from '@osint/types';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { Request } from 'express';
+import { z } from 'zod';
+
+const updateEntitySchema = z.object({
+  value: z.string().trim().min(1).max(512).optional(),
+  kind: z.nativeEnum(EntityKind).optional(),
+  notes: z.string().max(4000).nullable().optional(),
+  investigationId: z.string().min(1).max(80).optional(),
+});
 
 @ApiTags('Entities')
 @ApiBearerAuth()
@@ -35,6 +43,17 @@ export class EntitiesController {
   @ApiOperation({ summary: 'Get entity dossier: findings, provider results, relations' })
   findOne(@Param('id') id: string, @Req() req: Request) {
     return this.entitiesService.findOne(id, req.user as any);
+  }
+
+  @Patch(':id')
+  @Roles(Role.ADMIN, Role.ANALYST)
+  @ApiOperation({ summary: 'Update entity value, kind, and/or case-scoped notes' })
+  update(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(updateEntitySchema)) body: z.infer<typeof updateEntitySchema>,
+    @Req() req: Request,
+  ) {
+    return this.entitiesService.update(id, body, req.user as any);
   }
 
   @Post(':id/enrichments')

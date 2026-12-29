@@ -15,6 +15,7 @@ import {
   Globe,
   Link2,
   Loader2,
+  Pencil,
   Plus,
   Radar,
   Search,
@@ -66,6 +67,7 @@ export function EntityInspectorDrawer({
   onOpenCryptoTrace,
   onPinToAi,
   onAddUrlToBoard,
+  onUpdateEntity,
   onCopy,
   onClose,
 }: {
@@ -83,6 +85,7 @@ export function EntityInspectorDrawer({
   onOpenCryptoTrace: (node: GraphNode) => void;
   onPinToAi: (node: GraphNode) => void;
   onAddUrlToBoard?: (url: string, parentId: string) => void;
+  onUpdateEntity?: (id: string, patch: { value?: string; kind?: string; notes?: string | null }) => Promise<void>;
   onCopy: (text: string, label?: string) => void;
   onClose: () => void;
 }) {
@@ -232,6 +235,59 @@ export function EntityInspectorDrawer({
   const [rawProviders, setRawProviders] = useState<Record<string, boolean>>({});
   const [copiedMain, setCopiedMain] = useState(false);
   const [hoveredHint, setHoveredHint] = useState<string | null>(null);
+  const [editingHeader, setEditingHeader] = useState(false);
+  const [editValue, setEditValue] = useState(node.label);
+  const [editKind, setEditKind] = useState<string>(node.kind);
+  const [savingHeader, setSavingHeader] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editingNotes, setEditingNotes] = useState(false);
+  const [notesDraft, setNotesDraft] = useState(node.notes ?? '');
+  const [savingNotes, setSavingNotes] = useState(false);
+
+  const EDITABLE_KINDS = [
+    ['PERSON', 'Персона (PERSON)'],
+    ['USERNAME', 'Никнейм (USERNAME)'],
+    ['EMAIL', 'Email (EMAIL)'],
+    ['PHONE', 'Телефон (PHONE)'],
+    ['DOMAIN', 'Домен (DOMAIN)'],
+    ['IP', 'IP-адрес (IP)'],
+    ['URL', 'Ссылка (URL)'],
+    ['CRYPTO_WALLET', 'Кошелёк (WALLET)'],
+    ['COMPANY', 'Компания (COMPANY)'],
+    ['SOCIAL_PROFILE', 'Профиль (SOCIAL)'],
+    ['HASH', 'Хеш (HASH)'],
+    ['ASN', 'ASN (ASN)'],
+  ] as const;
+
+  async function saveHeaderEdit() {
+    if (!onUpdateEntity) return;
+    const trimmed = editValue.trim();
+    if (!trimmed) {
+      setEditError('Значение не может быть пустым');
+      return;
+    }
+    setSavingHeader(true);
+    setEditError(null);
+    try {
+      await onUpdateEntity(node.id, { value: trimmed, kind: editKind });
+      setEditingHeader(false);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Не удалось сохранить изменения');
+    } finally {
+      setSavingHeader(false);
+    }
+  }
+
+  async function saveNotesEdit() {
+    if (!onUpdateEntity) return;
+    setSavingNotes(true);
+    try {
+      await onUpdateEntity(node.id, { notes: notesDraft.trim() || null });
+      setEditingNotes(false);
+    } finally {
+      setSavingNotes(false);
+    }
+  }
 
   const isCrypto = node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label);
   const cryptoNet = useMemo(
@@ -361,20 +417,97 @@ export function EntityInspectorDrawer({
           </button>
         </div>
 
-        {/* Full untruncated entity value + copy */}
-        <div className="mt-2.5 flex items-start justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0f0f13] px-3 py-2">
-          <p className="min-w-0 flex-1 break-all font-mono text-[13px] font-semibold leading-5 text-white">
-            {node.label}
-          </p>
-          <button
-            type="button"
-            onClick={copyMainValue}
-            title="Скопировать полное значение"
-            className="mt-0.5 shrink-0 rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.08] hover:text-white"
-          >
-            {copiedMain ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-          </button>
-        </div>
+        {/* Full untruncated entity value + inline edit & copy */}
+        {editingHeader ? (
+          <div className="mt-2.5 space-y-2 rounded-xl border border-[#6c8cd5]/45 bg-[#0f0f13] p-2.5">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[140px_1fr]">
+              <select
+                value={editKind}
+                onChange={(e) => setEditKind(e.target.value)}
+                aria-label="Тип сущности"
+                className="rounded-lg border border-white/[0.1] bg-[#17171d] px-2 py-1.5 font-mono text-[11px] text-zinc-100 outline-none focus:border-[#6c8cd5]"
+              >
+                {EDITABLE_KINDS.map(([val, lbl]) => (
+                  <option key={val} value={val} className="bg-[#17171d] text-zinc-100">
+                    {lbl}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={editValue}
+                onChange={(e) => setEditValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void saveHeaderEdit();
+                  if (e.key === 'Escape') {
+                    setEditingHeader(false);
+                    setEditValue(node.label);
+                    setEditKind(node.kind);
+                    setEditError(null);
+                  }
+                }}
+                autoFocus
+                placeholder="Значение индикатора..."
+                className="w-full rounded-lg border border-white/[0.1] bg-[#17171d] px-2.5 py-1.5 font-mono text-[12px] text-white outline-none focus:border-[#6c8cd5]"
+              />
+            </div>
+            {editError && <p className="text-[11px] text-rose-300">{editError}</p>}
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingHeader(false);
+                  setEditValue(node.label);
+                  setEditKind(node.kind);
+                  setEditError(null);
+                }}
+                className="rounded-lg border border-white/[0.08] px-2.5 py-1 text-[11px] text-zinc-400 transition hover:bg-white/[0.06] hover:text-white"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                disabled={savingHeader}
+                onClick={() => void saveHeaderEdit()}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#5c7ec9] px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-[#6d8fd9] disabled:opacity-50"
+              >
+                {savingHeader && <Loader2 className="h-3 w-3 animate-spin" />}
+                Сохранить
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-2.5 flex items-start justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0f0f13] px-3 py-2">
+            <p className="min-w-0 flex-1 break-all font-mono text-[13px] font-semibold leading-5 text-white">
+              {node.label}
+            </p>
+            <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
+              {onUpdateEntity && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditValue(node.label);
+                    setEditKind(node.kind);
+                    setEditError(null);
+                    setEditingHeader(true);
+                  }}
+                  title="Редактировать значение и тип карточки"
+                  className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.08] hover:text-white"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={copyMainValue}
+                title="Скопировать полное значение"
+                className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.08] hover:text-white"
+              >
+                {copiedMain ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Quick Actions — strict monochrome surfaces + single primary accent + instant hover hint */}
         <div
@@ -843,12 +976,57 @@ export function EntityInspectorDrawer({
               </div>
             )}
 
-            {node.notes && (
-              <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">Заметка</div>
-                <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-zinc-200">{node.notes}</p>
+            {/* Editable Case Note */}
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">Заметка</span>
+                {onUpdateEntity && !editingNotes && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotesDraft(node.notes ?? '');
+                      setEditingNotes(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-[10.5px] text-zinc-400 transition hover:text-white"
+                  >
+                    <Pencil className="h-3 w-3" /> {node.notes ? 'Изменить' : 'Добавить'}
+                  </button>
+                )}
               </div>
-            )}
+              {editingNotes ? (
+                <div className="mt-2 space-y-2">
+                  <textarea
+                    rows={3}
+                    value={notesDraft}
+                    onChange={(e) => setNotesDraft(e.target.value)}
+                    placeholder="Комментарий аналитика по этому объекту..."
+                    className="w-full rounded-lg border border-white/[0.1] bg-[#0f0f13] p-2 text-xs text-zinc-100 outline-none focus:border-[#6c8cd5]"
+                  />
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditingNotes(false)}
+                      className="rounded-lg border border-white/[0.08] px-2.5 py-1 text-[11px] text-zinc-400 hover:text-white"
+                    >
+                      Отмена
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingNotes}
+                      onClick={() => void saveNotesEdit()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#5c7ec9] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#6d8fd9] disabled:opacity-50"
+                    >
+                      {savingNotes && <Loader2 className="h-3 w-3 animate-spin" />}
+                      Сохранить
+                    </button>
+                  </div>
+                </div>
+              ) : node.notes ? (
+                <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-zinc-200">{node.notes}</p>
+              ) : (
+                <p className="mt-1 text-[11px] text-zinc-500">Заметок пока нет.</p>
+              )}
+            </div>
 
             {/* Connected neighbors */}
             <div className="space-y-2">

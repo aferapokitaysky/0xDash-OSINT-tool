@@ -5480,7 +5480,12 @@ export function OsintWhiteboard({
             onOpenCryptoTrace={(n) => setCryptoTraceEntity(n)}
             onPinToAi={(n) => pinToAiChat([{ kind: 'entity', id: n.id, label: n.label, entityKind: n.kind }])}
             onAddUrlToBoard={(url, parentId) => {
-              addEntityMut.mutate({ value: url, kind: 'URL', fromId: parentId });
+              addEntityMut.mutate({ value: url, kind: url.startsWith('@') ? 'USERNAME' : 'URL', fromId: parentId });
+            }}
+            onUpdateEntity={async (entityId, patch) => {
+              await api.updateEntity(entityId, { ...patch, investigationId: investigation.id });
+              await queryClient.invalidateQueries({ queryKey: ['graph', investigation.id] });
+              showToast('Карточка обновлена', 'success');
             }}
             onCopy={(text, lbl) => {
               void navigator.clipboard?.writeText(text);
