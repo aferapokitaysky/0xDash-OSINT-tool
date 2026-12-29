@@ -5,7 +5,7 @@ import {
   ProviderRunResult,
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
-import { assertPublicHttpUrl as assertPublicUrl } from './ssrf.util';
+import { assertPublicHttpUrl as assertPublicUrl, readCappedText } from './ssrf.util';
 
 export class WebTechTrackersProvider extends BaseProvider {
   readonly meta: ProviderMetadata = {
@@ -40,7 +40,7 @@ export class WebTechTrackersProvider extends BaseProvider {
     }
     if (!res) throw new Error('Failed to fetch target page');
 
-    const html = (await res.text()).slice(0, 120_000);
+    const html = await readCappedText(res, 120_000);
     const headersText = [
       res.headers.get('server') || '',
       res.headers.get('x-powered-by') || '',

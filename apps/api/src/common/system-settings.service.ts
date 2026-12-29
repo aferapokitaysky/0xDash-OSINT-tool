@@ -24,6 +24,7 @@ export class SystemSettingsService {
 
   private deriveKey(): Buffer {
     const secret =
+      this.configService.get<string>('SETTINGS_ENCRYPTION_KEY') ||
       this.configService.get<string>('JWT_ACCESS_SECRET') ||
       this.configService.get<string>('DATABASE_URL') ||
       '0xdash-local-settings-fallback-key';

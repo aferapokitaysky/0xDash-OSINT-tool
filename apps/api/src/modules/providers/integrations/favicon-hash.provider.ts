@@ -6,7 +6,7 @@ import {
   ProviderRunResult,
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
-import { assertPublicHttpUrl as assertPublicUrl } from './ssrf.util';
+import { assertPublicHttpUrl as assertPublicUrl, readCappedBuffer } from './ssrf.util';
 
 /**
  * Pure 32-bit signed MurmurHash3 (x86_32) matching Python mmh3.hash() used by Shodan http.favicon.hash.
@@ -89,8 +89,8 @@ export class FaviconHashProvider extends BaseProvider {
       return { data: { favicon_url: faviconUrl, found: false, http_status: res.status } };
     }
 
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length === 0 || buf.length > 512_000) {
+    const buf = await readCappedBuffer(res, 512_000);
+    if (buf.length === 0) {
       return { data: { favicon_url: faviconUrl, found: false, size_bytes: buf.length } };
     }
 

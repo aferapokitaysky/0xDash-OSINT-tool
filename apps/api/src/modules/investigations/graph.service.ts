@@ -272,6 +272,7 @@ export class GraphService {
     let deduplicatedResults = 0;
     const failedIdsToRemove: string[] = [];
     const dupIdsToRemove: string[] = [];
+    const survivingResultIds = new Set<string>();
 
     if (deletableEntityIds.length > 0) {
       const allResults = await this.prisma.providerResult.findMany({
@@ -292,10 +293,11 @@ export class GraphService {
           const key = `${r.entityId}|${r.provider}`;
           if (seen.has(key)) {
             dupIdsToRemove.push(r.id);
-          } else {
-            seen.add(key);
+            continue;
           }
+          seen.add(key);
         }
+        survivingResultIds.add(r.id);
       }
 
       removedFailedResults = failedIdsToRemove.length;
@@ -331,9 +333,10 @@ export class GraphService {
       }
     }
 
-    // Compute valid IDs after removals
+    // Compute valid IDs after removals (including older kept OK results when a newer ERROR was removed)
     const removedResSet = new Set([...failedIdsToRemove, ...dupIdsToRemove]);
     const validIds = new Set<string>();
+    for (const rid of survivingResultIds) validIds.add(`res-${rid}`);
     for (const n of stateBefore.nodes) {
       validIds.add(n.id);
       for (const r of n.results ?? []) {

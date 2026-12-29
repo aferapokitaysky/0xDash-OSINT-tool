@@ -5,7 +5,7 @@ import {
   ProviderRunResult,
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
-import { assertPublicHttpUrl } from './ssrf.util';
+import { assertPublicHttpUrl, readCappedText } from './ssrf.util';
 
 export class HttpHeadersProvider extends BaseProvider {
   readonly meta: ProviderMetadata = {
@@ -44,7 +44,7 @@ export class HttpHeadersProvider extends BaseProvider {
 
     if (!res) throw new Error('HTTP probe failed');
 
-    const html = (await res.text()).slice(0, 16_000);
+    const html = await readCappedText(res, 32_768);
     const titleMatch = html.match(/<title[^>]*>([^<]{1,160})<\/title>/i);
     const title = titleMatch ? titleMatch[1].trim().replace(/\s+/g, ' ') : undefined;
 

@@ -28,6 +28,10 @@ interface SmtpProbeResult {
 }
 
 async function probeSmtpMailbox(mxHost: string, targetEmail: string): Promise<SmtpProbeResult> {
+  // Defense-in-depth against SMTP command injection (CRLF / angle brackets / control chars)
+  if (/[\r\n<>\s\x00-\x1f\x7f]/.test(targetEmail) || /[\r\n<>\s\x00-\x1f\x7f]/.test(mxHost)) {
+    return { mx_host: mxHost, reachable: false, mailbox_status: 'greylisted_or_blocked' };
+  }
   try {
     const target = await resolvePublicTarget(mxHost, 25);
     return await new Promise<SmtpProbeResult>((resolve) => {
@@ -133,6 +137,10 @@ async function probeSmtpMailbox(mxHost: string, targetEmail: string): Promise<Sm
 
       socket.on('data', (chunk) => {
         buffer += chunk.toString('utf8');
+        if (buffer.length > 32_768) {
+          done({ mx_host: mxHost, reachable: Boolean(banner), banner: banner || undefined, starttls, mailbox_status: 'greylisted_or_blocked' });
+          return;
+        }
         let idx = buffer.indexOf('\n');
         while (idx !== -1) {
           const line = buffer.slice(0, idx).replace(/\r$/, '');
@@ -183,11 +191,14 @@ export class EmailIntelProvider extends BaseProvider {
 
   protected async query(ctx: ProviderRunContext): Promise<ProviderRunResult<any>> {
     const email = ctx.value.trim().toLowerCase();
-    const parts = email.split('@');
-    if (parts.length !== 2 || !parts[1]) {
+    // Strict RFC-safe email validation (rejects CRLF, whitespace, angle brackets, control chars)
+    if (
+      email.length > 254 ||
+      !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(email)
+    ) {
       return { data: { email, error: 'Invalid email format' } };
     }
-    const domain = parts[1];
+    const domain = email.split('@')[1];
     const md5 = createHash('md5').update(email).digest('hex');
 
     const [mxRes, txtRes, dmarcRes, gravatarRes, ghRes] = await Promise.allSettled([

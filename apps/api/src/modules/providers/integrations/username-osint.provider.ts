@@ -186,9 +186,9 @@ export function extractSocialHandle(rawInput: string): string {
 export class UsernameOsintProvider extends BaseProvider {
   readonly meta: ProviderMetadata = {
     name: 'username-osint',
-    displayName: 'Unified Social & ID Scanner (48 платформ: TG, TT, IG, X, VK, GH...)',
+    displayName: 'Unified Social & ID Scanner (46 платформ: TG, TT, IG, X, VK, GH...)',
     description:
-      'Unified deep SOCMINT discovery by username/handle or social URL across 48 platforms (TikTok, Instagram, Telegram, X/Twitter, Threads, YouTube, VK, Bluesky, Keybase, Reddit, GitHub, Kick, Twitch, Roblox, Steam, Linktree, etc.) with bio/avatar/email/proof extraction',
+      'Unified deep SOCMINT discovery by username/handle or social URL across 46 platforms (TikTok, Instagram, Telegram, X/Twitter, Threads, YouTube, VK, Bluesky, Keybase, Reddit, GitHub, Kick, Twitch, Roblox, Steam, Linktree, etc.) with live web search mentions & bio/avatar/email/proof extraction',
     supports: [EntityKind.USERNAME, EntityKind.SOCIAL_PROFILE],
     requiresApiKey: false,
     freeTier: 'Public profile APIs & verified page markers (no API key)',

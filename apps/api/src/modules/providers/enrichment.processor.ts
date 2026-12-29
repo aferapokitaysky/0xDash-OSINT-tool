@@ -169,38 +169,62 @@ export class EnrichmentProcessor extends WorkerHost implements OnModuleDestroy {
               const relNormalized = rel.value?.trim().toLowerCase();
               if (!relNormalized) continue;
 
-              const toEntity = await this.prisma.entity.upsert({
-                where: { kind_normalized: { kind: rel.kind as any, normalized: relNormalized } },
-                update: {},
-                create: {
-                  kind: rel.kind as any,
-                  value: rel.value.trim(),
-                  normalized: relNormalized,
-                  createdById: job.data.requestedBy,
-                },
-              });
+              try {
+                let toEntity: { id: string } | null = null;
+                try {
+                  toEntity = await this.prisma.entity.upsert({
+                    where: { kind_normalized: { kind: rel.kind as any, normalized: relNormalized } },
+                    update: {},
+                    create: {
+                      kind: rel.kind as any,
+                      value: rel.value.trim(),
+                      normalized: relNormalized,
+                      createdById: job.data.requestedBy,
+                    },
+                    select: { id: true },
+                  });
+                } catch (err: any) {
+                  // Concurrent providers may race on unique (kind, normalized) — recover cleanly
+                  if (err?.code === 'P2002') {
+                    toEntity = await this.prisma.entity.findUnique({
+                      where: { kind_normalized: { kind: rel.kind as any, normalized: relNormalized } },
+                      select: { id: true },
+                    });
+                  } else {
+                    throw err;
+                  }
+                }
 
-              if (toEntity.id === entityId) continue;
+                if (!toEntity || toEntity.id === entityId) continue;
 
-              await this.prisma.entityRelation.upsert({
-                where: {
-                  fromId_toId_relation_source: {
-                    fromId: entityId,
-                    toId: toEntity.id,
-                    relation: rel.relation,
-                    source: provider.meta.name,
-                  },
-                },
-                update: { confidence: rel.confidence },
-                create: {
-                  fromId: entityId,
-                  toId: toEntity.id,
-                  relation: rel.relation,
-                  source: provider.meta.name,
-                  confidence: rel.confidence,
-                },
-              });
-              relationCount++;
+                try {
+                  await this.prisma.entityRelation.upsert({
+                    where: {
+                      fromId_toId_relation_source: {
+                        fromId: entityId,
+                        toId: toEntity.id,
+                        relation: rel.relation,
+                        source: provider.meta.name,
+                      },
+                    },
+                    update: { confidence: rel.confidence },
+                    create: {
+                      fromId: entityId,
+                      toId: toEntity.id,
+                      relation: rel.relation,
+                      source: provider.meta.name,
+                      confidence: rel.confidence,
+                    },
+                  });
+                  relationCount++;
+                } catch (relErr: any) {
+                  if (relErr?.code !== 'P2002') throw relErr;
+                }
+              } catch (itemErr: any) {
+                this.logger.warn(
+                  `Skipping related entity "${rel.value}" (${rel.kind}) from ${provider.meta.name}: ${itemErr?.message ?? itemErr}`,
+                );
+              }
             }
           }
 

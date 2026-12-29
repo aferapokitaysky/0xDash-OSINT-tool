@@ -49,7 +49,6 @@ import { SecEdgarProvider } from './integrations/sec-edgar.provider';
 import { PassiveSubdomainsProvider } from './integrations/passive-subdomains.provider';
 import { XposedOrNotProvider } from './integrations/xposedornot-breach.provider';
 import { HudsonRockStealerProvider } from './integrations/hudsonrock-stealer.provider';
-import { SocialProfilesDeepProvider } from './integrations/social-profiles-deep.provider';
 import { PersonPublicIntelProvider } from './integrations/person-public-intel.provider';
 import { BreachDatabasesAllProvider } from './integrations/breach-databases-all.provider';
 import { EntityKind } from '@osint/types';
@@ -125,7 +124,6 @@ export class ProviderRegistry implements OnModuleInit {
     this.register(new PassiveSubdomainsProvider());
     this.register(new XposedOrNotProvider());
     this.register(new HudsonRockStealerProvider());
-    this.register(new SocialProfilesDeepProvider());
     this.register(new PersonPublicIntelProvider());
     this.register(new BreachDatabasesAllProvider());
   }

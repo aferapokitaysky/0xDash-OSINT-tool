@@ -5,7 +5,7 @@ import {
   ProviderRunResult,
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
-import { assertPublicHttpUrl } from './ssrf.util';
+import { assertPublicHttpUrl, readCappedText } from './ssrf.util';
 
 async function assertPublicOrigin(raw: string): Promise<string> {
   const url = await assertPublicHttpUrl(raw);
@@ -20,7 +20,7 @@ async function safeGetText(url: string, maxLen = 20_000): Promise<string | null>
       headers: { 'User-Agent': 'OSINT-Whiteboard/1.0' },
     });
     if (!res.ok) return null;
-    return (await res.text()).slice(0, maxLen);
+    return await readCappedText(res, maxLen);
   } catch {
     return null;
   }

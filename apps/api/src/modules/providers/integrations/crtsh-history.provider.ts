@@ -62,7 +62,7 @@ export class CrtshHistoryProvider extends BaseProvider {
       const names = `${cert.common_name ?? ''}\n${cert.name_value ?? ''}`
         .split(/\s+/)
         .map((s) => s.trim().toLowerCase().replace(/^\*\./, ''))
-        .filter((s) => s && s.endsWith(domain) && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(s));
+        .filter((s) => s && (s === domain || s.endsWith(`.${domain}`)) && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(s));
       for (const n of names) sans.add(n);
     }
 

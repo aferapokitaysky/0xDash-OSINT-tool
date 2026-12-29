@@ -1,4 +1,10 @@
-import { ProviderAuthError, ProviderError, ProviderRateLimitError } from './errors';
+import {
+  ProviderAuthError,
+  ProviderDisabledError,
+  ProviderError,
+  ProviderNotFoundError,
+  ProviderRateLimitError,
+} from './errors';
 
 export interface RetryOptions {
   retries: number;
@@ -28,7 +34,13 @@ export async function withRetry<T>(
       return await fn(attempt);
     } catch (err) {
       lastErr = err;
-      if (err instanceof ProviderAuthError) throw err;
+      if (
+        err instanceof ProviderAuthError ||
+        err instanceof ProviderNotFoundError ||
+        err instanceof ProviderDisabledError
+      ) {
+        throw err;
+      }
       if (attempt === o.retries) break;
 
       let delay = Math.min(o.maxDelayMs, o.baseDelayMs * Math.pow(o.factor, attempt));

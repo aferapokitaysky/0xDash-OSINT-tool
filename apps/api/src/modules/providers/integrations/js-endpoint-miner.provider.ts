@@ -5,7 +5,7 @@ import {
   ProviderRunResult,
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
-import { assertPublicHttpUrl as assertPublicUrl } from './ssrf.util';
+import { assertPublicHttpUrl as assertPublicUrl, readCappedText } from './ssrf.util';
 
 export class JsEndpointMinerProvider extends BaseProvider {
   readonly meta: ProviderMetadata = {
@@ -27,7 +27,7 @@ export class JsEndpointMinerProvider extends BaseProvider {
       headers: { 'User-Agent': '0xDash-OSINT/1.0' },
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const html = (await res.text()).slice(0, 120_000);
+    const html = await readCappedText(res, 120_000);
 
     // Find up to 3 same-origin JS bundles
     const scriptSrcs = Array.from(html.matchAll(/<script[^>]+src=["']([^"']+\.js[^"']*)["']/gi))
@@ -42,7 +42,7 @@ export class JsEndpointMinerProvider extends BaseProvider {
       scriptSrcs.map(async (u) => {
         try {
           const r = await fetch(u.toString(), { redirect: 'manual', signal: AbortSignal.timeout(6_000) });
-          return r.ok ? (await r.text()).slice(0, 120_000) : '';
+          return r.ok ? await readCappedText(r, 120_000) : '';
         } catch {
           return '';
         }
