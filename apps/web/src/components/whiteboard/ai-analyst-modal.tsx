@@ -515,7 +515,7 @@ export function AiAnalystModal({
         provider,
         language,
         model: activeModel,
-        maxIterations: 6,
+        maxIterations: 12,
         previousInteractionId: interactionId ?? undefined,
       });
     },
@@ -916,18 +916,24 @@ export function AiAnalystModal({
                             )}
 
                             {msg.result && msg.result.nextSteps.length > 0 && (
-                              <div className="space-y-1 pt-1">
+                              <div className="space-y-1.5 pt-1">
                                 <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                                  Следующие шаги
+                                  Следующие шаги (клик — запустить)
                                 </span>
-                                <ul className="space-y-1 text-[11px] text-zinc-300">
+                                <div className="flex flex-col gap-1">
                                   {msg.result.nextSteps.map((s, idx) => (
-                                    <li key={idx} className="flex items-start gap-1.5">
-                                      <span className="text-[#98aee2]">→</span>
+                                    <button
+                                      key={idx}
+                                      type="button"
+                                      disabled={sendMut.isPending}
+                                      onClick={() => submitMessage(s)}
+                                      className="flex items-start gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.03] px-2.5 py-1.5 text-left text-[11px] text-zinc-200 transition hover:border-[#6c8cd5]/50 hover:bg-[#6c8cd5]/15 hover:text-white disabled:opacity-50"
+                                    >
+                                      <span className="shrink-0 text-[#98aee2]">→</span>
                                       <span>{s}</span>
-                                    </li>
+                                    </button>
                                   ))}
-                                </ul>
+                                </div>
                               </div>
                             )}
 

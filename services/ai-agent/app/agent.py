@@ -177,9 +177,9 @@ def extract_structured_json(raw_text: str) -> dict[str, Any]:
 
     if parsed is None:
         # Graceful fallback when model replied in plain Markdown
-        first_para = text.split("\n\n", 1)[0].strip() if text else "Analysis completed."
+        first_para = text.strip() if text else "Analysis completed."
         return {
-            "summary": first_para[:600] if first_para else "Analysis completed.",
+            "summary": first_para[:2200] if first_para else "Analysis completed.",
             "hypotheses": [],
             "contradictions": [],
             "nextSteps": [],
@@ -193,7 +193,7 @@ def extract_structured_json(raw_text: str) -> dict[str, Any]:
     report_md = str(parsed.get("reportMarkdown") or parsed.get("report_markdown") or "").strip()
 
     if not summary:
-        summary = report_md.split("\n\n", 1)[0].strip()[:600] if report_md else "Analysis completed."
+        summary = report_md[:2200].strip() if report_md else "Analysis completed."
     if not report_md:
         sections = [f"## Executive Summary\n\n{summary}"]
         if hypotheses:
@@ -273,7 +273,7 @@ async def _run_generate_content_tool_loop(
     tool_cfg = genai_types.GenerateContentConfig(
         system_instruction=system_instruction,
         tools=[genai_types.Tool(function_declarations=declarations)],
-        temperature=0.2,
+        temperature=0.45,
     )
     contents: list[Any] = [
         genai_types.Content(role="user", parts=[genai_types.Part.from_text(text=str(user_input))])
@@ -321,7 +321,7 @@ async def _run_generate_content_tool_loop(
                 + "\n\nTool budget reached. Do NOT call any more tools. "
                 "Synthesize all gathered evidence into the final JSON response now."
             ),
-            temperature=0.2,
+            temperature=0.45,
         )
         final_resp = await asyncio.to_thread(
             v1beta_client.models.generate_content,
@@ -380,7 +380,7 @@ async def run_gemini_agent(
     gemini_api_key: str,
     rag_engine: HybridRagEngine,
     language: str = "en",
-    max_iterations: int = 6,
+    max_iterations: int = 10,
     model: str | None = None,
     previous_interaction_id: str | None = None,
     board_context: dict[str, Any] | None = None,
@@ -402,7 +402,7 @@ async def run_gemini_agent(
         )
 
     resolved_model = resolve_gemini_model(model)
-    capped_iterations = max(1, min(int(max_iterations or 6), 10))
+    capped_iterations = max(1, min(int(max_iterations or 10), 16))
     system_instruction = _build_system_instruction(language, investigation_id)
     client = genai.Client(api_key=gemini_api_key)
 

@@ -3656,18 +3656,27 @@ export function OsintWhiteboard({
                         AI-журнал
                       </span>
                     )}
-                    <input
-                      value={note.title}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onChange={(e) => {
-                        const next = notes.map((n) => (n.id === note.id ? { ...n, title: e.target.value } : n));
-                        setNotes(next);
-                        scheduleSave({ notes: next });
-                      }}
-                      className={`w-full min-w-0 bg-transparent outline-none ${
-                        isWorkspace ? 'text-[13px] font-semibold text-white' : 'text-xs font-semibold text-zinc-200'
-                      }`}
-                    />
+                    {isWorkspace && !isEditing ? (
+                      <span
+                        title="Перетаскивайте за шапку или нажмите «Ред.» для переименования"
+                        className="truncate text-[13px] font-semibold text-white select-none"
+                      >
+                        {note.title}
+                      </span>
+                    ) : (
+                      <input
+                        value={note.title}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          const next = notes.map((n) => (n.id === note.id ? { ...n, title: e.target.value } : n));
+                          setNotes(next);
+                          scheduleSave({ notes: next });
+                        }}
+                        className={`w-full min-w-0 bg-transparent outline-none ${
+                          isWorkspace ? 'text-[13px] font-semibold text-white' : 'text-xs font-semibold text-zinc-200'
+                        }`}
+                      />
+                    )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1" onPointerDown={(e) => e.stopPropagation()}>
                     {isAnalystPad && (
@@ -3751,9 +3760,18 @@ export function OsintWhiteboard({
                 {/* Body */}
                 {!isCollapsed && (
                   <div
-                    onPointerDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => {
+                      if (isEditing) {
+                        e.stopPropagation();
+                        return;
+                      }
+                      const target = e.target as HTMLElement | null;
+                      if (target?.closest('a, button, input, code, pre')) {
+                        e.stopPropagation();
+                      }
+                    }}
                     onWheel={(e) => e.stopPropagation()}
-                    className="wb-scroll relative min-h-0 flex-1 overflow-y-auto px-4 py-3"
+                    className={`wb-scroll relative min-h-0 flex-1 overflow-y-auto px-4 py-3 ${!isEditing ? 'cursor-move' : ''}`}
                   >
                     {isEditing ? (
                       <textarea

@@ -473,7 +473,7 @@ export class AiService implements OnModuleInit {
           provider: dto.provider ?? 'gemini',
           language: dto.language ?? 'ru',
           model: dto.model,
-          maxIterations: dto.maxIterations ?? 6,
+          maxIterations: dto.maxIterations ?? 10,
           previousInteractionId: dto.previousInteractionId,
         }),
         signal: AbortSignal.timeout(180_000),

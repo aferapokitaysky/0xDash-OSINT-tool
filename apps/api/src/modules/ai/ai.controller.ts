@@ -23,7 +23,7 @@ const agentRunSchema = z.object({
   provider: z.enum(['gemini', 'ollama']).optional(),
   language: z.enum(['ru', 'en']).optional(),
   model: z.string().regex(SAFE_MODEL_RE).optional(),
-  maxIterations: z.number().int().min(1).max(10).optional(),
+  maxIterations: z.number().int().min(1).max(16).optional(),
   previousInteractionId: z.string().min(1).max(200).optional(),
 });
 
