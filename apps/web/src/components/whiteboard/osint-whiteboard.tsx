@@ -872,7 +872,8 @@ export function OsintWhiteboard({
     for (const n of graph.nodes) {
       if (hiddenIds.includes(n.id)) continue;
       const p = resolvedPositions[n.id] ?? { x: 100, y: 100 };
-      map[n.id] = { id: n.id, x: p.x, y: p.y, w: CARD_DIMS.entity.w, h: CARD_DIMS.entity.h };
+      const h = n.kind === 'CRYPTO_WALLET' || n.kind === 'HASH' || n.kind === 'URL' ? 138 : 112;
+      map[n.id] = { id: n.id, x: p.x, y: p.y, w: CARD_DIMS.entity.w, h };
     }
     for (const r of resultCards) {
       const p = resolvedPositions[r.id] ?? { x: 440, y: 100 };
@@ -2505,7 +2506,7 @@ export function OsintWhiteboard({
         onAddNote={(title, body) => {
           const now = new Date();
           const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-          const existingAi = notes.find((n) => n.kind === 'ai-report' || (n.kind !== 'analyst-pad' && aiCreatedSet.has(n.id)));
+          const existingAi = notes.find((n) => n.kind === 'ai-report' || (!n.kind && aiCreatedSet.has(n.id)));
           if (existingAi) {
             const section = `### ${stamp} · ${title}\n\n${body}`;
             const mergedBody = existingAi.body.trim() ? `${existingAi.body.trim()}\n\n---\n\n${section}` : section;
@@ -3597,11 +3598,11 @@ export function OsintWhiteboard({
                       </span>
                     ) : (isAiReport || aiCreatedSet.has(note.id)) && (
                       <span
-                        title="Живой AI-журнал Gemini (новые итерации дописываются сюда)"
+                        title={note.kind === 'note' ? 'Заметка создана ИИ' : 'AI-журнал расследования'}
                         className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-[#c5d6ff]"
                       >
                         <GeminiStarIcon className="h-3 w-3" />
-                        AI-журнал
+                        {note.kind === 'note' ? 'AI-заметка' : 'AI-журнал'}
                       </span>
                     )}
                     {isWorkspace && !isEditing ? (

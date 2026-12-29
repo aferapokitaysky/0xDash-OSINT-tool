@@ -31,9 +31,33 @@ export class WalletMonitorController {
     return this.monitors.history(investigationId, monitorId, req.user as SessionUser, cursor);
   }
 
+  @Get(':monitorId/transfers/:transferId/price')
+  @Roles(Role.ADMIN, Role.ANALYST, Role.VIEWER)
+  price(@Param('investigationId') investigationId: string, @Param('monitorId') monitorId: string, @Param('transferId') transferId: string, @Req() req: Request) {
+    return this.monitors.price(investigationId, monitorId, transferId, req.user as SessionUser);
+  }
+
+  @Get(':monitorId/utxos')
+  @Roles(Role.ADMIN, Role.ANALYST, Role.VIEWER)
+  utxos(@Param('investigationId') investigationId: string, @Param('monitorId') monitorId: string, @Req() req: Request) {
+    return this.monitors.utxos(investigationId, monitorId, req.user as SessionUser);
+  }
+
+  @Post(':monitorId/transfers/:transferId/graph')
+  @Roles(Role.ADMIN, Role.ANALYST)
+  addTransactionToGraph(@Param('investigationId') investigationId: string, @Param('monitorId') monitorId: string, @Param('transferId') transferId: string, @Req() req: Request) {
+    return this.monitors.addTransactionToGraph(investigationId, monitorId, transferId, req.user as SessionUser);
+  }
+
   @Delete(':monitorId')
   @Roles(Role.ADMIN, Role.ANALYST)
   stop(@Param('investigationId') investigationId: string, @Param('monitorId') monitorId: string, @Req() req: Request) {
     return this.monitors.stop(investigationId, monitorId, req.user as SessionUser);
+  }
+
+  @Post(':monitorId/rescan')
+  @Roles(Role.ADMIN, Role.ANALYST)
+  rescan(@Param('investigationId') investigationId: string, @Param('monitorId') monitorId: string, @Req() req: Request) {
+    return this.monitors.rescan(investigationId, monitorId, req.user as SessionUser);
   }
 }

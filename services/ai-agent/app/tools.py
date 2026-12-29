@@ -61,6 +61,7 @@ MUTATING_TOOLS = {
     "set_card_color",
     "add_geo_map_card",
     "trace_crypto_wallet",
+    "add_wallet_transaction_to_graph",
     "run_osint_playbook",
     "run_pivot_scan",
 }
@@ -215,7 +216,7 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 },
                 "body": {
                     "type": "string",
-                    "description": "Structured Markdown analytical content (headings, bullets, links, checklists).",
+                    "description": "Structured Markdown analytical content, up to 8000 characters. Split longer text across multiple calls.",
                 },
                 "color": {
                     "type": "string",
@@ -225,6 +226,10 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": ["append", "new"],
                     "description": "Default 'append' adds a timestamped iteration to the existing AI Journal frame; 'new' creates a separate frame.",
+                },
+                "linked_card_id": {
+                    "type": "string",
+                    "description": "Optional existing card ID. Creates a separate contextual note and connects it to that card.",
                 },
             },
             "required": ["title", "body"],
@@ -271,6 +276,55 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 },
             },
             "required": ["name", "trigger", "pattern"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "start_wallet_monitor",
+        "description": "Start asynchronous transaction monitoring for an existing wallet card in a specific network. Initial history is collected in the background; a successful request does not mean the scan is complete.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "entity_id": {"type": "string", "description": "Wallet entity ID in the current investigation."},
+                "chain": {"type": "string", "enum": ["ETH", "BNB", "POL", "ARB", "OP", "BASE", "AVAX", "BTC", "LTC", "DASH", "DOGE", "BCH", "TRX", "SOL", "TON"], "description": "Explicit blockchain network; do not guess when ambiguous."},
+            },
+            "required": ["entity_id", "chain"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "list_wallet_monitors",
+        "description": "List wallet monitoring status, errors, and history synchronization progress in the current investigation.",
+        "parameters": {
+            "type": "object",
+            "properties": {"entity_id": {"type": "string", "description": "Optional wallet entity ID to filter by."}},
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_wallet_monitor_history",
+        "description": "Read one page of saved wallet transaction history. Results can be incomplete while syncing; use nextCursor to request the next page. Transaction data previews may be truncated.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "monitor_id": {"type": "string", "description": "Monitor ID returned by the monitoring tools."},
+                "cursor": {"type": "string", "description": "Optional nextCursor from the previous page."},
+            },
+            "required": ["monitor_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "add_wallet_transaction_to_graph",
+        "description": "Add a saved BTC, LTC, DASH, DOGE, or BCH transaction to the board as a transaction hash card with its input and output address edges. This shows transaction participation, not proven direct transfers between addresses. The result reports omitted entries when the graph limit or unavailable addresses prevent displaying all entries.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "monitor_id": {"type": "string", "description": "Monitor ID in the current investigation."},
+                "transfer_id": {"type": "string", "description": "Saved transaction ID from get_wallet_monitor_history."},
+            },
+            "required": ["monitor_id", "transfer_id"],
         },
     },
     {
@@ -517,9 +571,10 @@ def compute_free_note_position(
     card_w: float = 280.0,
     card_h: float = 180.0,
     padding: float = 40.0,
+    anchor: tuple[float, float] | None = None,
 ) -> tuple[float, float]:
     """Find a free (x, y) position on the whiteboard that does not overlap existing cards."""
-    occupied: list[tuple[float, float]] = []
+    occupied: list[tuple[float, float, float, float]] = []
 
     positions = graph_state.get("positions")
     if isinstance(positions, dict):
@@ -528,7 +583,7 @@ def compute_free_note_position(
                 px = pos.get("x")
                 py = pos.get("y")
                 if isinstance(px, (int, float)) and isinstance(py, (int, float)):
-                    occupied.append((float(px), float(py)))
+                    occupied.append((float(px), float(py), 280.0, 180.0))
 
     notes = graph_state.get("notes")
     if isinstance(notes, list):
@@ -537,7 +592,12 @@ def compute_free_note_position(
                 nx = note.get("x")
                 ny = note.get("y")
                 if isinstance(nx, (int, float)) and isinstance(ny, (int, float)):
-                    occupied.append((float(nx), float(ny)))
+                    width = note.get("w") if isinstance(note.get("w"), (int, float)) else 280.0
+                    height = note.get("h") if isinstance(note.get("h"), (int, float)) else 180.0
+                    saved = positions.get(note.get("id"), {}) if isinstance(positions, dict) else {}
+                    if isinstance(saved, dict) and isinstance(saved.get("x"), (int, float)) and isinstance(saved.get("y"), (int, float)):
+                        nx, ny = saved["x"], saved["y"]
+                    occupied.append((float(nx), float(ny), max(0.0, float(width)), max(0.0, float(height))))
 
     maps = graph_state.get("maps")
     if isinstance(maps, list):
@@ -546,7 +606,12 @@ def compute_free_note_position(
                 mx = m.get("x")
                 my = m.get("y")
                 if isinstance(mx, (int, float)) and isinstance(my, (int, float)):
-                    occupied.append((float(mx), float(my)))
+                    width = m.get("w") if isinstance(m.get("w"), (int, float)) else 280.0
+                    height = m.get("h") if isinstance(m.get("h"), (int, float)) else 180.0
+                    saved = positions.get(m.get("id"), {}) if isinstance(positions, dict) else {}
+                    if isinstance(saved, dict) and isinstance(saved.get("x"), (int, float)) and isinstance(saved.get("y"), (int, float)):
+                        mx, my = saved["x"], saved["y"]
+                    occupied.append((float(mx), float(my), max(0.0, float(width)), max(0.0, float(height))))
 
     if not occupied:
         return (120.0, 120.0)
@@ -554,14 +619,26 @@ def compute_free_note_position(
     # Start to the right of the rightmost card, or spiral through a clean grid
     step_x = card_w + padding
     step_y = card_h + padding
-    base_x = min(x for x, _ in occupied)
-    base_y = min(y for _, y in occupied)
+    base_x = min(x for x, _, _, _ in occupied)
+    base_y = min(y for _, y, _, _ in occupied)
 
     def _overlaps(cx: float, cy: float) -> bool:
-        for ox, oy in occupied:
-            if abs(cx - ox) < (card_w + padding * 0.5) and abs(cy - oy) < (card_h + padding * 0.5):
+        for ox, oy, width, height in occupied:
+            if cx < ox + width + padding and cx + card_w + padding > ox and cy < oy + height + padding and cy + card_h + padding > oy:
                 return True
         return False
+
+    if anchor is not None:
+        ax, ay = anchor
+        for radius in range(1, 13):
+            candidates = [(ax + dx * step_x, ay + dy * step_y)
+                          for dx in range(-radius, radius + 1)
+                          for dy in range(-radius, radius + 1)
+                          if max(abs(dx), abs(dy)) == radius]
+            candidates.sort(key=lambda point: (point[0] - ax) ** 2 + (point[1] - ay) ** 2)
+            for cx, cy in candidates:
+                if not _overlaps(cx, cy):
+                    return (round(cx, 1), round(cy, 1))
 
     for col in range(0, 12):
         for row in range(0, 12):
@@ -570,8 +647,8 @@ def compute_free_note_position(
             if not _overlaps(cx, cy):
                 return (cx, cy)
 
-    max_x = max(x for x, _ in occupied)
-    return (round(max_x + step_x, 1), round(base_y, 1))
+    max_right = max(x + width for x, _, width, _ in occupied)
+    return (round(max_right + padding, 1), round(base_y, 1))
 
 
 def _compact_preview(data: Any, max_chars: int = 500) -> str:
@@ -1038,6 +1115,16 @@ class OxDashToolkit:
             raise ValueError("source_id and target_id must be distinct")
 
         graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        if not isinstance(graph, dict):
+            raise ValueError("Не удалось получить состояние доски")
+        available_ids = {
+            item["id"]
+            for key in ("nodes", "notes", "maps")
+            for item in (graph.get(key) if isinstance(graph.get(key), list) else [])
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        }
+        if src not in available_ids or tgt not in available_ids:
+            raise ValueError("Обе карточки связи должны существовать на доске")
         persistable = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
         manual_edges = list(persistable.get("manualEdges") or []) if isinstance(persistable.get("manualEdges"), list) else []
 
@@ -1056,7 +1143,6 @@ class OxDashToolkit:
             "source": src,
             "target": tgt,
             "relation": rel,
-            "confidence": 0.9,
             "sourceName": "ai-copilot",
         }
         manual_edges.append(new_edge)
@@ -1072,14 +1158,29 @@ class OxDashToolkit:
         body: str,
         color: str = "#6c8cd5",
         mode: str = "append",
+        linked_card_id: str | None = None,
     ) -> dict[str, Any]:
         clean_title = str(title or "AI-журнал расследования").strip()[:160]
-        clean_body = str(body or "").strip()[:8000]
+        clean_body = str(body or "").strip()
+        if len(clean_body) > 8000:
+            raise ValueError("Note body exceeds 8000 characters; split it into multiple notes.")
         raw_color = str(color or "#6c8cd5").strip()
         clean_color = raw_color if _SAFE_HEX_COLOR_RE.match(raw_color) else "#6c8cd5"
         clean_mode = "new" if str(mode or "").strip().lower() == "new" else "append"
 
         graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        if not isinstance(graph, dict):
+            raise ValueError("Не удалось получить состояние доски")
+        linked_id = str(linked_card_id or "").strip()
+        if linked_id:
+            available_ids = {
+                item["id"]
+                for key in ("nodes", "notes", "maps")
+                for item in (graph.get(key) if isinstance(graph.get(key), list) else [])
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
+            }
+            if linked_id not in available_ids:
+                raise ValueError("Карточка для заметки не найдена на доске")
         persistable = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
 
         notes = list(persistable.get("notes") or []) if isinstance(persistable.get("notes"), list) else []
@@ -1090,28 +1191,23 @@ class OxDashToolkit:
         stamp = datetime.now(timezone.utc).strftime("%H:%M UTC")
 
         # В режиме append дописываем новую итерацию в существующий AI-журнал (никогда не трогаем analyst-pad человека!)
-        if clean_mode == "append":
+        if clean_mode == "append" and not linked_id:
             existing_idx: int | None = None
-            for idx, n in enumerate(notes):
+            section = f"### {stamp} · {clean_title}\n\n{clean_body}"
+            for idx in range(len(notes) - 1, -1, -1):
+                n = notes[idx]
                 if not isinstance(n, dict):
                     continue
                 if n.get("kind") == "analyst-pad":
                     continue
-                if n.get("kind") == "ai-report" or n.get("id") in ai_created:
+                if (n.get("kind") == "ai-report" or (not n.get("kind") and n.get("id") in ai_created)) and len(str(n.get("body") or "")) + len(section) + 7 <= 24000:
                     existing_idx = idx
                     break
 
             if existing_idx is not None:
                 target = dict(notes[existing_idx])
                 prev_body = str(target.get("body") or "").rstrip()
-                section = f"### {stamp} · {clean_title}\n\n{clean_body}"
                 merged_body = f"{prev_body}\n\n---\n\n{section}" if prev_body else section
-                # Ограничиваем размер журнала (~24k символов), аккуратно отбрасывая самые старые секции '---'
-                if len(merged_body) > 24000:
-                    sections = merged_body.split("\n\n---\n\n")
-                    while len(sections) > 1 and len("\n\n---\n\n".join(sections)) > 23500:
-                        sections.pop(0)
-                    merged_body = "\n\n---\n\n".join(sections)[-23500:]
                 target["body"] = merged_body
                 target["kind"] = "ai-report"
                 target["w"] = max(int(target.get("w") or 580), 580)
@@ -1131,17 +1227,19 @@ class OxDashToolkit:
         frame_w = 580
         frame_h = int(min(600, max(360, 130 + line_count * 20)))
 
-        x, y = compute_free_note_position(persistable, card_w=float(frame_w), card_h=float(frame_h), padding=64.0)
+        linked_position = positions.get(linked_id) if linked_id else None
+        anchor = (float(linked_position["x"]), float(linked_position["y"])) if isinstance(linked_position, dict) and isinstance(linked_position.get("x"), (int, float)) and isinstance(linked_position.get("y"), (int, float)) else None
+        x, y = compute_free_note_position(persistable, card_w=float(frame_w), card_h=float(frame_h), padding=64.0, anchor=anchor)
         note_id = f"note-{uuid.uuid4().hex[:8]}"
         note_obj = {
             "id": note_id,
-            "title": "AI-журнал расследования",
+            "title": clean_title if linked_id else "AI-журнал расследования",
             "body": initial_body,
             "x": x,
             "y": y,
             "w": frame_w,
             "h": frame_h,
-            "kind": "ai-report",
+            "kind": "note" if linked_id else "ai-report",
             "color": clean_color,
         }
         notes.append(note_obj)
@@ -1149,6 +1247,10 @@ class OxDashToolkit:
 
         persistable["notes"] = notes
         persistable["positions"] = positions
+        if linked_id:
+            manual_edges = list(persistable.get("manualEdges") or []) if isinstance(persistable.get("manualEdges"), list) else []
+            manual_edges.append({"id": f"m-{uuid.uuid4().hex}", "source": linked_id, "target": note_id, "relation": "заметка", "sourceName": "ai-copilot"})
+            persistable["manualEdges"] = manual_edges
         await self._mark_ai_created([note_id], persistable)
 
         await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
@@ -1421,6 +1523,49 @@ class OxDashToolkit:
                 await self._mark_ai_created(new_ids)
         return {"ok": True, "trace": res}
 
+    async def start_wallet_monitor(self, entity_id: str, chain: str) -> dict[str, Any]:
+        safe_entity_id = validate_safe_id(entity_id, "entity_id")
+        clean_chain = str(chain or "").strip().upper()
+        if clean_chain not in (VALID_CRYPTO_CHAINS | {"LTC", "DASH", "DOGE", "BCH"}) or clean_chain == "auto":
+            raise ValueError("Укажите поддерживаемую сеть кошелька")
+        monitor = await self._request_json(
+            "POST", f"/investigations/{self.investigation_id}/wallet-monitors",
+            json={"entityId": safe_entity_id, "chain": clean_chain},
+        )
+        return {"ok": True, "monitor": monitor, "message": "История загружается в фоне; проверьте состояние мониторинга."}
+
+    async def list_wallet_monitors(self, entity_id: str | None = None) -> dict[str, Any]:
+        params = {"entityId": validate_safe_id(entity_id, "entity_id")} if entity_id else {}
+        monitors = await self._request_json("GET", f"/investigations/{self.investigation_id}/wallet-monitors", params=params)
+        return {"ok": True, "monitors": monitors}
+
+    async def get_wallet_monitor_history(self, monitor_id: str, cursor: str | None = None) -> dict[str, Any]:
+        safe_monitor_id = validate_safe_id(monitor_id, "monitor_id")
+        params = {"cursor": validate_safe_id(cursor, "cursor")} if cursor else {}
+        history = await self._request_json(
+            "GET", f"/investigations/{self.investigation_id}/wallet-monitors/{safe_monitor_id}/transfers", params=params,
+        )
+        if not isinstance(history, dict) or not isinstance(history.get("items"), list):
+            raise ValueError("Некорректный ответ истории кошелька")
+        items = []
+        for item in history["items"]:
+            if not isinstance(item, dict):
+                raise ValueError("Некорректная запись истории кошелька")
+            preview = _compact_preview(item.get("data"), max_chars=1500)
+            items.append({"id": item.get("id"), "source": item.get("source"), "externalId": item.get("externalId"),
+                          "occurredAt": item.get("occurredAt"), "dataPreview": preview,
+                          "dataMayBeTruncated": len(preview) >= 1500})
+        return {"ok": True, "items": items, "total": history.get("total"), "nextCursor": history.get("nextCursor")}
+
+    async def add_wallet_transaction_to_graph(self, monitor_id: str, transfer_id: str) -> dict[str, Any]:
+        monitor = validate_safe_id(monitor_id, "monitor_id")
+        transfer = validate_safe_id(transfer_id, "transfer_id")
+        result = await self._request_json(
+            "POST", f"/investigations/{self.investigation_id}/wallet-monitors/{monitor}/transfers/{transfer}/graph",
+        )
+        self.board_mutated = True
+        return {"ok": True, "graph": result}
+
     async def run_osint_playbook(
         self,
         playbook_id: str | None = None,
@@ -1621,6 +1766,14 @@ class OxDashToolkit:
             return "Ran hidden-link correlation engine on investigation"
         if name == "create_watchlist_rule":
             return f"Created watchlist rule '{arguments.get('name')}' ({arguments.get('trigger')})"
+        if name == "start_wallet_monitor":
+            return f"Started {arguments.get('chain')} wallet monitoring; history is collected in the background"
+        if name == "list_wallet_monitors":
+            return "Checked wallet monitoring status"
+        if name == "get_wallet_monitor_history":
+            return f"Read {len(result.get('items') or [])} saved wallet transaction(s)"
+        if name == "add_wallet_transaction_to_graph":
+            return "Added a saved UTXO transaction and its input/output connections to the board"
         if name == "list_available_providers":
             return f"Listed {result.get('count', 0)} available OSINT providers"
         if name == "get_entity_dossier":
@@ -1672,6 +1825,10 @@ class OxDashToolkit:
             "add_board_note": self.add_board_note,
             "correlate_hidden_links": self.correlate_hidden_links,
             "create_watchlist_rule": self.create_watchlist_rule,
+            "start_wallet_monitor": self.start_wallet_monitor,
+            "list_wallet_monitors": self.list_wallet_monitors,
+            "get_wallet_monitor_history": self.get_wallet_monitor_history,
+            "add_wallet_transaction_to_graph": self.add_wallet_transaction_to_graph,
             "list_available_providers": self.list_available_providers,
             "get_entity_dossier": self.get_entity_dossier,
             "create_or_update_cluster": self.create_or_update_cluster,

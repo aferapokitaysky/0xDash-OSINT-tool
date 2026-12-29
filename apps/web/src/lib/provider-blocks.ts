@@ -122,6 +122,9 @@ const PROVIDER_TO_BLOCK: Record<string, ProviderBlockId> = {
 
   // 4. Crypto & Web3
   'crypto-blockchain': 'crypto',
+  'crypto-contract': 'crypto',
+  'crypto-labels': 'crypto',
+  'crypto-aml': 'crypto',
   etherscan: 'crypto',
   'ens-resolver': 'crypto',
 

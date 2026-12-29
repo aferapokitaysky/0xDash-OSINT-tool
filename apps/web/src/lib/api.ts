@@ -394,18 +394,28 @@ function investigation(raw: Raw): Investigation { return { id: raw.id, title: ra
 function dossier(raw: Raw): EntityDossier { const source = entity(raw); return { entity: source, notes: raw.notes ?? undefined, findings: (raw.findings ?? []).map((finding: Raw) => ({ ...finding, entityId: finding.entityId ?? source.id, confidence: finding.confidence ?? 1, observedAt: finding.observedAt ?? finding.createdAt, fetchedAt: finding.fetchedAt ?? finding.createdAt })), results: raw.results ?? [], relations: [...(raw.outRelations ?? []).map((relation: Raw) => ({ id: relation.id, source: relation.fromId, target: relation.toId, relation: relation.relation, confidence: relation.confidence, sourceName: relation.source, entity: relation.to ? entity(relation.to) : undefined })), ...(raw.inRelations ?? []).map((relation: Raw) => ({ id: relation.id, source: relation.fromId, target: relation.toId, relation: relation.relation, confidence: relation.confidence, sourceName: relation.source, entity: relation.from ? entity(relation.from) : undefined }))] }; }
 
 export interface WalletMonitor {
-  id: string; entityId: string; chain: string; active: boolean; status: string;
+  id: string; entityId: string; chain: string; historyProvider: string; active: boolean; status: string;
   error: string | null; backfillDone: boolean; lastCheckedAt: string | null;
 }
 export interface WalletTransferRecord {
   id: string; source: string; occurredAt: string; data: Record<string, unknown>;
+}
+export interface WalletHistoricalPrice {
+  coin: string; usd: number; timestamp: number; symbol: string | null; confidence: number | null; source: string;
+}
+export interface BitcoinUtxo {
+  txid: string; vout: number; value: number; status: { confirmed: boolean; block_height?: number };
 }
 
 export const api = {
   walletMonitors: (investigationId: string, entityId: string) => request<WalletMonitor[]>(`/investigations/${investigationId}/wallet-monitors?entityId=${encodeURIComponent(entityId)}`),
   startWalletMonitor: (investigationId: string, entityId: string, chain: string) => request<WalletMonitor>(`/investigations/${investigationId}/wallet-monitors`, { method: 'POST', body: JSON.stringify({ entityId, chain }) }),
   stopWalletMonitor: (investigationId: string, monitorId: string) => request<WalletMonitor>(`/investigations/${investigationId}/wallet-monitors/${monitorId}`, { method: 'DELETE' }),
-  walletHistory: (investigationId: string, monitorId: string, cursor?: string) => request<{ items: WalletTransferRecord[]; nextCursor: string | null }>(`/investigations/${investigationId}/wallet-monitors/${monitorId}/transfers${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`),
+  rescanWalletMonitor: (investigationId: string, monitorId: string) => request<WalletMonitor>(`/investigations/${investigationId}/wallet-monitors/${monitorId}/rescan`, { method: 'POST' }),
+  walletHistory: (investigationId: string, monitorId: string, cursor?: string) => request<{ items: WalletTransferRecord[]; total: number; nextCursor: string | null }>(`/investigations/${investigationId}/wallet-monitors/${monitorId}/transfers${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`),
+  addWalletTransactionToGraph: (investigationId: string, monitorId: string, transferId: string) => request<{ transactionEntityId: string; participants: number; edges: number; omitted: number }>(`/investigations/${investigationId}/wallet-monitors/${monitorId}/transfers/${transferId}/graph`, { method: 'POST' }),
+  walletHistoricalPrice: (investigationId: string, monitorId: string, transferId: string) => request<{ price: WalletHistoricalPrice | null }>(`/investigations/${investigationId}/wallet-monitors/${monitorId}/transfers/${transferId}/price`),
+  walletUtxos: (investigationId: string, monitorId: string) => request<{ items: BitcoinUtxo[]; source: string; observedAt: string }>(`/investigations/${investigationId}/wallet-monitors/${monitorId}/utxos`),
   login: (body: { email: string; password: string; totpCode?: string }) => request<AuthTokens>('/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   register: (body: { email: string; password: string; displayName: string }) => request<{ message: string }>('/auth/register', { method: 'POST', body: JSON.stringify(body) }),
   logout: (refreshToken: string) => request<void>('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken }) }),
@@ -429,6 +439,14 @@ export const api = {
   detachEntity: (investigationId: string, entityId: string) => request<{ detached: boolean }>(`/investigations/${investigationId}/entities/${entityId}`, { method: 'DELETE' }),
   entity: async (id: string) => dossier(await request<Raw>(`/entities/${id}`)),
   entities: async (params = '') => mapPage(await request<Raw[] | Paginated<Raw>>(`/entities${params}`), entity),
+  updateEntity: (
+    id: string,
+    body: { value?: string; kind?: string; notes?: string | null; investigationId?: string },
+  ) =>
+    request<Entity>(`/entities/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   enrich: (id: string, providers?: string[], forceRefresh?: boolean) =>
     request<{ jobId: string }>(`/entities/${id}/enrichments`, {
       method: 'POST',
@@ -520,6 +538,41 @@ export const api = {
       previousInteractionId?: string;
     },
   ) => request<AiAnalysisResult>(`/ai/investigations/${investigationId}/agent`, { method: 'POST', body: JSON.stringify(body) }),
+  getAiChatHistory: (investigationId: string) =>
+    request<{
+      messages: Array<{
+        id: string;
+        role: 'user' | 'assistant';
+        text: string;
+        pinned?: Array<Record<string, unknown>>;
+        result?: AiAnalysisResult;
+        createdAt: string;
+        error?: string;
+      }>;
+      interactionId: string | null;
+      updatedAt: string | null;
+    }>(`/ai/investigations/${investigationId}/chat`),
+  saveAiChatHistory: (
+    investigationId: string,
+    body: {
+      messages: Array<{
+        id: string;
+        role: 'user' | 'assistant';
+        text: string;
+        pinned?: Array<Record<string, unknown>>;
+        result?: AiAnalysisResult;
+        createdAt: string;
+        error?: string;
+      }>;
+      interactionId?: string | null;
+    },
+  ) =>
+    request<{ messages: unknown[]; interactionId: string | null; updatedAt: string | null }>(
+      `/ai/investigations/${investigationId}/chat`,
+      { method: 'PUT', body: JSON.stringify(body) },
+    ),
+  clearAiChatHistory: (investigationId: string) =>
+    request<{ cleared: boolean }>(`/ai/investigations/${investigationId}/chat`, { method: 'DELETE' }),
   providers: () => request<Provider[]>('/providers'),
   setProviderKey: (name: string, apiKey: string) =>
     request<{ name: string; enabled: boolean; maskedKey: string | null; source: 'ui' | 'env' | null }>(

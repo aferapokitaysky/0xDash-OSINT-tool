@@ -26,9 +26,12 @@ import {
 import { CryptoLogo, resolveNodeCryptoNetworks } from './crypto-badge';
 import { Button } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
-import { walletRecordSummary } from './wallet-history-display';
+import { walletMonitorStatus, walletRecordSummary } from './wallet-history-display';
+import { WalletHistoricalPrice } from './wallet-historical-price';
+import { BitcoinUtxos } from './bitcoin-utxos';
 
-const CHAIN_OPTIONS: Array<{ id: CryptoTraceChain; label: string }> = [
+type SelectableChain = CryptoTraceChain | 'LTC' | 'DASH' | 'DOGE' | 'BCH';
+const CHAIN_OPTIONS: Array<{ id: SelectableChain; label: string }> = [
   { id: 'auto', label: 'Авто' },
   { id: 'BNB', label: 'BNB' },
   { id: 'ETH', label: 'ETH' },
@@ -38,6 +41,10 @@ const CHAIN_OPTIONS: Array<{ id: CryptoTraceChain; label: string }> = [
   { id: 'OP', label: 'OP' },
   { id: 'AVAX', label: 'AVAX' },
   { id: 'BTC', label: 'BTC' },
+  { id: 'LTC', label: 'LTC' },
+  { id: 'DASH', label: 'DASH' },
+  { id: 'DOGE', label: 'DOGE' },
+  { id: 'BCH', label: 'BCH' },
   { id: 'TRX', label: 'TRX' },
   { id: 'SOL', label: 'SOL' },
   { id: 'TON', label: 'TON' },
@@ -60,13 +67,13 @@ export function CryptoTraceModal({
     [entity.label, entity.results],
   );
 
-  const [chain, setChain] = useState<CryptoTraceChain>(() => {
-    const id = detectedNet?.id;
+  const [chain, setChain] = useState<SelectableChain>(() => {
+    const id = detectedNet?.id.toUpperCase();
     if (
       id &&
-      ['ETH', 'BNB', 'POL', 'ARB', 'OP', 'BASE', 'AVAX', 'BTC', 'TRX', 'SOL', 'TON'].includes(id)
+      ['ETH', 'BNB', 'POL', 'ARB', 'OP', 'BASE', 'AVAX', 'BTC', 'LTC', 'DASH', 'DOGE', 'BCH', 'TRX', 'SOL', 'TON'].includes(id)
     ) {
-      return id as CryptoTraceChain;
+      return id as SelectableChain;
     }
     return 'auto';
   });
@@ -86,17 +93,17 @@ export function CryptoTraceModal({
   });
 
   const selectedChain = chain === 'auto' && detectedNet?.id ? detectedNet.id.toUpperCase() : chain.toUpperCase();
-  const monitorSupported = ['ETH', 'POL', 'ARB', 'OP', 'BASE', 'BTC', 'TRX'].includes(selectedChain);
-  const existingWatch = useMemo(() => {
-    return (monitorsQuery.data ?? []).find((monitor) => monitor.chain === selectedChain && monitor.active);
-  }, [monitorsQuery.data, selectedChain]);
+  const monitorSupported = ['ETH', 'BNB', 'POL', 'ARB', 'OP', 'BASE', 'AVAX', 'BTC', 'LTC', 'DASH', 'DOGE', 'BCH', 'TRX', 'SOL', 'TON'].includes(selectedChain);
+  const monitoringOnly = ['LTC', 'DASH', 'DOGE', 'BCH'].includes(selectedChain);
+  const selectedMonitor = useMemo(() => (monitorsQuery.data ?? []).find((monitor) => monitor.chain === selectedChain), [monitorsQuery.data, selectedChain]);
+  const existingWatch = selectedMonitor?.active ? selectedMonitor : undefined;
 
   const historyQuery = useInfiniteQuery({
-    queryKey: ['wallet-history', investigationId, existingWatch?.id],
+    queryKey: ['wallet-history', investigationId, selectedMonitor?.id],
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => api.walletHistory(investigationId, existingWatch!.id, pageParam),
+    queryFn: ({ pageParam }) => api.walletHistory(investigationId, selectedMonitor!.id, pageParam),
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
-    enabled: Boolean(existingWatch),
+    enabled: Boolean(selectedMonitor),
     refetchInterval: 30_000,
   });
 
@@ -114,9 +121,20 @@ export function CryptoTraceModal({
     },
   });
 
+  const rescanMut = useMutation({
+    mutationFn: () => api.rescanWalletMonitor(investigationId, selectedMonitor!.id),
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: monitorKey }); },
+  });
+
+  const graphMut = useMutation({
+    mutationFn: ({ monitorId, transferId }: { monitorId: string; transferId: string }) => api.addWalletTransactionToGraph(investigationId, monitorId, transferId),
+    onSuccess: () => { onBoardMutated(); },
+  });
+
   const traceMut = useMutation({
-    mutationFn: (override?: { entityId?: string; depth?: number; direction?: 'out' | 'in' | 'both' }) =>
-      api.traceCryptoWallet(investigationId, {
+    mutationFn: (override?: { entityId?: string; depth?: number; direction?: 'out' | 'in' | 'both' }) => {
+      if (chain === 'LTC' || chain === 'DASH' || chain === 'DOGE' || chain === 'BCH' || monitoringOnly) throw new Error('Трассировка этой сети на граф пока не подключена. Доступна история мониторинга.');
+      return api.traceCryptoWallet(investigationId, {
         entityId: override?.entityId ?? entity.id,
         chain,
         direction: override?.direction ?? direction,
@@ -124,7 +142,8 @@ export function CryptoTraceModal({
         limit,
         minAmount: minAmount.trim() ? Math.max(0, Number(minAmount) || 0) : 0,
         stopOnKnownExchanges: stopOnKnown,
-      }),
+      });
+    },
     onSuccess: (data) => {
       setTraceResult(data);
       setBranchingId(null);
@@ -179,14 +198,14 @@ export function CryptoTraceModal({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={toggleTrackMut.isPending || monitorsQuery.isLoading || monitorsQuery.isError || (!existingWatch && !monitorSupported)}
+              disabled={toggleTrackMut.isPending || rescanMut.isPending || monitorsQuery.isLoading || monitorsQuery.isError || (!existingWatch && !monitorSupported)}
               onClick={() => toggleTrackMut.mutate()}
               title={
                 existingWatch
                   ? 'Снять кошелёк с мониторинга'
                   : monitorSupported
                     ? `Поставить кошелёк на постоянный мониторинг (${selectedChain})`
-                    : 'Выберите поддерживаемую сеть мониторинга: ETH, POL, ARB, OP, BASE, BTC или TRX'
+                    : 'Выберите поддерживаемую сеть мониторинга'
               }
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-45 disabled:cursor-not-allowed',
@@ -216,7 +235,9 @@ export function CryptoTraceModal({
         <div className="space-y-3 border-b border-white/[0.07] bg-[#16161c] px-5 py-3.5 text-xs">
           {monitorsQuery.isError && <p role="alert" className="text-rose-300">Не удалось загрузить состояние мониторинга.</p>}
           {toggleTrackMut.isError && <p role="alert" className="text-rose-300">{toggleTrackMut.error instanceof Error ? toggleTrackMut.error.message : 'Не удалось изменить мониторинг.'}</p>}
-          {existingWatch && <p className="text-zinc-300">{existingWatch.status === 'ERROR' ? `Ошибка синхронизации: ${existingWatch.error}` : existingWatch.backfillDone ? 'Первичная загрузка завершена, новые записи проверяются каждую минуту.' : 'Первичная загрузка истории продолжается.'}</p>}
+          {rescanMut.isError && <p role="alert" className="text-rose-300">{rescanMut.error instanceof Error ? rescanMut.error.message : 'Не удалось запустить повторную загрузку.'}</p>}
+          {existingWatch && <div aria-live="polite" className="text-zinc-300"><p>{walletMonitorStatus(existingWatch)}</p>{existingWatch.lastCheckedAt && <p className="mt-1 text-zinc-400">Последняя завершённая проверка: {new Date(existingWatch.lastCheckedAt).toLocaleString()}</p>}</div>}
+          {selectedMonitor && !selectedMonitor.active && <div className="flex flex-wrap items-center gap-3 text-zinc-400"><span>Мониторинг остановлен, история сохранена.</span><button type="button" disabled={rescanMut.isPending || toggleTrackMut.isPending} onClick={() => rescanMut.mutate()} className="text-blue-300 underline disabled:opacity-50">Загрузить историю заново</button></div>}
           {/* Chain selector */}
           <div className="space-y-1.5">
             <span className="text-[10.5px] font-medium text-zinc-400">Сеть блокчейна</span>
@@ -225,7 +246,7 @@ export function CryptoTraceModal({
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => setChain(opt.id)}
+                  onClick={() => { setChain(opt.id); setTraceResult(null); }}
                   className={cn(
                     'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition',
                     chain === opt.id
@@ -233,7 +254,7 @@ export function CryptoTraceModal({
                       : 'border-white/[0.07] bg-white/[0.02] text-zinc-400 hover:border-white/[0.15] hover:text-zinc-200',
                   )}
                 >
-                  {opt.id !== 'auto' && <CryptoLogo network={opt.id.toLowerCase() as Lowercase<Exclude<CryptoTraceChain, 'auto'>>} size={12} />}
+                  {opt.id !== 'auto' && <CryptoLogo network={opt.id.toLowerCase() as Lowercase<Exclude<SelectableChain, 'auto'>>} size={12} />}
                   <span>{opt.label}</span>
                 </button>
               ))}
@@ -327,6 +348,7 @@ export function CryptoTraceModal({
 
             <Button
               variant="primary"
+              disabled={monitoringOnly}
               loading={traceMut.isPending && !branchingId}
               onClick={() => traceMut.mutate(undefined)}
               className="shrink-0"
@@ -334,6 +356,7 @@ export function CryptoTraceModal({
               <Sparkles className="h-3.5 w-3.5" />
               Найти переводы и нанести на граф
             </Button>
+            {monitoringOnly && <span className="text-zinc-400">Для этой сети доступна история мониторинга; трассировка на граф пока не подключена.</span>}
           </div>
 
           {traceMut.isError && (
@@ -345,25 +368,39 @@ export function CryptoTraceModal({
 
         {/* Results Feed: Counterparties + 1-click Branching */}
         <div className="wb-scroll flex-1 overflow-y-auto p-4">
-          {existingWatch && <section className="mb-5 space-y-2" aria-label="История кошелька">
-            <h3 className="text-sm font-semibold text-white">История {existingWatch.chain}</h3>
-            <p className="text-xs text-zinc-400">Записи источника {existingWatch.chain === 'BTC' ? 'Blockstream' : existingWatch.chain === 'TRX' ? 'TronGrid' : existingWatch.chain === 'SOL' ? 'Solana RPC' : existingWatch.chain === 'TON' ? 'Toncenter' : existingWatch.chain === 'AVAX' ? 'Routescan' : existingWatch.chain === 'BNB' ? 'Etherscan' : 'Blockscout'}.</p>
-            {historyQuery.isError && <p role="alert" className="text-rose-300">Не удалось загрузить историю.</p>}
-            {historyQuery.data?.pages.flatMap((page) => page.items).map((record) => { const summary = walletRecordSummary(record, existingWatch.chain); return <article key={record.id} className="rounded-lg border border-white/10 p-3 text-xs text-zinc-300">
-              <div>{new Date(record.occurredAt).toLocaleString()} · {record.source === 'token' ? 'Событие токена' : 'Транзакция'}</div>
+          {selectedMonitor && <section className="mb-5 space-y-2" aria-label="История кошелька">
+            <h3 className="text-sm font-semibold text-white">История {selectedMonitor.chain}</h3>
+            {historyQuery.data && <p className="text-xs text-zinc-400">Сохранено записей: {historyQuery.data.pages[0]?.total ?? 0}. Их количество зависит от источника и состояния загрузки.</p>}
+            <p className="text-xs text-zinc-400">Записи источника {selectedMonitor.chain === 'BTC' ? 'Blockstream' : selectedMonitor.chain === 'LTC' ? 'Litecoin Space' : ['DASH', 'DOGE', 'BCH'].includes(selectedMonitor.chain) ? `${selectedMonitor.chain} Blockbook` : selectedMonitor.chain === 'TRX' ? 'TronGrid' : selectedMonitor.chain === 'SOL' ? 'Solana RPC / Helius' : selectedMonitor.chain === 'TON' ? 'Toncenter' : selectedMonitor.chain === 'AVAX' || selectedMonitor.historyProvider === 'routescan' ? 'Routescan' : selectedMonitor.chain === 'BNB' ? 'Etherscan' : 'Blockscout'}.</p>
+            {selectedMonitor.chain === 'BTC' && <BitcoinUtxos investigationId={investigationId} monitorId={selectedMonitor.id} />}
+            {historyQuery.isLoading && <p role="status" className="text-zinc-400">Загрузка сохранённой истории…</p>}
+            {historyQuery.isError && <div role="alert" className="text-rose-300">Не удалось загрузить историю. <button type="button" onClick={() => void (historyQuery.isFetchNextPageError ? historyQuery.fetchNextPage() : historyQuery.refetch())} className="underline">Повторить</button></div>}
+            {historyQuery.isSuccess && historyQuery.data.pages[0]?.total === 0 && <p className="text-zinc-400">{selectedMonitor.backfillDone ? 'Источник не вернул записей для этого кошелька.' : selectedMonitor.active ? 'Сохранённых записей пока нет. Первичная загрузка ещё не завершена.' : 'Сохранённых записей нет. Мониторинг остановлен до завершения загрузки.'}</p>}
+            {historyQuery.data?.pages.flatMap((page) => page.items).map((record) => { const summary = walletRecordSummary(record, selectedMonitor.chain, entity.label); return <article key={record.id} className="rounded-lg border border-white/10 p-3 text-xs text-zinc-300">
+              <div>{new Date(record.occurredAt).toLocaleString()} · {record.source === 'token' ? 'Событие токена' : record.source === 'internal' ? 'Внутренняя транзакция' : record.source === 'nft' || record.source === 'multiToken' ? 'Событие NFT' : 'Транзакция'}</div>
               <div className="mt-1 break-all text-zinc-100">{summary.label}{summary.amount ? ` · ${summary.amount}` : ''}</div>
               {summary.hash && <div className="mt-1 break-all font-mono text-zinc-400">{summary.hash}</div>}
               {summary.from && <div className="mt-1 break-all">От: {summary.from}</div>}
               {summary.to && <div className="mt-1 break-all">Кому: {summary.to}</div>}
+              {['BTC', 'LTC', 'DASH', 'DOGE', 'BCH'].includes(selectedMonitor.chain) && <div className="mt-2">
+                <button type="button" disabled={graphMut.isPending} onClick={() => graphMut.mutate({ monitorId: selectedMonitor.id, transferId: record.id })} className="text-blue-300 underline disabled:opacity-50">
+                  {graphMut.isPending && graphMut.variables?.transferId === record.id ? 'Добавление…' : 'Добавить транзакцию на граф'}
+                </button>
+                {graphMut.isSuccess && graphMut.variables?.transferId === record.id && <p role="status" className="mt-1 text-zinc-400">Добавлено связей: {graphMut.data.edges}.{graphMut.data.omitted > 0 ? ` Не показано входов и выходов: ${graphMut.data.omitted}.` : ''}</p>}
+                {graphMut.isError && graphMut.variables?.transferId === record.id && <p role="alert" className="mt-1 text-rose-300">{graphMut.error instanceof Error ? graphMut.error.message : 'Не удалось добавить транзакцию на граф.'}</p>}
+              </div>}
+              <div className="mt-2"><WalletHistoricalPrice investigationId={investigationId} monitorId={selectedMonitor.id} transferId={record.id} /></div>
               <details className="mt-2"><summary className="cursor-pointer text-zinc-400">Данные источника</summary><pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-[10px]">{JSON.stringify(record.data, null, 2)}</pre></details>
             </article>})}
-            {historyQuery.hasNextPage && <button type="button" disabled={historyQuery.isFetchingNextPage} onClick={() => void historyQuery.fetchNextPage()} className="text-xs text-blue-300 underline">Показать ещё</button>}
+            {historyQuery.hasNextPage && <button type="button" disabled={historyQuery.isFetchingNextPage} onClick={() => void historyQuery.fetchNextPage()} className="text-xs text-blue-300 underline disabled:opacity-50">{historyQuery.isFetchingNextPage ? 'Загрузка…' : 'Показать ещё'}</button>}
           </section>}
           {!traceResult ? (
             <div className="py-10 text-center text-xs text-zinc-500">
-              Выберите сеть и направление, затем нажмите <span className="text-zinc-300">«Найти переводы и нанести на граф»</span>.
-              <br />
-              Все найденные контрагенты появятся на доске со стрелками сумм — от любого из них можно ветвиться дальше.
+              {monitoringOnly ? 'История появится после запуска мониторинга. Трассировка этой сети на граф пока недоступна.' : <>
+                Выберите сеть и направление, затем нажмите <span className="text-zinc-300">«Найти переводы и нанести на граф»</span>.
+                <br />
+                Все найденные контрагенты появятся на доске со стрелками сумм — от любого из них можно ветвиться дальше.
+              </>}
             </div>
           ) : (
             <div className="space-y-3">

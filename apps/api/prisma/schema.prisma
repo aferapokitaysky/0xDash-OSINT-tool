@@ -400,6 +400,7 @@ model WalletMonitor {
   owner           User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   address         String
   chain           String
+  historyProvider String   @default("default")
   active          Boolean  @default(true)
   status          String   @default("PENDING")
   error           String?  @db.Text

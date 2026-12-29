@@ -383,7 +383,7 @@ async def _run_generate_content_tool_loop(
     toolkit: OxDashToolkit,
     language: str = "ru",
 ) -> tuple[str, str]:
-    """Multi-step 21-tool autonomous loop via `client.models.generate_content` on v1beta."""
+    """Multi-step autonomous loop via `client.models.generate_content` on v1beta."""
     v1beta_client = genai.Client(
         api_key=gemini_api_key,
         http_options=genai_types.HttpOptions(api_version="v1beta"),
@@ -656,7 +656,7 @@ async def run_gemini_agent(
                     if _is_not_found_error(exc):
                         _INTERACTIONS_UNSUPPORTED_MODELS.add(resolved_model)
                     logger.info(
-                        "Model '%s' failed on Interactions API (%s); switching to resilient 21-tool generate_content loop",
+                        "Model '%s' failed on Interactions API (%s); switching to generate_content loop",
                         resolved_model,
                         type(exc).__name__,
                     )

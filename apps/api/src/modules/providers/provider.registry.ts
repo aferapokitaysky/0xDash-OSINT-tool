@@ -11,6 +11,9 @@ import { WhoisProvider } from './integrations/whois.provider';
 import { DnsProvider } from './integrations/dns.provider';
 import { EtherscanProvider } from './integrations/etherscan.provider';
 import { CryptoBlockchainProvider } from './integrations/crypto-blockchain.provider';
+import { CryptoContractProvider } from './integrations/crypto-contract.provider';
+import { CryptoLabelsProvider } from './integrations/crypto-labels.provider';
+import { CryptoAmlProvider } from './integrations/crypto-aml.provider';
 import { IpGeoProvider } from './integrations/ip-geo.provider';
 import { CrtShProvider } from './integrations/crtsh.provider';
 import { HoleheProvider } from './integrations/holehe.provider';
@@ -66,6 +69,8 @@ export class ProviderRegistry implements OnModuleInit {
     { envKey: string; create: (apiKey?: string) => BaseProvider }
   > = {
     etherscan: { envKey: 'ETHERSCAN_API_KEY', create: (apiKey) => new EtherscanProvider({ apiKey }) },
+    'crypto-labels': { envKey: 'DUNE_API_KEY', create: (apiKey) => new CryptoLabelsProvider({ apiKey }) },
+    'crypto-aml': { envKey: 'CHAINABUSE_API_KEY', create: (apiKey) => new CryptoAmlProvider({ apiKey }) },
     shodan: { envKey: 'SHODAN_API_KEY', create: (apiKey) => new ShodanProvider({ apiKey }) },
     hibp: { envKey: 'HIBP_API_KEY', create: (apiKey) => new HibpProvider({ apiKey }) },
     virustotal: { envKey: 'VIRUSTOTAL_API_KEY', create: (apiKey) => new VirusTotalProvider({ apiKey }) },
@@ -86,6 +91,7 @@ export class ProviderRegistry implements OnModuleInit {
     this.register(new WhoisProvider());
     this.register(new DnsProvider());
     this.register(new CryptoBlockchainProvider());
+    this.register(new CryptoContractProvider());
     this.register(new IpGeoProvider());
     this.register(new CrtShProvider());
     this.register(new UsernameOsintProvider());

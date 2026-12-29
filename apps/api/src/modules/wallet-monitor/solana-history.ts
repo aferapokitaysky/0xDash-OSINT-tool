@@ -1,3 +1,5 @@
+import { readJsonLimited } from '../../common/read-json-limited';
+
 export async function fetchSolanaPage(address: string, cursor: string | null, since: Date | null, until: Date) {
   const endpoint = process.env.SOLANA_RPC_URL?.trim() || 'https://api.mainnet-beta.solana.com';
   const parsedEndpoint = new URL(endpoint);
@@ -5,7 +7,7 @@ export async function fetchSolanaPage(address: string, cursor: string | null, si
   const rpc = async (body: unknown): Promise<unknown> => {
     const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
     if (!response.ok) throw new Error(`Solana RPC HTTP ${response.status}`);
-    return response.json();
+    return readJsonLimited(response, 'Solana RPC');
   };
   const signaturesPayload = await rpc({ jsonrpc: '2.0', id: 1, method: 'getSignaturesForAddress', params: [address, { limit: 10, commitment: 'finalized', ...(cursor ? { before: cursor } : {}) }] });
   if (!signaturesPayload || typeof signaturesPayload !== 'object') throw new Error('Некорректный ответ Solana RPC');
@@ -25,14 +27,15 @@ export async function fetchSolanaPage(address: string, cursor: string | null, si
     details.set(item.id, item.result);
   }
   const records: Array<{ externalId: string; timestamp: Date; data: Record<string, unknown> }> = [];
-  let reachedSince = false;
+  let olderCount = 0;
   for (const [index, signature] of signatures.entries()) {
     const timestamp = new Date(Number(signature.blockTime) * 1000);
     if (!Number.isFinite(timestamp.getTime())) throw new Error('Некорректное время транзакции Solana');
-    if (since && timestamp < since) reachedSince = true;
+    if (since && timestamp < since) olderCount++;
     const detail = details.get(index + 1);
     if (!detail) throw new Error('Solana RPC вернул неполный список транзакций');
     if ((!since || timestamp >= since) && timestamp <= until) records.push({ externalId: String(signature.signature), timestamp, data: detail as Record<string, unknown> });
   }
-  return { records, nextCursor: reachedSince ? null : String(signatures[signatures.length - 1].signature) };
+  const pageIsOlder = Boolean(since) && olderCount === signatures.length;
+  return { records, nextCursor: pageIsOlder ? null : String(signatures[signatures.length - 1].signature) };
 }

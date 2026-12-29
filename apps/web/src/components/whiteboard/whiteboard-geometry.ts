@@ -1053,8 +1053,9 @@ function boxesOverlap(a: RectBox, b: RectBox, gapX: number, gapY = gapX): boolea
 
 /**
  * Finds the nearest collision-free coordinate starting from `desired`.
- * Supports `direction: 'vertical'` (stack top-to-bottom first, wrapping to new columns every
- * `maxPerLine` cards — ideal for OSINT result cards stacked "друг над другом") or `'horizontal'`.
+ * Supports `direction: 'vertical'` (stack top-to-bottom first, wrapping rightward),
+ * `'vertical-left'` (stack top-to-bottom first, wrapping leftward — ideal for incoming
+ * UTXO inputs placed to the left of a transaction), or `'horizontal'`.
  */
 export function findFreeSpot(
   desired: { x: number; y: number },
@@ -1063,18 +1064,19 @@ export function findFreeSpot(
   occupied: RectBox[],
   gap = 36,
   maxPerLine = 4,
-  direction: 'vertical' | 'horizontal' = 'vertical',
+  direction: 'vertical' | 'vertical-left' | 'horizontal' = 'vertical',
 ): { x: number; y: number } {
   const gapX = Math.max(gap, 44);
   const gapY = gap;
   const stepX = w + gapX;
   const stepY = h + gapY;
 
-  if (direction === 'vertical') {
+  if (direction === 'vertical' || direction === 'vertical-left') {
+    const colSign = direction === 'vertical-left' ? -1 : 1;
     for (let col = 0; col < 16; col++) {
       for (let row = 0; row < maxPerLine; row++) {
         const candidate: RectBox = {
-          x: Math.round(desired.x + col * stepX),
+          x: Math.round(desired.x + colSign * col * stepX),
           y: Math.round(desired.y + row * stepY),
           w,
           h,
@@ -1104,10 +1106,33 @@ export function findFreeSpot(
   return { x: Math.round(desired.x), y: Math.round(bottom + gapY) };
 }
 
+function estimateEntityCardHeight(kind: string): number {
+  if (kind === 'CRYPTO_WALLET' || kind === 'HASH' || kind === 'URL') return 138;
+  return 112;
+}
+
+function estimateNoteCardSize(note: {
+  w?: number;
+  h?: number;
+  kind?: string;
+  body?: string;
+  collapsed?: boolean;
+}): { w: number; h: number } {
+  const isWorkspace =
+    note.kind === 'ai-report' ||
+    note.kind === 'analyst-pad' ||
+    (note.w ?? 0) >= 420 ||
+    (note.body?.length ?? 0) > 260;
+  const defaultW = note.kind === 'analyst-pad' ? 520 : 580;
+  const w = note.w ?? (isWorkspace ? defaultW : CARD_DIMS.note.w);
+  const h = note.collapsed ? 44 : (note.h ?? (isWorkspace ? 420 : CARD_DIMS.note.h));
+  return { w, h };
+}
+
 /**
  * Preserves all user-saved / tidied card positions while placing any newly arrived
- * entities, OSINT result cards (stacked cleanly vertically "друг над другом"), maps,
- * and notes near their parent anchor with guaranteed zero overlaps.
+ * entities (including multi-hop crypto traces and UTXO input->tx->output graphs),
+ * OSINT result cards, maps, and notes near their parent/neighbor anchor with guaranteed zero overlaps.
  */
 export function resolvePositionsWithoutOverlap(params: {
   savedPositions: Record<string, { x: number; y: number }>;
@@ -1115,7 +1140,7 @@ export function resolvePositionsWithoutOverlap(params: {
   edges: Array<{ source: string; target: string }>;
   resultCards: Array<{ id: string; entityId: string }>;
   allMaps: Array<{ id: string; x?: number; y?: number; sourceNodeId?: string }>;
-  notes: Array<{ id: string; x: number; y: number }>;
+  notes: Array<{ id: string; x: number; y: number; w?: number; h?: number; kind?: string; body?: string; collapsed?: boolean }>;
   hiddenIds: string[];
 }): Record<string, { x: number; y: number }> {
   const hidden = new Set(params.hiddenIds);
@@ -1130,22 +1155,23 @@ export function resolvePositionsWithoutOverlap(params: {
 
   const out: Record<string, { x: number; y: number }> = {};
   const occupied: RectBox[] = [];
+  const nodeById = new Map(params.nodes.map((n) => [n.id, n]));
 
   const register = (id: string, pos: { x: number; y: number }, w: number, h: number) => {
     out[id] = pos;
     occupied.push({ x: pos.x, y: pos.y, w, h });
   };
 
-  // 1. Register all saved positions using exact CARD_DIMS
+  // 1. Register all saved positions using realistic rendered card dimensions (so new cards never land on tall wallets/AI notes)
   for (const n of params.nodes) {
     if (hidden.has(n.id)) continue;
     const saved = params.savedPositions[n.id];
-    if (saved) register(n.id, saved, CARD_DIMS.entity.w, CARD_DIMS.entity.h);
+    if (saved) register(n.id, saved, CARD_DIMS.entity.w, estimateEntityCardHeight(n.kind));
   }
   for (const r of params.resultCards) {
     if (hidden.has(r.id)) continue;
     const saved = params.savedPositions[r.id];
-    if (saved) register(r.id, saved, CARD_DIMS.result.w, CARD_DIMS.result.h);
+    if (saved) register(r.id, saved, 344, CARD_DIMS.result.h);
   }
   for (const m of params.allMaps) {
     if (hidden.has(m.id)) continue;
@@ -1154,24 +1180,60 @@ export function resolvePositionsWithoutOverlap(params: {
   }
   for (const note of params.notes) {
     if (hidden.has(note.id)) continue;
-    const saved = params.savedPositions[note.id];
-    if (saved) register(note.id, saved, CARD_DIMS.note.w, CARD_DIMS.note.h);
+    const saved = params.savedPositions[note.id] ?? (Number.isFinite(note.x) && Number.isFinite(note.y) ? { x: note.x, y: note.y } : undefined);
+    if (saved) {
+      const sz = estimateNoteCardSize(note);
+      register(note.id, saved, sz.w, sz.h);
+    }
   }
 
-  // 2. Place NEW child entity nodes FIRST directly beside their parent (compact vertical stack, never pushed far away!)
-  for (const n of params.nodes) {
-    if (hidden.has(n.id) || out[n.id]) continue;
-    const parentEdge = params.edges.find((e) => e.target === n.id && out[e.source]);
-    let desired = fallback[n.id] ?? { x: 80, y: 80 };
-    if (parentEdge) {
-      const parentId = parentEdge.source;
-      desired = {
-        x: out[parentId].x + CARD_DIMS.entity.w + 88,
-        y: out[parentId].y,
-      };
+  // 2. Place NEW entity nodes via BFS from already-positioned anchors:
+  //    - Outgoing neighbors (anchor -> newNode, e.g. wallet -> tx or tx -> output) go to the RIGHT
+  //    - Incoming neighbors (newNode -> anchor, e.g. tx -> wallet or input -> tx) go to the LEFT
+  //    Multi-wave BFS ensures `input -> tx -> output` chains lay out cleanly left-to-right regardless of node array order.
+  const unplaced = new Set(params.nodes.filter((n) => !hidden.has(n.id) && !out[n.id]).map((n) => n.id));
+  const COL_GAP = 96;
+  const ROW_GAP = 30;
+
+  let progressed = true;
+  while (progressed && unplaced.size > 0) {
+    progressed = false;
+    for (const id of Array.from(unplaced)) {
+      const node = nodeById.get(id);
+      if (!node) {
+        unplaced.delete(id);
+        continue;
+      }
+      const h = estimateEntityCardHeight(node.kind);
+      const outEdge = params.edges.find((e) => e.target === id && out[e.source]);
+      const inEdge = !outEdge ? params.edges.find((e) => e.source === id && out[e.target]) : undefined;
+
+      if (outEdge) {
+        const anchor = out[outEdge.source];
+        const desired = { x: anchor.x + CARD_DIMS.entity.w + COL_GAP, y: anchor.y };
+        const spot = findFreeSpot(desired, CARD_DIMS.entity.w, h, occupied, ROW_GAP, 8, 'vertical');
+        register(id, spot, CARD_DIMS.entity.w, h);
+        unplaced.delete(id);
+        progressed = true;
+      } else if (inEdge) {
+        const anchor = out[inEdge.target];
+        const desired = { x: anchor.x - CARD_DIMS.entity.w - COL_GAP, y: anchor.y };
+        const spot = findFreeSpot(desired, CARD_DIMS.entity.w, h, occupied, ROW_GAP, 8, 'vertical-left');
+        register(id, spot, CARD_DIMS.entity.w, h);
+        unplaced.delete(id);
+        progressed = true;
+      }
     }
-    const spot = findFreeSpot(desired, CARD_DIMS.entity.w, CARD_DIMS.entity.h, occupied, 24, 8, 'vertical');
-    register(n.id, spot, CARD_DIMS.entity.w, CARD_DIMS.entity.h);
+  }
+
+  // Remaining disconnected new entities (not linked to any already-placed anchor)
+  for (const id of Array.from(unplaced)) {
+    const node = nodeById.get(id);
+    if (!node) continue;
+    const h = estimateEntityCardHeight(node.kind);
+    const desired = fallback[id] ?? { x: 80, y: 80 };
+    const spot = findFreeSpot(desired, CARD_DIMS.entity.w, h, occupied, ROW_GAP, 8, 'vertical');
+    register(id, spot, CARD_DIMS.entity.w, h);
   }
 
   // 3. Place NEW result cards stacked cleanly vertically beside/below their parent entity
@@ -1179,31 +1241,33 @@ export function resolvePositionsWithoutOverlap(params: {
     if (hidden.has(r.id) || out[r.id]) continue;
     const existingSibling = params.resultCards.find((other) => other.entityId === r.entityId && out[other.id]);
     const parentPos = out[r.entityId];
+    const parentKind = nodeById.get(r.entityId)?.kind ?? '';
+    const parentH = estimateEntityCardHeight(parentKind);
     const hasChildEntities = params.edges.some((e) => e.source === r.entityId && out[e.target]);
     const desired = existingSibling
       ? { x: out[existingSibling.id].x, y: out[existingSibling.id].y }
       : parentPos
         ? hasChildEntities
-          ? { x: parentPos.x, y: parentPos.y + CARD_DIMS.entity.h + 52 }
+          ? { x: parentPos.x, y: parentPos.y + parentH + 52 }
           : { x: parentPos.x + CARD_DIMS.entity.w + 88, y: Math.max(40, parentPos.y - 60) }
         : (fallback[r.id] ?? { x: 440, y: 80 });
     const spot = findFreeSpot(
       desired,
-      CARD_DIMS.result.w,
+      344,
       CARD_DIMS.result.h,
       occupied,
       hasChildEntities ? 28 : 40,
       hasChildEntities ? 3 : 4,
       hasChildEntities ? 'horizontal' : 'vertical',
     );
-    register(r.id, spot, CARD_DIMS.result.w, CARD_DIMS.result.h);
+    register(r.id, spot, 344, CARD_DIMS.result.h);
   }
 
   // 4. Place NEW map cards cleanly right beside their source card
   for (const m of params.allMaps) {
     if (hidden.has(m.id) || out[m.id]) continue;
     const parentPos = m.sourceNodeId ? out[m.sourceNodeId] : undefined;
-    const parentW = m.sourceNodeId?.startsWith('res-') ? CARD_DIMS.result.w : CARD_DIMS.entity.w;
+    const parentW = m.sourceNodeId?.startsWith('res-') ? 344 : CARD_DIMS.entity.w;
     const desired = parentPos
       ? { x: parentPos.x + parentW + 48, y: parentPos.y }
       : (fallback[m.id] ?? { x: m.x ?? 820, y: m.y ?? 120 });
@@ -1214,9 +1278,10 @@ export function resolvePositionsWithoutOverlap(params: {
   // 5. Place NEW notes cleanly without overlap
   for (const note of params.notes) {
     if (hidden.has(note.id) || out[note.id]) continue;
+    const sz = estimateNoteCardSize(note);
     const desired = fallback[note.id] ?? { x: note.x, y: note.y };
-    const spot = findFreeSpot(desired, CARD_DIMS.note.w, CARD_DIMS.note.h, occupied, 36, 4, 'horizontal');
-    register(note.id, spot, CARD_DIMS.note.w, CARD_DIMS.note.h);
+    const spot = findFreeSpot(desired, sz.w, sz.h, occupied, 36, 4, 'horizontal');
+    register(note.id, spot, sz.w, sz.h);
   }
 
   return out;

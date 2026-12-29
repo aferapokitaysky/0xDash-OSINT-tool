@@ -1,13 +1,6 @@
 import { createHash } from 'node:crypto';
 
-const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
-async function readBoundedJson(response: Response, label: string): Promise<unknown> {
-  const len = Number(response.headers?.get('content-length') ?? 0);
-  if (Number.isFinite(len) && len > MAX_RESPONSE_BYTES) throw new Error(`${label}: ответ превышает лимит 8 МБ`);
-  const text = await response.text();
-  if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) throw new Error(`${label}: ответ превышает лимит 8 МБ`);
-  return JSON.parse(text) as unknown;
-}
+import { readJsonLimited } from '../../common/read-json-limited';
 
 export type TronStream = 'native' | 'token';
 export interface TronPage {
@@ -30,7 +23,7 @@ export async function fetchTronPage(address: string, stream: TronStream, cursor:
     signal: AbortSignal.timeout(20_000),
   });
   if (!response.ok) throw new Error(`TronGrid HTTP ${response.status}`);
-  const payload: unknown = await readBoundedJson(response, 'TronGrid');
+  const payload: unknown = await readJsonLimited(response, 'TronGrid');
   if (!payload || typeof payload !== 'object') throw new Error('Некорректный ответ TronGrid');
   const result = payload as { success?: boolean; data?: unknown; meta?: { fingerprint?: unknown } };
   if (result.success === false || !Array.isArray(result.data)) throw new Error('TronGrid не вернул список транзакций');
