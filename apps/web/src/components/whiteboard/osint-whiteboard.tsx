@@ -2520,10 +2520,11 @@ export function OsintWhiteboard({
               const fresh = await api.graph(investigation.id);
               syncOverlayFromServer(fresh);
               queryClient.setQueryData(['graph', investigation.id], fresh);
+              queryClient.invalidateQueries({ queryKey: ['investigation', investigation.id] });
             } catch {
               onRefresh();
             }
-            showToast('AI-ассистент обновил доску', 'success');
+            showToast('Доска синхронизирована с AI-ассистентом', 'success');
           })();
         }}
         onClose={() => setAiOpen(false)}
@@ -3027,45 +3028,24 @@ export function OsintWhiteboard({
             )}
           </svg>
 
-          {/* 0. Cluster Badges & Subtle Multi-Card Grouping (cards themselves carry the cluster tint) */}
+          {/* 0. Cluster Badges (cards themselves carry the cluster tint & downstream propagation) */}
           {clusters.map((cluster) => {
             const members = cluster.cardIds.map((cid) => geometries[cid]).filter(Boolean);
             if (members.length === 0) return null;
-            const isMulti = members.length > 1;
-            const pad = isMulti ? 18 : 0;
-            const x = Math.min(...members.map((m) => m.x)) - pad;
-            const y = Math.min(...members.map((m) => m.y)) - (isMulti ? pad + 14 : 26);
-            const maxX = Math.max(...members.map((m) => m.x + m.w)) + pad;
-            const maxY = Math.max(...members.map((m) => m.y + m.h)) + pad;
+            // Anchor badge directly above the topmost-leftmost card of the cluster (no blurry outer box around cards)
+            const anchor = members.reduce((best, cur) =>
+              cur.y < best.y - 24 || (Math.abs(cur.y - best.y) <= 24 && cur.x < best.x) ? cur : best,
+            );
+            const x = anchor.x;
+            const y = anchor.y - 28;
             return (
               <div
                 key={cluster.id}
-                style={
-                  isMulti
-                    ? {
-                        left: x,
-                        top: y,
-                        width: maxX - x,
-                        height: maxY - y,
-                        borderColor: `${cluster.color}44`,
-                      }
-                    : {
-                        left: x,
-                        top: y,
-                      }
-                }
-                className={
-                  isMulti
-                    ? 'pointer-events-none absolute rounded-2xl border border-dashed z-0'
-                    : 'pointer-events-none absolute z-20'
-                }
+                style={{ left: x, top: y }}
+                className="pointer-events-none absolute z-20"
               >
                 <div
-                  className={
-                    isMulti
-                      ? 'pointer-events-auto absolute -top-3.5 left-3 flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow'
-                      : 'pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow'
-                  }
+                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow-md whitespace-nowrap"
                   style={{
                     backgroundColor: '#17171c',
                     borderColor: `${cluster.color}99`,
@@ -3075,7 +3055,7 @@ export function OsintWhiteboard({
                     type="button"
                     onClick={() => cycleClusterColor(cluster.id)}
                     title="Сменить цвет кластера и всех дочерних блоков"
-                    className="h-2.5 w-2.5 rounded-full ring-1 ring-white/30 transition hover:scale-125"
+                    className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/30 transition hover:scale-125"
                     style={{ backgroundColor: cluster.color }}
                   />
                   {aiCreatedSet.has(cluster.id) && (
@@ -3083,7 +3063,12 @@ export function OsintWhiteboard({
                       <GeminiStarIcon className="h-3 w-3" />
                     </span>
                   )}
-                  <span>{cluster.name}</span>
+                  <span className="max-w-[260px] truncate">{cluster.name}</span>
+                  {members.length > 1 && (
+                    <span className="rounded-full bg-white/[0.08] px-1.5 py-0 text-[9.5px] font-mono text-zinc-300">
+                      {members.length}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => removeCluster(cluster.id)}

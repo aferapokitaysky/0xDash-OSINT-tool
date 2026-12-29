@@ -883,7 +883,12 @@ class OxDashToolkit:
             "maps": maps[:20],
         }
 
-    async def _mark_ai_created(self, item_ids: list[str], persistable: dict[str, Any] | None = None) -> None:
+    async def _mark_ai_created(
+        self,
+        item_ids: list[str],
+        persistable: dict[str, Any] | None = None,
+        assign_positions: bool = False,
+    ) -> None:
         clean = [str(i).strip() for i in item_ids if str(i).strip()]
         if not clean:
             return
@@ -895,6 +900,13 @@ class OxDashToolkit:
         data = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
         existing = list(data.get("aiCreatedIds") or []) if isinstance(data.get("aiCreatedIds"), list) else []
         data["aiCreatedIds"] = list(dict.fromkeys([*existing, *clean]))
+        if assign_positions:
+            positions = dict(data.get("positions") or {}) if isinstance(data.get("positions"), dict) else {}
+            for cid in clean:
+                if cid not in positions:
+                    x, y = compute_free_note_position(data, card_w=270.0, card_h=124.0, padding=48.0)
+                    positions[cid] = {"x": x, "y": y}
+                    data["positions"] = positions
         await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=data)
 
     async def add_entity_to_board(self, kind: str, value: str, notes: str = "") -> dict[str, Any]:
@@ -918,7 +930,7 @@ class OxDashToolkit:
         entity = created.get("entity") if isinstance(created, dict) and isinstance(created.get("entity"), dict) else created
         ent_id = entity.get("id") if isinstance(entity, dict) else None
         if ent_id:
-            await self._mark_ai_created([str(ent_id)])
+            await self._mark_ai_created([str(ent_id)], assign_positions=True)
         return {
             "ok": True,
             "entityId": ent_id,
@@ -1245,6 +1257,21 @@ class OxDashToolkit:
         clean_color = raw_color if _SAFE_HEX_COLOR_RE.match(raw_color) else "#6c8cd5"
 
         graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        valid_ids: set[str] = set()
+        if isinstance(graph, dict):
+            for n in graph.get("nodes") or []:
+                if isinstance(n, dict) and n.get("id"):
+                    valid_ids.add(str(n["id"]))
+            for n in graph.get("notes") or []:
+                if isinstance(n, dict) and n.get("id"):
+                    valid_ids.add(str(n["id"]))
+            for m in graph.get("maps") or []:
+                if isinstance(m, dict) and m.get("id"):
+                    valid_ids.add(str(m["id"]))
+        if valid_ids:
+            clean_ids = [cid for cid in clean_ids if cid in valid_ids]
+        if not clean_ids:
+            raise ValueError("None of the provided card_ids exist on the current investigation board")
         persistable = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
         clusters = list(persistable.get("clusters") or []) if isinstance(persistable.get("clusters"), list) else []
 

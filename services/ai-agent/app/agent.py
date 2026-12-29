@@ -410,61 +410,97 @@ async def _run_generate_content_tool_loop(
     final_text = ""
     exhausted_with_calls = False
 
-    for iteration in range(1, capped_iterations + 1):
-        if iteration > 1:
-            await asyncio.sleep(0.35)
-        response, active_model = await _call_generate_content_resilient(
-            v1beta_client=v1beta_client,
-            active_model=active_model,
-            model_chain=model_chain,
-            contents=contents,
-            config=tool_cfg,
-            language=language,
-        )
-        fn_calls = list(getattr(response, "function_calls", None) or [])
-        if not fn_calls:
-            final_text = getattr(response, "text", "") or ""
-            exhausted_with_calls = False
-            break
-
-        exhausted_with_calls = True
-        candidates = getattr(response, "candidates", None) or []
-        if candidates and getattr(candidates[0], "content", None) is not None:
-            contents.append(candidates[0].content)
-
-        response_parts: list[Any] = []
-        for fc in fn_calls:
-            call_name = getattr(fc, "name", "") or ""
-            raw_args = getattr(fc, "args", None)
-            call_args = dict(raw_args) if isinstance(raw_args, dict) else {}
-            result = await toolkit.execute_tool(iteration, call_name, call_args)
-            response_parts.append(
-                genai_types.Part.from_function_response(
-                    name=call_name,
-                    response={"result": result},
-                )
+    try:
+        for iteration in range(1, capped_iterations + 1):
+            if iteration > 1:
+                await asyncio.sleep(0.35)
+            response, active_model = await _call_generate_content_resilient(
+                v1beta_client=v1beta_client,
+                active_model=active_model,
+                model_chain=model_chain,
+                contents=contents,
+                config=tool_cfg,
+                language=language,
             )
-        contents.append(genai_types.Content(role="user", parts=response_parts))
+            fn_calls = list(getattr(response, "function_calls", None) or [])
+            if not fn_calls:
+                final_text = getattr(response, "text", "") or ""
+                exhausted_with_calls = False
+                break
 
-    if exhausted_with_calls:
-        await asyncio.sleep(0.35)
-        synth_cfg = genai_types.GenerateContentConfig(
-            system_instruction=(
-                system_instruction
-                + "\n\nTool budget reached. Do NOT call any more tools. "
-                "Synthesize all gathered evidence into the final JSON response now."
-            ),
-            temperature=0.45,
+            exhausted_with_calls = True
+            candidates = getattr(response, "candidates", None) or []
+            if candidates and getattr(candidates[0], "content", None) is not None:
+                contents.append(candidates[0].content)
+
+            response_parts: list[Any] = []
+            for fc in fn_calls:
+                call_name = getattr(fc, "name", "") or ""
+                raw_args = getattr(fc, "args", None)
+                call_args = dict(raw_args) if isinstance(raw_args, dict) else {}
+                result = await toolkit.execute_tool(iteration, call_name, call_args)
+                response_parts.append(
+                    genai_types.Part.from_function_response(
+                        name=call_name,
+                        response={"result": result},
+                    )
+                )
+            contents.append(genai_types.Content(role="user", parts=response_parts))
+
+        if exhausted_with_calls:
+            await asyncio.sleep(0.35)
+            synth_cfg = genai_types.GenerateContentConfig(
+                system_instruction=(
+                    system_instruction
+                    + "\n\nTool budget reached. Do NOT call any more tools. "
+                    "Synthesize all gathered evidence into the final JSON response now."
+                ),
+                temperature=0.45,
+            )
+            final_resp, active_model = await _call_generate_content_resilient(
+                v1beta_client=v1beta_client,
+                active_model=active_model,
+                model_chain=model_chain,
+                contents=contents,
+                config=synth_cfg,
+                language=language,
+            )
+            final_text = getattr(final_resp, "text", "") or ""
+    except GeminiQuotaExhaustedError:
+        if not toolkit.actions:
+            raise
+        done_lines = "\n".join(
+            f"- {a.get('summary') or a.get('tool')}"
+            for a in toolkit.actions
+            if a.get("ok")
         )
-        final_resp, active_model = await _call_generate_content_resilient(
-            v1beta_client=v1beta_client,
-            active_model=active_model,
-            model_chain=model_chain,
-            contents=contents,
-            config=synth_cfg,
-            language=language,
+        if language.lower().startswith("ru"):
+            partial_summary = (
+                f"Выполнил {len(toolkit.actions)} шаг(ов) и обновил доску, но далее Google Gemini API "
+                "временно ограничил частоту запросов (HTTP 429). Все созданные блоки, связи и кластеры уже сохранены на доске — "
+                "подождите 30 секунд и попросите продолжить, если нужно углубить анализ."
+            )
+            partial_md = f"## Выполненные действия до лимита API\n\n{done_lines or '- Изменения применены на доске.'}"
+        else:
+            partial_summary = (
+                f"Completed {len(toolkit.actions)} step(s) and updated the board before Google Gemini API "
+                "rate limit (HTTP 429) paused further turns. All created blocks, links, and clusters are saved on the board."
+            )
+            partial_md = f"## Actions completed before API rate limit\n\n{done_lines or '- Board changes saved.'}"
+        final_text = json.dumps(
+            {
+                "summary": partial_summary,
+                "hypotheses": [],
+                "contradictions": [],
+                "nextSteps": [
+                    "Продолжить расследование по новым карточкам на доске"
+                    if language.lower().startswith("ru")
+                    else "Continue investigating the newly created board cards"
+                ],
+                "reportMarkdown": partial_md,
+            },
+            ensure_ascii=False,
         )
-        final_text = getattr(final_resp, "text", "") or ""
 
     return final_text, active_model
 

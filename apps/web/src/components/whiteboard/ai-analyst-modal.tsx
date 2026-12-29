@@ -608,6 +608,8 @@ export function AiAnalystModal({
         persistChatToDb(next, interactionId);
         return next;
       });
+      // Refresh board in case the agent already created entities/clusters before failing
+      onBoardMutated?.();
     },
   });
 
