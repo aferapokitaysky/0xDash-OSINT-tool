@@ -295,6 +295,7 @@ export function OsintWhiteboard({
   const [pivotBusyId, setPivotBusyId] = useState<string | null>(null);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [activeLayoutMode, setActiveLayoutMode] = useState<'tree-down' | 'cascade' | 'tidy' | 'radial' | 'cluster'>('tree-down');
+  const [appliedLayoutFlow, setAppliedLayoutFlow] = useState<'auto' | 'horizontal' | 'vertical'>('auto');
   const [view3DOpen, setView3DOpen] = useState(false);
   const [globalMapOpen, setGlobalMapOpen] = useState(false);
   const [seenMapKeys, setSeenMapKeys] = useState<string[]>(() => {
@@ -792,34 +793,110 @@ export function OsintWhiteboard({
     return map;
   }, [graph.nodes, hiddenIds, resultCards, allMaps, notes, resolvedPositions]);
 
-  // All edges
+  // All edges — схлопываем дубликаты и встречные рёбра (A↔B) в одну чистую однонаправленную стрелку
   const allEdges = useMemo(() => {
-    const list: Array<{ id: string; source: string; target: string; label?: string; manual?: boolean; sourceName?: string }> = [];
+    type RawEdge = { id: string; source: string; target: string; label?: string; manual?: boolean; sourceName?: string; fixedDir?: boolean };
+    const raw: RawEdge[] = [];
     for (const e of graph.edges) {
-      if (geometries[e.source] && geometries[e.target]) {
-        list.push({ id: e.id || `${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation.replaceAll('_', ' '), sourceName: e.sourceName });
+      if (geometries[e.source] && geometries[e.target] && e.source !== e.target) {
+        raw.push({ id: e.id || `${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation.replaceAll('_', ' '), sourceName: e.sourceName });
       }
     }
     for (const r of resultCards) {
       if (geometries[r.entityId] && geometries[r.id]) {
-        list.push({ id: `edge-${r.id}`, source: r.entityId, target: r.id });
+        raw.push({ id: `edge-${r.id}`, source: r.entityId, target: r.id, fixedDir: true });
       }
     }
     for (const m of allMaps) {
       if (m.sourceNodeId && geometries[m.sourceNodeId] && geometries[m.id]) {
-        list.push({ id: `edge-${m.id}`, source: m.sourceNodeId, target: m.id });
+        raw.push({ id: `edge-${m.id}`, source: m.sourceNodeId, target: m.id, fixedDir: true });
       }
     }
     for (const e of manualEdges) {
-      if (geometries[e.source] && geometries[e.target]) {
-        list.push({ id: e.id || `m-${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation, manual: true, sourceName: e.sourceName });
+      if (geometries[e.source] && geometries[e.target] && e.source !== e.target) {
+        raw.push({ id: e.id || `m-${e.source}-${e.target}`, source: e.source, target: e.target, label: e.relation, manual: true, sourceName: e.sourceName });
       }
     }
-    return list;
-  }, [graph.edges, resultCards, allMaps, manualEdges, geometries]);
 
-  const edgeFlow = activeLayoutMode === 'tree-down' ? 'vertical' : activeLayoutMode === 'cascade' ? 'horizontal' : 'auto';
-  const edgeRoutes = useMemo(() => routeBoardEdges(allEdges, geometries, edgeFlow), [allEdges, geometries, edgeFlow]);
+    const byPair = new Map<string, RawEdge[]>();
+    for (const e of raw) {
+      const pairKey = e.source < e.target ? `${e.source}::${e.target}` : `${e.target}::${e.source}`;
+      const bucket = byPair.get(pairKey);
+      if (bucket) bucket.push(e);
+      else byPair.set(pairKey, [e]);
+    }
+
+    const list: Array<{ id: string; source: string; target: string; label?: string; manual?: boolean; sourceName?: string }> = [];
+    for (const group of Array.from(byPair.values())) {
+      const first = group[0];
+      let source = first.source;
+      let target = first.target;
+
+      // Ориентируем единую стрелку строго в одном направлении по геометрии раскладки (слева→направо или сверху→вниз)
+      if (!group.some((g) => g.fixedDir)) {
+        const ga = geometries[source];
+        const gb = geometries[target];
+        if (ga && gb) {
+          const acx = ga.x + ga.w / 2;
+          const acy = ga.y + ga.h / 2;
+          const bcx = gb.x + gb.w / 2;
+          const bcy = gb.y + gb.h / 2;
+          const horizGap = Math.max(gb.x - (ga.x + ga.w), ga.x - (gb.x + gb.w));
+          const vertGap = Math.max(gb.y - (ga.y + ga.h), ga.y - (gb.y + gb.h));
+
+          let swap = false;
+          if (appliedLayoutFlow === 'vertical' && vertGap >= 32) {
+            swap = acy > bcy;
+          } else if (appliedLayoutFlow === 'horizontal' && horizGap >= 32) {
+            swap = acx > bcx;
+          } else if (horizGap >= 32 && vertGap < 32) {
+            swap = acx > bcx;
+          } else if (vertGap >= 32 && horizGap < 32) {
+            swap = acy > bcy;
+          } else if (Math.abs(bcx - acx) >= Math.abs(bcy - acy)) {
+            swap = acx > bcx;
+          } else {
+            swap = acy > bcy;
+          }
+          if (swap) {
+            const tmp = source;
+            source = target;
+            target = tmp;
+          }
+        }
+      }
+
+      const labels = Array.from(
+        new Set(
+          group
+            .map((g) => g.label?.trim())
+            .filter((lbl): lbl is string => Boolean(lbl)),
+        ),
+      );
+      const mergedLabel =
+        labels.length === 0
+          ? undefined
+          : labels.length <= 2
+            ? labels.join(' · ')
+            : `${labels[0]} · ${labels[1]} +${labels.length - 2}`;
+
+      const hasManual = group.some((g) => g.manual);
+      const allCorrelator = group.every((g) => g.sourceName === 'correlator');
+      const primary = group.find((g) => g.manual) ?? first;
+
+      list.push({
+        id: primary.id,
+        source,
+        target,
+        label: mergedLabel,
+        manual: hasManual || undefined,
+        sourceName: allCorrelator ? 'correlator' : group.find((g) => g.sourceName && g.sourceName !== 'correlator')?.sourceName,
+      });
+    }
+    return list;
+  }, [graph.edges, resultCards, allMaps, manualEdges, geometries, appliedLayoutFlow]);
+
+  const edgeRoutes = useMemo(() => routeBoardEdges(allEdges, geometries, appliedLayoutFlow), [allEdges, geometries, appliedLayoutFlow]);
 
   // Mutations
   const addEntityMut = useMutation({
@@ -2094,15 +2171,18 @@ export function OsintWhiteboard({
   function applyLayoutMode(mode: 'tree-down' | 'cascade' | 'radial' | 'cluster' | 'tidy') {
     setActiveLayoutMode(mode);
     if (mode === 'tree-down') {
+      setAppliedLayoutFlow('vertical');
       applyCascadeLayout('vertical');
       setLayoutMenuOpen(false);
       return;
     }
     if (mode === 'cascade') {
+      setAppliedLayoutFlow('horizontal');
       applyCascadeLayout('horizontal');
       setLayoutMenuOpen(false);
       return;
     }
+    setAppliedLayoutFlow('auto');
     if (mode === 'tidy') {
       tidyBoard();
       setLayoutMenuOpen(false);
