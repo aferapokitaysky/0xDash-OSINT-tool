@@ -3,7 +3,7 @@
 # Справочник REST API 0xDash
 
 Базовый префикс всех эндпоинтов: `/api/v1`.  
-Интерактивная OpenAPI / Swagger документация доступна по адресу `/api/docs`.
+Интерактивная OpenAPI / Swagger документация доступна по адресу `/api/docs` (в dev-режиме).
 
 Все защищённые маршруты требуют заголовок `Authorization: Bearer <accessToken>` и проверяются через RBAC (`ADMIN`, `ANALYST`, `VIEWER`) и `AccessControlService`.
 
@@ -30,39 +30,81 @@
 
 | Метод | Путь | Роли | Описание |
 |---|---|---|---|
-| `GET` | `/investigations` | All | Список доступных досок с счётчиками сущностей/улик |
+| `GET` | `/investigations` | All | Список доступных досок со счётчиками сущностей и улик |
 | `POST` | `/investigations` | ADMIN, ANALYST | Создание новой доски (`title`, `description`, `tags`) |
-| `GET` | `/investigations/:id` | All | Детали доски |
-| `PATCH` | `/investigations/:id` | ADMIN, ANALYST | Переименование, обновление описания, тегов папок/избранного (`folder:*`, `fav`) и статуса |
+| `GET` | `/investigations/:id` | All | Детали расследования |
+| `PATCH` | `/investigations/:id` | ADMIN, ANALYST | Переименование, описание, теги папок/избранного (`folder:*`, `fav`), статус |
 | `DELETE` | `/investigations/:id` | ADMIN, ANALYST | Удаление доски |
 | `GET` | `/investigations/:id/entities` | All | Список сущностей, привязанных к доске |
 | `POST` | `/investigations/:id/entities` | ADMIN, ANALYST | Создание/привязка сущности (`kind`, `value`, `notes`) |
 | `DELETE` | `/investigations/:id/entities/:entityId` | ADMIN, ANALYST | Отвязка сущности от доски |
-| `GET` | `/investigations/:id/graph` | All | Полный граф доски: узлы (с дедуплицированными `results` и `findings` для корневых и связанных узлов), рёбра и сохранённый оверлей (`positions`, `notes`, `maps`, `manualEdges`, `clusters`, `strokes`, `snapshots`) |
+| `GET` | `/investigations/:id/graph` | All | Полный граф доски: узлы (с дедуплицированными `results` и `findings`), рёбра и оверлей (`positions`, `notes`, `maps`, `manualEdges`, `clusters`, `strokes`, `snapshots`) |
+| `GET` | `/investigations/:id/graph/computed` | All | Серверно вычисленные метрики графа |
 | `POST` | `/investigations/:id/graph` | ADMIN, ANALYST | Сохранение состояния оверлея доски |
 | `GET` | `/investigations/:id/timeline` | All | Хронология событий расследования |
-| `GET` | `/investigations/:id/correlations` | All | Кросс-кейс корреляции: в каких других доступных досках встречаются сущности этой доски |
-| `POST` | `/investigations/:id/pivot/:entityId` | ADMIN, ANALYST | Pivot Playbook: постановка в очередь обогащения сущности и её ближайших соседей (до 5 узлов) |
+| `GET` | `/investigations/:id/correlations` | All | Кросс-кейс корреляции: пересечения сущностей с другими доступными досками |
+| `POST` | `/investigations/:id/correlate-hidden` | ADMIN, ANALYST | Поиск скрытых и косвенных связей между объектами доски |
+| `POST` | `/investigations/:id/cleanup` | ADMIN, ANALYST | Smart Cleanup: очистка пустых, шумных или дублирующихся узлов |
+| `POST` | `/investigations/:id/pivot/:entityId` | ADMIN, ANALYST | Pivot: постановка в очередь обогащения сущности и её ближайших соседей |
+| `POST` | `/investigations/:id/crypto/trace` | ADMIN, ANALYST | Трассировка криптопереводов (`entityId`, `chain`, `direction`, `depth` 1–3, `minAmount`, `limit`, `stopAtKnown`) с авто-привязкой связанных кошельков |
 
 ---
 
-## Сущности и OSINT-провайдеры (`/api/v1/entities`, `/api/v1/providers`)
+## Сущности, провайдеры и плейбуки (`/api/v1/entities`, `/api/v1/providers`, `/api/v1/playbooks`)
 
 | Метод | Путь | Роли | Описание |
 |---|---|---|---|
 | `GET` | `/entities` | All | Кросс-кейс реестр сущностей (опционально `?investigationId=`) |
 | `GET` | `/entities/:id` | All | Полное досье сущности (результаты, риски, входящие/исходящие связи) |
-| `POST` | `/entities/:id/enrichments` | ADMIN, ANALYST | Запуск OSINT-проверки (тело `{ providers?: string[] }` — все или выбранные провайдеры) |
-| `GET` | `/providers` | All | Список всех 24 провайдеров с их статусом `enabled` и поддерживаемыми типами |
+| `POST` | `/entities/:id/enrichments` | ADMIN, ANALYST | Запуск OSINT-проверки (`{ providers?: string[] }`) |
+| `GET` | `/enrichments/:jobId` | All | Статус фоновой задачи обогащения BullMQ |
+| `GET` | `/providers` | All | Список всех 48 провайдеров, их статус `enabled` и поддерживаемые типы |
+| `DELETE` | `/providers/:name/key` | ADMIN, ANALYST | Удаление сохранённого пользовательского API-ключа провайдера |
+| `GET` | `/playbooks` | All | Список доступных OSINT-плейбуков (пошаговых сценариев) |
+| `POST` | `/playbooks/investigations/:investigationId/run` | ADMIN, ANALYST | Запуск выбранного плейбука по сущности в рамках расследования |
 
 ---
 
-## Улики, файловый OSINT и аудит (`/api/v1/investigations/:id/evidence`, `/api/v1/activity`)
+## AI-аналитик и автономный агент (`/api/v1/ai`)
+
+| Метод | Путь | Роли | Описание |
+|---|---|---|---|
+| `GET` | `/ai/status` | All | Статус подключения к `services/ai-agent`, активный провайдер (Gemini/Ollama) и модель |
+| `GET` | `/ai/models` | All | Список доступных LLM-моделей |
+| `POST` | `/ai/models/probe` | ADMIN, ANALYST | Проверка и сохранение конфигурации модели / API-ключа |
+| `DELETE` | `/ai/config` | ADMIN, ANALYST | Сброс пользовательской конфигурации AI к настройкам по умолчанию |
+| `POST` | `/ai/investigations/:id/analyze` | ADMIN, ANALYST | Быстрый AI-анализ текущего графа и закреплённых карточек |
+| `POST` | `/ai/investigations/:id/agent` | ADMIN, ANALYST | Запуск автономного AI-агента (до 16 итераций, инструменты доски, возврат сводки и `nextSteps`) |
+
+---
+
+## Мониторинг кошельков и Watchlists (`/api/v1/investigations/:id/wallet-monitors`, `/api/v1/watchlists`, `/api/v1/alerts`)
+
+| Метод | Путь | Роли | Описание |
+|---|---|---|---|
+| `POST` | `/investigations/:investigationId/wallet-monitors` | ADMIN, ANALYST | Постановка криптокошелька на мониторинг транзакций |
+| `GET` | `/investigations/:investigationId/wallet-monitors` | All | Список отслеживаемых кошельков на доске |
+| `GET` | `/investigations/:investigationId/wallet-monitors/:monitorId/transfers` | All | Лента зафиксированных переводов по отслеживаемому кошельку |
+| `DELETE` | `/investigations/:investigationId/wallet-monitors/:monitorId` | ADMIN, ANALYST | Остановка мониторинга кошелька |
+| `GET` | `/watchlists` | All | Список всех Watchlists пользователя |
+| `POST` | `/watchlists` | ADMIN, ANALYST | Создание нового Watchlist |
+| `PATCH` | `/watchlists/:id` | ADMIN, ANALYST | Редактирование Watchlist |
+| `DELETE` | `/watchlists/:id` | ADMIN, ANALYST | Удаление Watchlist |
+| `GET` | `/alerts` | All | Лента сработавших алертов мониторинга |
+| `PATCH` | `/alerts/:id` | ADMIN, ANALYST | Обновление статуса алерта (прочитан / закрыт) |
+
+---
+
+## Улики, файловый OSINT, поиск и аудит
 
 | Метод | Путь | Роли | Описание |
 |---|---|---|---|
 | `GET` | `/investigations/:id/evidence` | All | Список загруженных улик по доске |
 | `POST` | `/investigations/:id/evidence/files` | ADMIN, ANALYST | Асинхронная загрузка файла-улики в очередь `file-analysis` |
-| `POST` | `/investigations/:id/file-intel` | ADMIN, ANALYST | Синхронный OSINT-анализ файла (`multipart/form-data`, до 10 МБ): SHA-256/MD5, JPEG EXIF+GPS, PNG, PDF, DOCX/XLSX/PPTX + привязка `HASH`-сущности |
+| `POST` | `/investigations/:id/file-intel` | ADMIN, ANALYST | Синхронный OSINT-анализ файла (`multipart/form-data`, до 10 МБ): SHA-256/MD5, EXIF+GPS, PNG, PDF, DOCX/XLSX/PPTX |
+| `GET` | `/evidence/:id` | All | Детали отдельной улики |
+| `POST` | `/evidence/:id/analyze` | ADMIN, ANALYST | Повторный запуск анализа файла-улики |
+| `GET` | `/search` | All | Полнотекстовый поиск OpenSearch по сущностям, расследованиям и результатам |
+| `POST` | `/search/reindex` | ADMIN | Полная переиндексация OpenSearch |
 | `GET` | `/activity` | All | Глобальный журнал аудита действий пользователя |
-| `GET` | `/health` | Public | Проверка готовности API и подключений |
+| `GET` | `/health` | Public | Проверка готовности API, БД и Redis |

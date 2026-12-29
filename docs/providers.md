@@ -1,55 +1,106 @@
 **[Русский](providers.md) · [🇺🇦 Українська](providers.uk.md) · [🇬🇧 English](providers.en.md)**
 
-# Каталог OSINT-провайдеров 0xDash
+# Каталог OSINT-провайдеров 0xDash (48 модулей)
 
-В **0xDash** зарегистрировано **33 OSINT-провайдера**: **30 работают сразу из коробки без API-ключей** и **3 дополнительных** активируются при указании бесплатных ключей в `.env`.
+В **0xDash** реализовано **48 OSINT-провайдеров** (`apps/api/src/modules/providers/integrations/`). Подавляющее большинство работает **бесплатно из коробки без API-ключей**, а дополнительные коммерческие/CLI-провайдеры подключаются через `.env` или страницу **`/settings`**.
 
-## Бесплатные провайдеры (без API-ключей — 30 шт.)
+---
 
-| ID провайдера | Название | Поддерживаемые типы | Источник / механизм | Что возвращает |
-|---|---|---|---|---|
-| `dns` | DNS Records | `DOMAIN` | Node DNS (`A`, `AAAA`, `MX`, `NS`, `TXT`) | IP-адреса (связанные `IP`), почтовые серверы, NS, TXT |
-| `whois` | WHOIS Lookup | `DOMAIN`, `IP` | TCP/RDAP WHOIS | Регистратор, владелец, диапазоны, контакты |
-| `rdap-whois` | RDAP Deep WHOIS (JSON) | `DOMAIN`, `IP` | `rdap.org` | Даты регистрации/истечения, статусы, NS, регистратор (`COMPANY`), email (`EMAIL`) |
-| `shodan` | Shodan InternetDB | `IP` | `internetdb.shodan.io` (бесплатно) | Открытые порты, хостнеймы, CPE, CVE-уязвимости, теги |
-| `ip-geo` | GeoIP / ASN Location | `IP` | `ipwho.is` | Страна, город, `latitude`/`longitude` (**авто-карта 2D/3D**), ISP, ASN (`ASN`), организация (`COMPANY`) |
-| `bgp-asn` | BGP / ASN & Prefix Recon | `IP` | `stat.ripe.net` (RIPEstat) | ASN, анонсируемый префикс, подсети, владелец (`COMPANY`), abuse-контакты (`EMAIL`) |
-| `port-scan` | Открытые порты (Nmap / TCP) | `IP`, `DOMAIN` | Прямой TCP connect (21 топ-порт, SSRF-guard) | Открытые порты и сервисы (SSH, HTTP/S, RDP, SMB, MySQL, PG, Redis) + риск-сигналы |
-| `vpn-proxy-tor` | VPN, прокси, Tor, хостинг | `IP` | `ip-api.com` + `dnsel.torproject.org` | Флаги `is_tor_exit`, `is_vpn_or_proxy`, `is_hosting`, `is_mobile`, PTR, ISP |
-| `dnsbl-blacklist` | DNSBL / RBL Блеклисты | `IP` | 8 публичных DNSBL зон | Проверка IP в Spamhaus ZEN, Barracuda, SpamCop, SORBS, UCEPROTECT, CBL, PSBL, NixSpam |
-| `ssl-cert` | SSL/TLS Certificate Inspector | `DOMAIN`, `IP`, `URL` | Прямой TLS handshake (SSRF-guard) | SAN-домены (связанные `DOMAIN`), издатель, срок действия, SHA-256 отпечаток, самоподписанный/просроченный |
-| `http-headers` | HTTP & Security Headers | `DOMAIN`, `URL` | Прямой HTTP GET (SSRF-guard, ручные редиректы) | HTTP-статус, `Title`, `Server`, `X-Powered-By`, наличие `HSTS`/`CSP`/`XFO`/`XCTO` |
-| `web-tech-trackers` | Скриншот + Tech Stack & Трекеры | `DOMAIN`, `URL` | HTML-анализ (SSRF-guard) + Microlink screenshot | **Скриншот сайта**, стек технологий (Cloudflare, Nginx, Next.js, WP и др.), **Reverse Analytics ID** (`UA-`, `G-`, `GTM-`, `YM-`, `ca-pub-`, `FB-` как связанные узлы) |
-| `crtsh` | Certificate Transparency | `DOMAIN` | `crt.sh` JSON API | Исторические поддомены из логов CT (связанные `DOMAIN`) |
-| `wayback` | Wayback Machine | `DOMAIN`, `URL` | `web.archive.org` CDX API | Первая/последняя дата архивации, число снимков, примеры URL |
-| `well-known-recon` | robots.txt / security.txt / OIDC | `DOMAIN`, `URL` | Пассивный HTTP GET (SSRF-guard) | Запрещённые пути `robots.txt`, URL из `sitemap.xml`, контакты `security.txt` (`EMAIL`), OIDC issuer |
-| `threat-intel` | Public Threat Intel | `DOMAIN`, `IP`, `URL`, `HASH` | `urlscan.io` + `abuse.ch` URLhaus | Малварь/фишинг совпадения, **скриншот urlscan**, сервер, ASN |
-| `email-intel` | Email Infrastructure & Pivot | `EMAIL` | DNS MX/TXT + Gravatar + GitHub | MX, SPF, DMARC, disposable, Gravatar (имя, локация, соцсети), **Email → Username pivot** |
-| `username-osint` | Username SOCMINT Scanner (25+ платформ) | `USERNAME` | 25 публичных API и верифицированных профилей | GitHub, GitLab, Telegram, Reddit, Bluesky, Keybase, HackerNews, DockerHub, npm, PyPI, Codeberg, Bitbucket, Codeforces, Chess.com, Lichess, Steam, Habr, Mastodon, TryHackMe, HackerOne, Medium, Linktree, Gravatar, VK, Dev.to |
-| `github-email-leak` | GitHub Commit Email Finder | `USERNAME` | `api.github.com` (профиль + public PushEvents) | Репозитории, имена авторов и **публичные email из коммитов** (связанные `EMAIL`) |
-| `crypto-blockchain` | Crypto Explorer (BTC/ETH/TRON/SOL) | `CRYPTO_WALLET` | Blockstream, Ethplorer, TronScan, Solana RPC | Баланс, число транзакций, токены, **граф контрагентов** (связанные `CRYPTO_WALLET`) |
-| `phone-intel` | Phone Number OSINT | `PHONE` | Офлайн ITU E.164 парсер | Нормализация E.164, страна/регион, прямые ссылки Telegram / WhatsApp / Viber |
-| `favicon-hash` | Favicon Hash (`mmh3` / Shodan) | `DOMAIN`, `URL` | Прямой fetch + MurmurHash3 (SSRF-guard) | `http.favicon.hash:<mmh3>`, SHA-256 (`HASH`) и поиск клонов/фишинга |
-| `typosquat-dnstwist` | Typosquatting / Двойники (dnstwist) | `DOMAIN` | DNS-пермутации и TLD-свопы | Активные фишинговые двойники домена (связанные `DOMAIN`) |
-| `reverse-ip-otx` | Reverse IP & AlienVault OTX | `IP`, `DOMAIN` | HackerTarget + OTX API | Соседние сайты на том же IP (`DOMAIN`), passive DNS, threat pulses |
-| `js-endpoint-miner` | JS Bundle & API / Cloud Miner | `DOMAIN`, `URL` | Пассивный парсинг HTML + JS (SSRF-guard) | `/api/` роуты, S3/GCS/Azure бакеты (`URL`), Telegram-ссылки, email (`EMAIL`) |
-| `malwarebazaar-threatfox` | MalwareBazaar & ThreatFox | `HASH`, `IP`, `DOMAIN`, `URL` | `abuse.ch` public APIs | Подтверждённые образцы малвари, C2-серверы, теги, семейства угроз |
-| `telegram-public` | Telegram Public Channel Parser | `USERNAME` | `t.me/s/<handle>` | Название, описание, подписчики, аватар, `@упоминания`, ссылки и криптокошельки из постов |
-| `gleif-company` | GLEIF LEI Реестр юрлиц | `COMPANY` | `api.gleif.org` v1 | LEI-код, юрисдикция, юридический адрес, статус, регистрационный номер |
-| `pgp-keyserver` | PGP Keyserver Lookup | `EMAIL`, `USERNAME` | Ubuntu HKP Keyserver | Отпечатки PGP-ключей и все привязанные UID email-адреса (`EMAIL`) |
-| `ens-resolver` | ENS / Web3 Name Resolver | `DOMAIN`, `CRYPTO_WALLET` | `api.ensideas.com` | Резолв `*.eth` ↔ `0x...` + аватар Web3-профиля |
+## 1. Инфраструктура, сеть и DNS
 
-## Дополнительные провайдеры (по API-ключу в `.env` — 3 шт.)
+| ID провайдера | Назначение и источники |
+|---|---|
+| `dns` | DNS-записи (`A`, `AAAA`, `MX`, `NS`, `TXT`) с авто-связыванием `IP` |
+| `whois` | Классический WHOIS для доменов и IP |
+| `rdap-whois` | Современный JSON RDAP (`rdap.org`): даты регистрации, статусы, NS, регистратор, контакты |
+| `ip-geo` | GeoIP / ASN локация (`ipwho.is`) — координаты автоматически строят 2D/3D карту |
+| `bgp-asn` | BGP / ASN & Prefix Recon через RIPEstat (`stat.ripe.net`): префиксы, владелец, abuse-контакты |
+| `bgpview-peeringdb` | Расширенный анализ ASN, пиринга и точек обмена трафиком (BGPView / PeeringDB) |
+| `shodan` | Shodan InternetDB (бесплатно): открытые порты, хостнеймы, CPE, CVE и теги |
+| `port-scan` | TCP Port Scan (Nmap-лайт, 21 популярный порт с SSRF-guard) + риск-сигналы |
+| `vpn-proxy-tor` | Детект Tor Exit Nodes (`dnsel.torproject.org`), VPN, Proxy и хостинг-провайдеров |
+| `dnsbl-blacklist` | Проверка IP по 8 публичным DNSBL/RBL блеклистам (Spamhaus ZEN, Barracuda, SpamCop, SORBS и др.) |
+| `ssl-cert` | Прямой TLS handshake: SAN-домены, издатель, срок действия, SHA-256 отпечаток |
+| `reverse-ip-otx` | Соседние домены на одном IP (Reverse IP) + Passive DNS и пульсы AlienVault OTX |
 
-| ID | Переменная `.env` | Поддерживаемые типы | Назначение |
+---
+
+## 2. Веб, технологии и пассивный рекон
+
+| ID провайдера | Назначение и источники |
+|---|---|
+| `http-headers` | HTTP-статус, `Title`, `Server`, `X-Powered-By`, аудит заголовков безопасности (`HSTS`, `CSP`, `XFO`, `XCTO`) |
+| `web-tech-trackers` | Скриншот сайта + Tech Stack Fingerprinting + **Reverse Analytics трекеры** (`UA-`, `G-`, `GTM-`, `YM-`, `ca-pub-`, `FB-`) |
+| `crtsh` | Поиск поддоменов в логах Certificate Transparency (`crt.sh`) |
+| `crtsh-history` | Исторический анализ выпущенных сертификатов и эволюции поддоменов |
+| `passive-subdomains` | Агрегированный пассивный поиск поддоменов из публичных источников |
+| `wayback` | Сводка архивных снимков Wayback Machine (`web.archive.org`) |
+| `wayback-urls` | Извлечение исторических URL и эндпоинтов из архивов Wayback |
+| `wayback-diff` | Сравнение изменений страниц во времени по снимкам Wayback |
+| `well-known-recon` | Пассивный сбор `robots.txt`, `sitemap.xml`, `/.well-known/security.txt` и `openid-configuration` |
+| `favicon-hash` | Вычисление `mmh3` (Shodan favicon hash) и SHA-256 для поиска фишинговых клонов |
+| `typosquat-dnstwist` | Генерация и DNS-проверка тайпосквоттинг-двойников домена |
+| `js-endpoint-miner` | Пассивный майнинг JS-бандлов: скрытые `/api/` маршруты, S3/GCS/Azure бакеты, Telegram и email |
+
+---
+
+## 3. Угрозы, уязвимости и утечки
+
+| ID провайдера | Назначение и источники |
+|---|---|
+| `threat-intel` | Public Threat Intel (`urlscan.io` + `abuse.ch` URLhaus) + скриншоты urlscan |
+| `malwarebazaar-threatfox` | Проверка хешей, IP, доменов и URL по базам малвари и C2 (`abuse.ch`) |
+| `nvd-cisa-kev` | Сопоставление найденных CVE с каталогом активно эксплуатируемых уязвимостей CISA KEV / NVD |
+| `breach-databases-all` | 1-click агрегатор бесплатных проверок утечек (XposedOrNot, LeakCheck, Hudson Rock, COMB, EmailRep, Psbdmp) |
+| `xposedornot-breach` | Проверка email по публичной базе инцидентов XposedOrNot |
+| `hudsonrock-stealer` | Проверка компрометации инфостилерами через публичный API Hudson Rock Cavalier |
+
+---
+
+## 4. SOCMINT, почта, телефоны и люди
+
+| ID провайдера | Назначение и источники |
+|---|---|
+| `username-osint` | **46-платформенный SOCMINT-сканер** (GitHub, GitLab, Telegram, TikTok, Instagram, X/Twitter, Reddit, VK, Steam, Habr, Bluesky и др.) + упоминания в поиске и 1-click Google Dorks |
+| `telegram-public` | Парсер публичных Telegram-каналов и профилей (`t.me/s/<handle>`): аватар, подписчики, `@упоминания`, ссылки, криптокошельки |
+| `github-email-leak` | Извлечение публичных репозиториев и email-адресов авторов из открытых коммитов GitHub |
+| `email-intel` | MX, SPF, DMARC, disposable-детектор, Gravatar и Email → Username pivot |
+| `pgp-keyserver` | Поиск открытых PGP-ключей и связанных UID-почт на HKP-серверах |
+| `phone-intel` | Офлайн ITU E.164 нормализация, страна/регион и быстрые ссылки Telegram / WhatsApp / Viber |
+| `person-public-intel` | Публичный OSINT-поиск упоминаний и связей по персонам |
+
+---
+
+## 5. Крипто, блокчейн и корпоративный OSINT
+
+| ID провайдера | Назначение и источники |
+|---|---|
+| `crypto-blockchain` | Мульчейн-анализ кошельков (**ETH, BNB, POL, ARB, BASE, OP, AVAX, BTC, TRX, SOL, TON**): баланс USD, число транзакций, ERC-20 токены, контрагенты |
+| `ens-resolver` | Двусторонний резолв Web3-имён (`*.eth` ↔ `0x...`) и аватаров |
+| `gleif-company` | Международный реестр юридических лиц GLEIF LEI: юрисдикция, адрес, статус |
+| `opensanctions-corp` | Проверка компаний и персон по открытым санкционным и PEP-спискам OpenSanctions |
+| `sec-edgar` | Поиск публичных отчётов и корпоративных регистраций в базе SEC EDGAR |
+
+---
+
+## 6. Дополнительные провайдеры (API-ключи / локальные CLI)
+
+Ключи можно задать в `.env` **или прямо в веб-интерфейсе на странице `/settings`** (сохраняются в БД и применяются без перезапуска):
+
+| ID провайдера | Переменная `.env` | Поддерживаемые типы | Назначение |
 |---|---|---|---|
-| `hibp` | `HIBP_API_KEY` | `EMAIL` | Have I Been Pwned (уведомления о публичных утечках) |
+| `hibp` | `HIBP_API_KEY` | `EMAIL` | Have I Been Pwned |
 | `virustotal` | `VIRUSTOTAL_API_KEY` | `DOMAIN`, `IP`, `URL`, `HASH` | Репутация и детекты VirusTotal |
 | `abuseipdb` | `ABUSEIPDB_API_KEY` | `IP` | Оценка злоупотреблений AbuseIPDB |
+| `etherscan` | `ETHERSCAN_API_KEY` | `CRYPTO_WALLET` | Расширенная история транзакций Ethereum |
+| `sherlock` | `SHERLOCK_EXECUTABLE` | `USERNAME` | Опциональный локальный CLI `sherlock-project` |
+| `holehe` | `HOLEHE_EXECUTABLE` | `EMAIL` | Опциональный локальный CLI `holehe` |
+
+---
 
 ## Как добавить свой провайдер
 
 1. Создайте файл `apps/api/src/modules/providers/integrations/<name>.provider.ts`, унаследовавшись от `BaseProvider` из `@osint/plugin-sdk`.
 2. Опишите `readonly meta: ProviderMetadata` (`name`, `displayName`, `supports`, `requiresApiKey`).
-3. Реализуйте `protected async query(ctx: ProviderRunContext): Promise<ProviderRunResult<any>>` (возвращайте `data`, при необходимости `relatedEntities` и `riskSignals`).
-4. Зарегистрируйте экземпляр в `apps/api/src/modules/providers/provider.registry.ts` — провайдер автоматически появится в API, на странице «Провайдеры» и в контекстном меню ПКМ на доске 0xDash.
+3. Реализуйте `protected async query(ctx: ProviderRunContext): Promise<ProviderRunResult<any>>` (возвращайте `data`, `relatedEntities` и `riskSignals`).
+4. Зарегистрируйте экземпляр в `apps/api/src/modules/providers/provider.registry.ts` — провайдер автоматически появится в API, `/settings`, ПКМ-меню доски и единой сводке отчётов.
