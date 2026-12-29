@@ -240,11 +240,14 @@ export function AiAnalystModal({
   }, [modelMenuOpen]);
 
   useEffect(() => {
+    if (!isResizing) return;
+    let latestWidth = paneWidth;
     function onMove(e: PointerEvent) {
       if (!resizeRef.current) return;
       const dx = e.clientX - resizeRef.current.startX;
       const maxW = Math.min(780, Math.max(420, window.innerWidth - 360));
       const next = Math.max(320, Math.min(maxW, resizeRef.current.origW + dx));
+      latestWidth = next;
       setPaneWidth(next);
     }
     function onUp() {
@@ -252,18 +255,21 @@ export function AiAnalystModal({
       resizeRef.current = null;
       setIsResizing(false);
       try {
-        window.localStorage.setItem(WIDTH_STORAGE_KEY, String(paneWidth));
+        window.localStorage.setItem(WIDTH_STORAGE_KEY, String(latestWidth));
       } catch {
         // ignore
       }
     }
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
-  }, [paneWidth]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isResizing]);
 
   function startResize(e: React.PointerEvent) {
     if (e.button !== 0) return;

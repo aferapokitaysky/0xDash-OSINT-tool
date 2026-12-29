@@ -910,6 +910,7 @@ export function Whiteboard3DModal({ nodes, edges, clusters, onFocusNode, onClose
                 <img
                   src={safeHttpUrl(selectedNode.meta?.avatarUrl)!}
                   alt={selectedNode.label}
+                  referrerPolicy="no-referrer"
                   className="h-10 w-10 rounded-full border border-white/15 object-cover"
                 />
                 <div className="min-w-0">
@@ -929,6 +930,7 @@ export function Whiteboard3DModal({ nodes, edges, clusters, onFocusNode, onClose
                 <img
                   src={safeHttpUrl(selectedNode.meta?.screenshotUrl)!}
                   alt={selectedNode.label}
+                  referrerPolicy="no-referrer"
                   className="h-28 w-full object-cover object-top"
                 />
               </a>
@@ -944,9 +946,9 @@ export function Whiteboard3DModal({ nodes, edges, clusters, onFocusNode, onClose
                   <div key={`${k}-${idx}`} className="border-b border-white/[0.05] pb-1.5 last:border-0">
                     <dt className="font-mono text-[10px] text-zinc-500">{k}</dt>
                     <dd className="mt-0.5 break-all font-mono text-[11px] text-zinc-200 whitespace-pre-wrap">
-                      {/^https?:\/\/\S+$/i.test(v) ? (
+                      {safeHttpUrl(v) ? (
                         <a
-                          href={v}
+                          href={safeHttpUrl(v)!}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 const PLATFORM_BRANDS: Record<string, string> = {
   't.me': 'Telegram',
@@ -60,7 +60,6 @@ export interface SiteMeta {
   hostname: string;
   brand?: string;
   displayLabel: string;
-  faviconUrl: string;
 }
 
 export function extractSiteMeta(kind: string, rawValue: string): SiteMeta | null {
@@ -92,7 +91,6 @@ export function extractSiteMeta(kind: string, rawValue: string): SiteMeta | null
     hostname,
     brand,
     displayLabel,
-    faviconUrl: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=64`,
   };
 }
 
@@ -108,6 +106,10 @@ export function SiteFavicon({
   fallback?: React.ReactNode;
 }) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [hostname]);
 
   if (failed || !hostname) {
     return <>{fallback ?? null}</>;

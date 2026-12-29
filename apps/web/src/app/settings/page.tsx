@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -68,8 +68,11 @@ function SettingsPageContent() {
   const [collapsedBlocks, setCollapsedBlocks] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const lastFocusedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!focusedProvider || !providers.data) return;
+    if (lastFocusedRef.current === focusedProvider) return;
+    lastFocusedRef.current = focusedProvider;
     setFilterTab('all');
     setBlockFilter('all');
     setEntityFilter('all');

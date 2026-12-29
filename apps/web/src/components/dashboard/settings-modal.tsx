@@ -59,6 +59,7 @@ export function applyUiPrefs(prefs: UiPrefs) {
   document.documentElement.classList.toggle('custom-cursor-on', prefs.customCursor);
   document.documentElement.classList.toggle('wb-light', prefs.theme === 'light');
   localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  window.dispatchEvent(new Event('osint:prefs-changed'));
 }
 
 export function SettingsModal({

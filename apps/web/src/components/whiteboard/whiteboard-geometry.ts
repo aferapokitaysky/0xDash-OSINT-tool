@@ -124,8 +124,16 @@ export function extractCoords(data: unknown): { lat: number; lon: number; label?
   if (!data || typeof data !== 'object') return null;
   const obj = data as Record<string, unknown>;
   const loc = obj.location as Record<string, unknown> | undefined;
-  const lat = Number(obj.latitude ?? obj.lat ?? loc?.latitude);
-  const lon = Number(obj.longitude ?? obj.lon ?? obj.lng ?? loc?.longitude);
+  const rawLat = obj.latitude ?? obj.lat ?? loc?.latitude;
+  const rawLon = obj.longitude ?? obj.lon ?? obj.lng ?? loc?.longitude;
+  if (
+    rawLat === null || rawLat === undefined || rawLat === '' || typeof rawLat === 'boolean' ||
+    rawLon === null || rawLon === undefined || rawLon === '' || typeof rawLon === 'boolean'
+  ) {
+    return null;
+  }
+  const lat = Number(rawLat);
+  const lon = Number(rawLon);
   if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat !== 0 || lon !== 0)) {
     const parts = [obj.city, obj.region, obj.country_name ?? obj.country].filter(
       (v): v is string => typeof v === 'string' && v.length > 0,
@@ -1213,5 +1221,3 @@ export function resolvePositionsWithoutOverlap(params: {
 
   return out;
 }
-
-export type { BoardStroke };

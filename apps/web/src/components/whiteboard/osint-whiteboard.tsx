@@ -1696,11 +1696,16 @@ export function OsintWhiteboard({
     function onKeyUp(e: KeyboardEvent) {
       if (e.code === 'Space') setSpacePressed(false);
     }
+    function onWindowBlur() {
+      setSpacePressed(false);
+    }
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, [undo, redo, geometries, duplicateSelectedNotes, selectedIds, selectedEdgeId, primarySelectedId, graph.nodes, notes, pasteFromClipboard, removeCards, removeManualEdge, addNoteCard, fitToView, showToast]);
 
@@ -3395,7 +3400,7 @@ export function OsintWhiteboard({
                       <div className="mb-2 space-y-1.5">
                         {avatar && (
                           <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/30 p-1.5">
-                            <img src={avatar} alt={rc.entityValue} className="h-9 w-9 rounded-full object-cover border border-white/15" loading="lazy" />
+                            <img src={avatar} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-9 w-9 rounded-full object-cover border border-white/15" loading="lazy" />
                             <div className="min-w-0">
                               <div className="truncate text-[11px] font-medium text-white">{rc.entityValue}</div>
                               <div className="truncate font-mono text-[9.5px] text-zinc-400">Найден аватар профиля</div>
@@ -3404,7 +3409,7 @@ export function OsintWhiteboard({
                         )}
                         {shot && (
                           <a href={shot} target="_blank" rel="noopener noreferrer" className="block overflow-hidden rounded-lg border border-white/10 bg-black/40">
-                            <img src={shot} alt={rc.entityValue} className="h-24 w-full object-cover object-top" loading="lazy" />
+                            <img src={shot} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-24 w-full object-cover object-top" loading="lazy" />
                           </a>
                         )}
                       </div>
@@ -3577,16 +3582,16 @@ export function OsintWhiteboard({
               const onUp = () => {
                 window.removeEventListener('pointermove', onMove);
                 window.removeEventListener('pointerup', onUp);
-                setNotes((prev) => {
-                  const updated = prev.map((n) =>
-                    n.id === note.id ? { ...n, w: latestW, h: latestH, collapsed: false } : n,
-                  );
-                  scheduleSave({ notes: updated });
-                  return updated;
-                });
+                window.removeEventListener('pointercancel', onUp);
+                const updated = notes.map((n) =>
+                  n.id === note.id ? { ...n, w: latestW, h: latestH, collapsed: false } : n,
+                );
+                setNotes(updated);
+                scheduleSave({ notes: updated });
               };
               window.addEventListener('pointermove', onMove);
               window.addEventListener('pointerup', onUp);
+              window.addEventListener('pointercancel', onUp);
             };
 
             return (
@@ -5611,6 +5616,7 @@ export function OsintWhiteboard({
         if (!inspectNode) return null;
         return (
           <EntityInspectorDrawer
+            key={inspectNode.id}
             node={inspectNode}
             allNodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
             allEdges={allEdges}
