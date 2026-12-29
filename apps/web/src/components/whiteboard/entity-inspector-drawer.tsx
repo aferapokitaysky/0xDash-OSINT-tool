@@ -86,15 +86,17 @@ export function EntityInspectorDrawer({
   onCopy: (text: string, label?: string) => void;
   onClose: () => void;
 }) {
-  const isSocialTarget = node.kind === 'USERNAME' || node.kind === 'SOCIAL_PROFILE';
+  const isSocialTarget = node.kind === 'USERNAME' || node.kind === 'SOCIAL_PROFILE' || node.kind === 'PERSON';
   const siteMeta = useMemo(() => extractSiteMeta(node.kind, node.label), [node.kind, node.label]);
 
   const socialFeed = useMemo(() => {
     const resList = node.results ?? [];
     const usernameRes = resList.find((r) => r.provider === 'username-osint' && r.status === 'OK');
     const deepRes = resList.find((r) => r.provider === 'social-profiles-deep' && r.status === 'OK');
+    const personRes = resList.find((r) => r.provider === 'person-public-intel' && r.status === 'OK');
     const uData = (usernameRes?.data ?? {}) as Record<string, any>;
     const dData = (deepRes?.data ?? {}) as Record<string, any>;
+    const pData = (personRes?.data ?? {}) as Record<string, any>;
 
     const profiles: Array<{
       platform: string;
@@ -109,6 +111,21 @@ export function EntityInspectorDrawer({
     const rawProfiles = [
       ...(Array.isArray(uData.details) ? uData.details : []),
       ...(Array.isArray(dData.profiles) ? dData.profiles : []),
+      ...(Array.isArray(pData.github_profiles)
+        ? pData.github_profiles.map((g: any) => ({ platform: 'GitHub', url: g.url, name: g.username, category: 'dev' }))
+        : []),
+      ...(Array.isArray(pData.orcid_profiles)
+        ? pData.orcid_profiles.map((o: any) => ({
+            platform: 'ORCID',
+            url: o.url,
+            name: o.name || o.credit_name,
+            bio: Array.isArray(o.institutions) ? o.institutions.join(', ') : undefined,
+            category: 'academic',
+          }))
+        : []),
+      ...(pData.wikipedia?.url
+        ? [{ platform: 'Wikipedia', url: pData.wikipedia.url, name: pData.wikipedia.title, bio: pData.wikipedia.extract, category: 'bio' }]
+        : []),
     ];
     for (const p of rawProfiles) {
       if (!p || typeof p.url !== 'string') continue;
@@ -141,23 +158,30 @@ export function EntityInspectorDrawer({
       snippet: string;
       source?: string;
     }> = [];
-    if (Array.isArray(uData.web_mentions)) {
-      for (const m of uData.web_mentions) {
-        const safe = typeof m?.url === 'string' ? safeHttpUrl(m.url) : null;
-        if (!safe || !m?.title) continue;
-        webMentions.push({
-          title: String(m.title),
-          url: safe,
-          domain: String(m.domain || ''),
-          snippet: String(m.snippet || ''),
-          source: typeof m.source === 'string' ? m.source : undefined,
-        });
-      }
+    const rawMentions = [
+      ...(Array.isArray(uData.web_mentions) ? uData.web_mentions : []),
+      ...(Array.isArray(pData.web_mentions) ? pData.web_mentions : []),
+    ];
+    for (const m of rawMentions) {
+      const safe = typeof m?.url === 'string' ? safeHttpUrl(m.url) : null;
+      if (!safe || !m?.title) continue;
+      webMentions.push({
+        title: String(m.title),
+        url: safe,
+        domain: String(m.domain || ''),
+        snippet: String(m.snippet || ''),
+        source: typeof m.source === 'string' ? m.source : undefined,
+      });
     }
 
     const handle = String(uData.username || node.label.trim().replace(/^@/, ''));
-    const googleDorks: Array<{ label: string; url: string }> = Array.isArray(uData.google_dorks)
+    const rawDorks = Array.isArray(uData.google_dorks)
       ? uData.google_dorks
+      : Array.isArray(pData.google_dorks)
+        ? pData.google_dorks
+        : null;
+    const googleDorks: Array<{ label: string; url: string }> = rawDorks
+      ? rawDorks
           .map((d: any) => ({ label: String(d?.label || 'Google'), url: safeHttpUrl(d?.url) }))
           .filter((d: any): d is { label: string; url: string } => Boolean(d.url))
       : isSocialTarget
@@ -168,10 +192,21 @@ export function EntityInspectorDrawer({
           ]
         : [];
 
-    const avatarUrl = safeHttpUrl(uData.avatar_url || dData.avatar_url);
-    const names = Array.from(new Set([...(Array.isArray(uData.discovered_names) ? uData.discovered_names : [])].filter((x): x is string => typeof x === 'string')));
+    const avatarUrl = safeHttpUrl(uData.avatar_url || dData.avatar_url || pData.avatar_url);
+    const names = Array.from(new Set([...(Array.isArray(uData.discovered_names) ? uData.discovered_names : []), ...(typeof pData.transliterated_name === 'string' ? [pData.transliterated_name] : [])].filter((x): x is string => typeof x === 'string')));
     const emails = Array.from(new Set([...(Array.isArray(uData.discovered_emails) ? uData.discovered_emails : [])].filter((x): x is string => typeof x === 'string')));
     const locations = Array.from(new Set([...(Array.isArray(uData.discovered_locations) ? uData.discovered_locations : [])].filter((x): x is string => typeof x === 'string')));
+    const identityConfidence = typeof uData.identity_confidence === 'number' ? uData.identity_confidence : null;
+    const verifiedCorrelations: Array<{ signal: string; value: string; platforms: string[] }> = Array.isArray(uData.verified_correlations)
+      ? uData.verified_correlations
+      : [];
+    const suggestedHandles: string[] = Array.from(
+      new Set([
+        ...(Array.isArray(pData.candidate_handles) ? pData.candidate_handles : []),
+        ...(Array.isArray(uData.handle_variants) ? uData.handle_variants : []),
+        ...(Array.isArray(uData.bio_alt_handles) ? uData.bio_alt_handles : []),
+      ].filter((x): x is string => typeof x === 'string')),
+    ).slice(0, 10);
 
     return {
       hasData: isSocialTarget || profiles.length > 0 || webMentions.length > 0,
@@ -183,6 +218,9 @@ export function EntityInspectorDrawer({
       profiles,
       webMentions,
       googleDorks,
+      identityConfidence,
+      verifiedCorrelations,
+      suggestedHandles,
     };
   }, [node.results, node.label, isSocialTarget]);
 
@@ -500,6 +538,65 @@ export function EntityInspectorDrawer({
                 )}
               </div>
             </div>
+
+            {/* Cross-platform Identity Correlations & Suggested Handles */}
+            {(socialFeed.identityConfidence !== null || socialFeed.verifiedCorrelations.length > 0) && (
+              <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Кросс-платформенные совпадения
+                  </span>
+                  {socialFeed.identityConfidence !== null && (
+                    <span className="rounded-md border border-white/[0.09] bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                      Уверенность {socialFeed.identityConfidence}%
+                    </span>
+                  )}
+                </div>
+                {socialFeed.verifiedCorrelations.length > 0 && (
+                  <div className="space-y-1">
+                    {socialFeed.verifiedCorrelations.map((c, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate text-zinc-200">
+                          <span className="text-zinc-500">{c.signal}:</span> {c.value}
+                        </span>
+                        <span className="shrink-0 font-mono text-[9.5px] text-zinc-400">
+                          {c.platforms.join(' · ')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {socialFeed.suggestedHandles.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Вероятные ники и альт-аккаунты
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {socialFeed.suggestedHandles.map((cand) => (
+                    <button
+                      key={cand}
+                      type="button"
+                      onClick={() => {
+                        if (onAddUrlToBoard) {
+                          onAddUrlToBoard(`@${cand}`, node.id);
+                          setAddedUrls((prev) => ({ ...prev, [`@${cand}`]: true }));
+                        } else {
+                          onCopy(cand, 'Никнейм');
+                        }
+                      }}
+                      title={onAddUrlToBoard ? `Добавить @${cand} на доску для проверки` : `Скопировать ${cand}`}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1 font-mono text-[10.5px] text-zinc-200 transition hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white"
+                    >
+                      {addedUrls[`@${cand}`] ? <Check className="h-2.5 w-2.5 text-emerald-400" /> : <Plus className="h-2.5 w-2.5 text-zinc-500" />}
+                      <span>@{cand}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* 1-Click Google Dorks */}
             {socialFeed.googleDorks.length > 0 && (

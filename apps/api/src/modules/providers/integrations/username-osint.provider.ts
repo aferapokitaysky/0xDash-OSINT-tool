@@ -5,6 +5,11 @@ import {
   ProviderRunResult,
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
+import {
+  computeCrossPlatformCorrelations,
+  extractIocsFromBios,
+  generateHandleVariants,
+} from './socmint-utils';
 
 interface PlatformHit {
   platform: string;
@@ -663,6 +668,72 @@ export class UsernameOsintProvider extends BaseProvider {
       fetchJson(`https://lichess.org/api/user/${enc}`).then((d) =>
         d?.id && !d?.disabled ? { platform: 'Lichess', category: 'gaming' as const, url: d.url || `https://lichess.org/@/${handle}`, bio: d.profile?.bio || undefined } : null,
       ),
+
+      // 47. HuggingFace (Public User API)
+      fetchJson(`https://huggingface.co/api/users/${enc}/overview`).then((d) =>
+        d?.user
+          ? {
+              platform: 'HuggingFace',
+              category: 'dev' as const,
+              url: `https://huggingface.co/${d.user}`,
+              name: d.fullname || undefined,
+              bio: d.details?.slice(0, 140) || undefined,
+              avatar: d.avatarUrl || undefined,
+              followers: d.numFollowers,
+            }
+          : null,
+      ),
+
+      // 48. LeetCode (Public GraphQL)
+      fetchJson('https://leetcode.com/graphql', 6_500, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: 'query($u:String!){matchedUser(username:$u){username profile{realName aboutMe userAvatar countryName company}}}',
+          variables: { u: handle },
+        }),
+      }).then((d) => {
+        const u = d?.data?.matchedUser;
+        return u?.username
+          ? {
+              platform: 'LeetCode',
+              category: 'dev' as const,
+              url: `https://leetcode.com/u/${u.username}/`,
+              name: u.profile?.realName || undefined,
+              bio: u.profile?.aboutMe?.slice(0, 140) || undefined,
+              avatar: u.profile?.userAvatar || undefined,
+              location: u.profile?.countryName || undefined,
+              company: u.profile?.company || undefined,
+            }
+          : null;
+      }),
+
+      // 49. Kaggle (Public Profile)
+      fetchText(`https://www.kaggle.com/${enc}`).then((html) => {
+        if (!html || !html.includes(`"userName":"${handle}"`)) return null;
+        const nameM = html.match(/"displayName":"([^"]+)"/);
+        return {
+          platform: 'Kaggle',
+          category: 'dev' as const,
+          url: `https://www.kaggle.com/${handle}`,
+          name: nameM ? nameM[1] : undefined,
+        };
+      }),
+
+      // 50. Bluesky (ATProto Public API)
+      fetchJson(`https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(handle.includes('.') ? handle : `${handle}.bsky.social`)}`).then((d) =>
+        d?.did
+          ? {
+              platform: 'Bluesky',
+              category: 'social' as const,
+              url: `https://bsky.app/profile/${d.handle}`,
+              name: d.displayName || undefined,
+              bio: d.description?.slice(0, 160) || undefined,
+              avatar: d.avatar || undefined,
+              followers: d.followersCount,
+            }
+          : null,
+      ),
     ];
 
     const [settled, bingMentions, ddgMentions] = await Promise.all([
@@ -714,14 +785,16 @@ export class UsernameOsintProvider extends BaseProvider {
     const locations = Array.from(new Set(found.map((f) => f.location).filter((v): v is string => Boolean(v))));
     const emails = Array.from(new Set(found.map((f) => f.email).filter((v): v is string => Boolean(v))));
 
-    // Also scan bios for public emails
-    for (const f of found) {
-      if (!f.bio) continue;
-      const matches = f.bio.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
-      for (const em of matches) {
-        if (!emails.includes(em.toLowerCase())) emails.push(em.toLowerCase());
-      }
+    // Scan all profile bios for emails, crypto wallets, alt @handles & domains
+    const bioIocs = extractIocsFromBios(
+      found.map((f) => f.bio),
+      handle,
+    );
+    for (const em of bioIocs.emails) {
+      if (!emails.includes(em)) emails.push(em);
     }
+    const crossCorr = computeCrossPlatformCorrelations(found);
+    const handleVariants = generateHandleVariants(handle);
 
     const relatedEntities: Array<{ kind: EntityKind; value: string; relation: string; confidence: number }> = [];
     const seenRel = new Set<string>();
@@ -746,6 +819,9 @@ export class UsernameOsintProvider extends BaseProvider {
       }
     }
     for (const em of emails.slice(0, 4)) pushRel(EntityKind.EMAIL, em, 'profile_bio_email', 0.85);
+    for (const w of bioIocs.wallets.slice(0, 4)) pushRel(EntityKind.CRYPTO_WALLET, w, 'profile_bio_wallet', 0.92);
+    for (const alt of bioIocs.altHandles.slice(0, 4)) pushRel(EntityKind.USERNAME, alt, 'profile_bio_handle', 0.84);
+    for (const dom of bioIocs.domains.slice(0, 4)) pushRel(EntityKind.DOMAIN, dom, 'profile_bio_domain', 0.82);
     for (const n of names.slice(0, 3)) {
       if (n.includes(' ') && n.length >= 4 && n.length <= 60) {
         pushRel(EntityKind.PERSON, n, 'discovered_display_name', 0.78);
@@ -775,6 +851,12 @@ export class UsernameOsintProvider extends BaseProvider {
         discovered_names: names.slice(0, 8),
         discovered_locations: locations.slice(0, 5),
         discovered_emails: emails.slice(0, 5),
+        bio_wallets: bioIocs.wallets,
+        bio_alt_handles: bioIocs.altHandles,
+        bio_domains: bioIocs.domains,
+        handle_variants: handleVariants,
+        identity_confidence: crossCorr.score,
+        verified_correlations: crossCorr.correlations,
         avatar_url: avatars[0],
         urls: found.map((f) => f.url),
         social_pivots: socialPivots,

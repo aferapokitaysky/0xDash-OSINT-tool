@@ -452,6 +452,67 @@ export function extractEntityIntel(results: ProviderResult[]): EntityIntelSummar
       addUniqueHighlight(highlights, { key: 'carrier', label: 'Оператор', value: carrier, provider: prov });
     }
 
+    // 4b. PERSON & CROSS-PLATFORM SOCMINT & TELEGRAM
+    const idConf = num(d.identity_confidence);
+    if (idConf !== null && idConf >= 50) {
+      addUniqueChip(chips, {
+        id: 'socmint-conf',
+        label: `Совп. ${idConf}%`,
+        tone: idConf >= 75 ? 'emerald' : 'amber',
+        title: `Кросс-платформенная уверенность совпадения личности: ${idConf}%`,
+      });
+    }
+    const translit = str(d.transliterated_name);
+    if (translit) {
+      addUniqueHighlight(highlights, { key: 'translit', label: 'Транслитерация', value: translit, provider: prov });
+    }
+    const totalMatches = num(d.total_matches);
+    if (totalMatches !== null && totalMatches > 0) {
+      addUniqueChip(chips, {
+        id: 'person-matches',
+        label: `${totalMatches} совп.`,
+        tone: 'emerald',
+        title: `Найдено публичных записей по персоне: ${totalMatches}`,
+      });
+    }
+    const wikiObj = asObj(d.wikipedia);
+    if (str(wikiObj.extract)) {
+      addUniqueChip(chips, { id: 'person-wiki', label: 'Wikipedia', tone: 'blue', title: str(wikiObj.title) });
+      addUniqueHighlight(highlights, {
+        key: 'wikipedia',
+        label: 'Wikipedia',
+        value: str(wikiObj.description) || str(wikiObj.extract).slice(0, 110),
+        href: safeUrl(wikiObj.url) ?? undefined,
+        provider: prov,
+      });
+    }
+    const candHandles = strList(d.candidate_handles);
+    if (candHandles.length > 0) {
+      addUniqueHighlight(highlights, {
+        key: 'candidate_handles',
+        label: 'Вероятные ники',
+        value: candHandles.slice(0, 5).join(', '),
+        provider: prov,
+      });
+    }
+    const bioWallets = strList(d.bio_wallets);
+    if (bioWallets.length > 0) {
+      addUniqueChip(chips, { id: 'bio-wallets', label: `${bioWallets.length} кошел.`, tone: 'amber', title: `Кошельки в био: ${bioWallets.join(', ')}` });
+      addUniqueHighlight(highlights, { key: 'bio_wallets', label: 'Кошельки в био', value: bioWallets.slice(0, 2).join(', '), provider: prov });
+    }
+    if (provLow === 'telegram-public' && d.found === true) {
+      const tgType = str(d.account_type);
+      const tgMembers = str(d.members_or_status);
+      if (d.is_scam === true) {
+        addUniqueChip(chips, { id: 'tg-scam', label: 'TG SCAM', tone: 'rose', title: 'Официальная метка SCAM в Telegram' });
+      } else if (tgType) {
+        addUniqueChip(chips, { id: 'tg-type', label: `TG ${tgType}`, tone: 'blue', title: tgMembers || tgType });
+      }
+      if (tgMembers) {
+        addUniqueHighlight(highlights, { key: 'tg_members', label: 'Telegram статус', value: tgMembers, provider: prov });
+      }
+    }
+
     // 5. FALLBACK: if this provider produced no specialized highlights yet, extract up to 3 clean fields
     const hasProviderHighlight = highlights.some((h) => h.provider === prov);
     if (!hasProviderHighlight) {
