@@ -1015,8 +1015,8 @@ class OxDashToolkit:
         return {"ok": True, "deduplicated": False, "edge": new_edge}
 
     async def add_board_note(self, title: str, body: str, color: str = "#6c8cd5") -> dict[str, Any]:
-        clean_title = str(title or "AI Analyst Note").strip()[:160]
-        clean_body = str(body or "").strip()[:4000]
+        clean_title = str(title or "AI-отчёт расследования").strip()[:160]
+        clean_body = str(body or "").strip()[:8000]
         raw_color = str(color or "#6c8cd5").strip()
         clean_color = raw_color if _SAFE_HEX_COLOR_RE.match(raw_color) else "#6c8cd5"
 
@@ -1027,7 +1027,12 @@ class OxDashToolkit:
         positions = dict(persistable.get("positions") or {}) if isinstance(persistable.get("positions"), dict) else {}
         card_colors = dict(persistable.get("cardColors") or {}) if isinstance(persistable.get("cardColors"), dict) else {}
 
-        x, y = compute_free_note_position(persistable)
+        # Spacious dedicated AI Dossier / Report workspace frame on the canvas
+        line_count = max(clean_body.count("\n") + 1, len(clean_body) // 58 + 1)
+        frame_w = 580
+        frame_h = int(min(580, max(340, 120 + line_count * 20)))
+
+        x, y = compute_free_note_position(persistable, card_w=float(frame_w), card_h=float(frame_h), padding=64.0)
         note_id = f"note-{uuid.uuid4().hex[:8]}"
         note_obj = {
             "id": note_id,
@@ -1035,6 +1040,9 @@ class OxDashToolkit:
             "body": clean_body,
             "x": x,
             "y": y,
+            "w": frame_w,
+            "h": frame_h,
+            "kind": "ai-report",
             "color": clean_color,
         }
         notes.append(note_obj)

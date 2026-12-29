@@ -43,7 +43,18 @@ export interface GraphNode {
   findings?: Array<{ id: string; source: string; severity: Severity; title: string; description: string; score: number }>;
 }
 export interface GraphEdge { id?: string; source: string; target: string; relation: string; confidence?: number; sourceName?: string }
-export interface BoardNote { id: string; title: string; body: string; x: number; y: number; color?: string }
+export interface BoardNote {
+  id: string;
+  title: string;
+  body: string;
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  kind?: 'note' | 'ai-report';
+  collapsed?: boolean;
+  color?: string;
+}
 export interface BoardMapCard { id: string; label: string; lat: number; lon: number; x: number; y: number; sourceNodeId?: string }
 export interface BoardStroke { id: string; color: string; width: number; points: Array<[number, number]> }
 export interface BoardCluster { id: string; name: string; color: string; cardIds: string[] }
