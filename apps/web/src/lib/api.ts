@@ -393,7 +393,19 @@ function entity(raw: Raw): Entity { return { id: raw.id, kind: raw.kind, value: 
 function investigation(raw: Raw): Investigation { return { id: raw.id, title: raw.title, description: raw.description ?? undefined, status: raw.status, tags: raw.tags ?? [], owner: raw.owner ?? { id: raw.ownerId, displayName: 'Investigation owner' }, counts: raw.counts ?? { entities: raw._count?.entities ?? raw.entities?.length ?? 0, findings: raw._count?.findings ?? 0, evidence: raw._count?.evidence ?? raw.evidence?.length ?? 0, alerts: raw._count?.alerts ?? raw.alerts?.length ?? 0 }, createdAt: raw.createdAt, updatedAt: raw.updatedAt }; }
 function dossier(raw: Raw): EntityDossier { const source = entity(raw); return { entity: source, notes: raw.notes ?? undefined, findings: (raw.findings ?? []).map((finding: Raw) => ({ ...finding, entityId: finding.entityId ?? source.id, confidence: finding.confidence ?? 1, observedAt: finding.observedAt ?? finding.createdAt, fetchedAt: finding.fetchedAt ?? finding.createdAt })), results: raw.results ?? [], relations: [...(raw.outRelations ?? []).map((relation: Raw) => ({ id: relation.id, source: relation.fromId, target: relation.toId, relation: relation.relation, confidence: relation.confidence, sourceName: relation.source, entity: relation.to ? entity(relation.to) : undefined })), ...(raw.inRelations ?? []).map((relation: Raw) => ({ id: relation.id, source: relation.fromId, target: relation.toId, relation: relation.relation, confidence: relation.confidence, sourceName: relation.source, entity: relation.from ? entity(relation.from) : undefined }))] }; }
 
+export interface WalletMonitor {
+  id: string; entityId: string; chain: string; active: boolean; status: string;
+  error: string | null; backfillDone: boolean; lastCheckedAt: string | null;
+}
+export interface WalletTransferRecord {
+  id: string; source: string; occurredAt: string; data: Record<string, unknown>;
+}
+
 export const api = {
+  walletMonitors: (investigationId: string, entityId: string) => request<WalletMonitor[]>(`/investigations/${investigationId}/wallet-monitors?entityId=${encodeURIComponent(entityId)}`),
+  startWalletMonitor: (investigationId: string, entityId: string, chain: string) => request<WalletMonitor>(`/investigations/${investigationId}/wallet-monitors`, { method: 'POST', body: JSON.stringify({ entityId, chain }) }),
+  stopWalletMonitor: (investigationId: string, monitorId: string) => request<WalletMonitor>(`/investigations/${investigationId}/wallet-monitors/${monitorId}`, { method: 'DELETE' }),
+  walletHistory: (investigationId: string, monitorId: string, cursor?: string) => request<{ items: WalletTransferRecord[]; nextCursor: string | null }>(`/investigations/${investigationId}/wallet-monitors/${monitorId}/transfers${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`),
   login: (body: { email: string; password: string; totpCode?: string }) => request<AuthTokens>('/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   register: (body: { email: string; password: string; displayName: string }) => request<{ message: string }>('/auth/register', { method: 'POST', body: JSON.stringify(body) }),
   logout: (refreshToken: string) => request<void>('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken }) }),

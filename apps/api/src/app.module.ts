@@ -18,6 +18,7 @@ import { WatchlistsModule } from './modules/watchlists/watchlists.module';
 import { SearchModule } from './modules/search/search.module';
 import { PlaybooksModule } from './modules/playbooks/playbooks.module';
 import { AiModule } from './modules/ai/ai.module';
+import { WalletMonitorModule } from './modules/wallet-monitor/wallet-monitor.module';
 
 @Module({
   imports: [
@@ -60,6 +61,7 @@ import { AiModule } from './modules/ai/ai.module';
     SearchModule,
     PlaybooksModule,
     AiModule,
+    WalletMonitorModule,
   ],
   controllers: [],
   providers: [

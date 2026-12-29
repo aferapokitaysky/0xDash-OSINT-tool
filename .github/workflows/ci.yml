@@ -26,13 +26,17 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm --filter @osint/api test
+      - run: pnpm --filter @osint/api exec ts-node ./test/wallet-monitor.test.ts
       - name: Run Node unit tests (file intel, SSRF, providers, whiteboard, 3D physics)
         run: >-
           node --experimental-strip-types --test
           apps/api/src/modules/evidence/file-metadata.util.test.mjs
           apps/api/src/modules/providers/integrations/ssrf.util.test.mjs
           apps/api/src/modules/providers/integrations/new-providers.test.mjs
+          apps/api/src/modules/wallet-monitor/tron-history.test.mjs
+          apps/api/src/modules/wallet-monitor/history-sources.test.mjs
           apps/web/src/components/whiteboard/whiteboard-geometry.test.mjs
+          apps/web/src/components/whiteboard/wallet-history-display.test.mjs
           apps/web/src/components/whiteboard/board-link-suggestions.test.mjs
           apps/web/src/components/whiteboard/board-edge-routing.test.mjs
           apps/web/src/components/whiteboard/map-geo.test.mjs
