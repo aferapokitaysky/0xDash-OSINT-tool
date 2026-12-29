@@ -504,6 +504,309 @@ export function estimateTravelTimes(km: number): { flightHours: number; driveHou
   return { flightHours, driveHours };
 }
 
+/**
+ * Иерархическая каскадная раскладка слева направо:
+ * — Главный (или выбранный) блок идёт первым слева и центрируется по вертикали относительно своих веток.
+ * — Справа от него вертикальным столбцом («друг под другом») располагаются дочерние блоки, сгруппированные по типу.
+ * — Далее справа от каждого дочернего блока так же столбцом располагаются его собственные ветки — без наложений поддеревьев.
+ */
+export function computeCascadeTreeLayout(params: {
+  nodes: Array<{ id: string; kind: string }>;
+  edges: Array<{ source: string; target: string }>;
+  resultCards: Array<{ id: string; entityId: string }>;
+  allMaps: Array<{ id: string; sourceNodeId?: string }>;
+  notes: Array<{ id: string }>;
+  hiddenIds: string[];
+  rootId?: string;
+  fixedPositions?: Record<string, { x: number; y: number }>;
+  dimensions?: Record<string, { w: number; h: number }>;
+}): Record<string, { x: number; y: number }> {
+  const hidden = new Set(params.hiddenIds);
+  const nodes = params.nodes.filter((node) => !hidden.has(node.id));
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+
+  const outgoing = new Map(nodes.map((node) => [node.id, new Set<string>()]));
+  const undirected = new Map(nodes.map((node) => [node.id, new Set<string>()]));
+  for (const edge of params.edges) {
+    if (!byId.has(edge.source) || !byId.has(edge.target) || edge.source === edge.target) continue;
+    outgoing.get(edge.source)!.add(edge.target);
+    undirected.get(edge.source)!.add(edge.target);
+    undirected.get(edge.target)!.add(edge.source);
+  }
+
+  const results = new Map<string, typeof params.resultCards>();
+  for (const card of params.resultCards) {
+    if (hidden.has(card.id) || !byId.has(card.entityId)) continue;
+    results.set(card.entityId, [...(results.get(card.entityId) ?? []), card]);
+  }
+  const resultOwner = new Map(params.resultCards.map((card) => [card.id, card.entityId]));
+  const maps = new Map<string, typeof params.allMaps>();
+  for (const map of params.allMaps) {
+    if (hidden.has(map.id)) continue;
+    const owner = map.sourceNodeId && (byId.has(map.sourceNodeId) ? map.sourceNodeId : resultOwner.get(map.sourceNodeId));
+    if (owner && byId.has(owner)) maps.set(owner, [...(maps.get(owner) ?? []), map]);
+  }
+
+  const sizeOf = (id: string, kind: keyof typeof CARD_DIMS) => {
+    const measured = params.dimensions?.[id];
+    return measured && measured.w > 0 && measured.h > 0 ? measured : CARD_DIMS[kind];
+  };
+
+  const kinds = new Map<string, keyof typeof CARD_DIMS>();
+  nodes.forEach((node) => kinds.set(node.id, 'entity'));
+  params.resultCards.filter((card) => !hidden.has(card.id)).forEach((card) => kinds.set(card.id, 'result'));
+  params.allMaps.filter((map) => !hidden.has(map.id)).forEach((map) => kinds.set(map.id, 'map'));
+  params.notes.filter((note) => !hidden.has(note.id)).forEach((note) => kinds.set(note.id, 'note'));
+
+  const output: Record<string, { x: number; y: number }> = {};
+  const occupied: RectBox[] = [];
+  const fixed = params.fixedPositions ?? {};
+  for (const [id, position] of Object.entries(fixed)) {
+    const kind = kinds.get(id);
+    if (!kind || !Number.isFinite(position.x) || !Number.isFinite(position.y)) continue;
+    const size = sizeOf(id, kind);
+    output[id] = { x: Math.round(position.x), y: Math.round(position.y) };
+    occupied.push({ x: output[id].x, y: output[id].y, w: size.w, h: size.h });
+  }
+
+  function commit(id: string, desiredX: number, desiredY: number) {
+    if (output[id]) return;
+    const kind = kinds.get(id);
+    if (!kind) return;
+    const size = sizeOf(id, kind);
+    const rx = Math.round(desiredX);
+    const ry = Math.round(desiredY);
+    const candidate: RectBox = { x: rx, y: ry, w: size.w, h: size.h };
+    const collides = occupied.some((b) => boxesOverlap(candidate, b, 20, 16));
+    const finalPos = collides ? findFreeSpot({ x: rx, y: ry }, size.w, size.h, occupied, 24, 10, 'vertical') : { x: rx, y: ry };
+    output[id] = finalPos;
+    occupied.push({ ...finalPos, w: size.w, h: size.h });
+  }
+
+  const NODE_GAP_Y = 26;
+  const COL_GAP_X = 148;
+  const COMPONENT_GAP_Y = 96;
+  const START_X = 80;
+
+  // Разбиваем сущности на связные компоненты; компонент с rootId (или самый крупный) идёт первым сверху
+  const unseen = new Set(nodes.map((node) => node.id));
+  const components: string[][] = [];
+  while (unseen.size) {
+    const seed = unseen.values().next().value as string;
+    const comp: string[] = [];
+    const queue = [seed];
+    unseen.delete(seed);
+    for (let i = 0; i < queue.length; i++) {
+      const id = queue[i];
+      comp.push(id);
+      for (const nb of Array.from(undirected.get(id) ?? [])) {
+        if (unseen.delete(nb)) queue.push(nb);
+      }
+    }
+    components.push(comp);
+  }
+  components.sort((a, b) => {
+    const aHasRoot = params.rootId && a.includes(params.rootId) ? 1 : 0;
+    const bHasRoot = params.rootId && b.includes(params.rootId) ? 1 : 0;
+    if (aHasRoot !== bHasRoot) return bHasRoot - aHasRoot;
+    return b.length - a.length;
+  });
+
+  const KIND_PRIORITY: Record<string, number> = {
+    IP: 1,
+    DOMAIN: 2,
+    PERSON: 3,
+    COMPANY: 4,
+    CRYPTO_WALLET: 5,
+    EMAIL: 6,
+    PHONE: 7,
+    USERNAME: 8,
+    SOCIAL_PROFILE: 9,
+    URL: 10,
+    ASN: 11,
+    HASH: 12,
+  };
+
+  let cursorY = 80;
+
+  for (const component of components) {
+    // 1. Выбираем главный (корневой) блок компонента
+    let root: string;
+    if (params.rootId && component.includes(params.rootId)) {
+      root = params.rootId;
+    } else {
+      const score = (id: string) => {
+        const deg = undirected.get(id)?.size ?? 0;
+        const outDeg = outgoing.get(id)?.size ?? 0;
+        return deg * 10 + outDeg * 3;
+      };
+      const maxScore = Math.max(...component.map(score));
+      const top = component.filter((id) => score(id) === maxScore);
+      const distanceTotal = (start: string) => {
+        const dist = new Map<string, number>([[start, 0]]);
+        const q = [start];
+        for (let i = 0; i < q.length; i++) {
+          for (const nb of Array.from(undirected.get(q[i]) ?? [])) {
+            if (!dist.has(nb)) {
+              dist.set(nb, dist.get(q[i])! + 1);
+              q.push(nb);
+            }
+          }
+        }
+        return Array.from(dist.values()).reduce((s, d) => s + d, 0);
+      };
+      root = top.slice(0, 80).reduce((best, id) => {
+        const db = distanceTotal(best);
+        const di = distanceTotal(id);
+        if (di !== db) return di < db ? id : best;
+        const pb = KIND_PRIORITY[byId.get(best)?.kind ?? ''] ?? 99;
+        const pi = KIND_PRIORITY[byId.get(id)?.kind ?? ''] ?? 99;
+        return pi < pb ? id : best;
+      }, top[0]);
+    }
+
+    // 2. Строим остовное дерево BFS от корня (приоритет исходящих связей)
+    const children = new Map<string, string[]>(component.map((id) => [id, []]));
+    const depth = new Map<string, number>([[root, 0]]);
+    const visited = new Set<string>([root]);
+    const bfsQueue: string[] = [root];
+
+    for (let i = 0; i < bfsQueue.length; i++) {
+      const parent = bfsQueue[i];
+      const d = depth.get(parent)!;
+      const outNbs = Array.from(outgoing.get(parent) ?? []);
+      const allNbs = Array.from(undirected.get(parent) ?? []);
+      const orderedNbs = [
+        ...outNbs,
+        ...allNbs.filter((nb) => !outgoing.get(parent)!.has(nb)),
+      ];
+      for (const nb of orderedNbs) {
+        if (visited.has(nb)) continue;
+        visited.add(nb);
+        depth.set(nb, d + 1);
+        children.get(parent)!.push(nb);
+        bfsQueue.push(nb);
+      }
+    }
+
+    // 3. Группируем детей каждого узла по типу сущности и глубине поддерева для визуальной чистоты
+    const subtreeCount = new Map<string, number>();
+    const countSubtree = (id: string): number => {
+      const kids = children.get(id) ?? [];
+      let total = 1;
+      for (const k of kids) total += countSubtree(k);
+      subtreeCount.set(id, total);
+      return total;
+    };
+    countSubtree(root);
+
+    for (const [, kids] of Array.from(children.entries())) {
+      kids.sort((a, b) => {
+        const sa = subtreeCount.get(a) ?? 1;
+        const sb = subtreeCount.get(b) ?? 1;
+        // Ветвящиеся узлы и листья группируем аккуратно: сначала с детьми, затем листья по типу
+        const aHasKids = sa > 1 ? 0 : 1;
+        const bHasKids = sb > 1 ? 0 : 1;
+        if (aHasKids !== bHasKids) return aHasKids - bHasKids;
+        const ka = KIND_PRIORITY[byId.get(a)?.kind ?? ''] ?? 99;
+        const kb = KIND_PRIORITY[byId.get(b)?.kind ?? ''] ?? 99;
+        if (ka !== kb) return ka - kb;
+        return a.localeCompare(b);
+      });
+    }
+
+    // 4. Считаем ширину каждого столбца (по глубине) и высоту каждого поддерева снизу вверх
+    const colMaxW = new Map<number, number>();
+    for (const id of component) {
+      const d = depth.get(id) ?? 0;
+      const w = sizeOf(id, 'entity').w;
+      colMaxW.set(d, Math.max(colMaxW.get(d) ?? CARD_DIMS.entity.w, w));
+    }
+    const maxDepth = Math.max(0, ...Array.from(depth.values()));
+    const colX = new Map<number, number>();
+    let runX = START_X;
+    for (let d = 0; d <= maxDepth; d++) {
+      colX.set(d, runX);
+      runX += (colMaxW.get(d) ?? CARD_DIMS.entity.w) + COL_GAP_X;
+    }
+
+    const subtreeHeight = new Map<string, number>();
+    const measureHeight = (id: string): number => {
+      const ownH = sizeOf(id, 'entity').h;
+      const kids = children.get(id) ?? [];
+      if (kids.length === 0) {
+        subtreeHeight.set(id, ownH);
+        return ownH;
+      }
+      const kidsTotal = kids.reduce((acc, k, idx) => acc + measureHeight(k) + (idx > 0 ? NODE_GAP_Y : 0), 0);
+      const total = Math.max(ownH, kidsTotal);
+      subtreeHeight.set(id, total);
+      return total;
+    };
+    const totalCompH = measureHeight(root);
+
+    // 5. Расставляем дерево сверху вниз: родитель по центру своих детей, дети столбцом справа
+    const placeTree = (id: string, topY: number) => {
+      const d = depth.get(id) ?? 0;
+      const ownH = sizeOf(id, 'entity').h;
+      const bandH = subtreeHeight.get(id) ?? ownH;
+      const nodeY = topY + (bandH - ownH) / 2;
+      commit(id, colX.get(d) ?? START_X, nodeY);
+
+      const kids = children.get(id) ?? [];
+      if (kids.length === 0) return;
+      const kidsTotal = kids.reduce((acc, k, idx) => acc + (subtreeHeight.get(k) ?? sizeOf(k, 'entity').h) + (idx > 0 ? NODE_GAP_Y : 0), 0);
+      let childTop = topY + (bandH - kidsTotal) / 2;
+      for (const k of kids) {
+        const kh = subtreeHeight.get(k) ?? sizeOf(k, 'entity').h;
+        placeTree(k, childTop);
+        childTop += kh + NODE_GAP_Y;
+      }
+    };
+    placeTree(root, cursorY);
+
+    let compBottom = cursorY + totalCompH;
+    for (const id of component) {
+      if (output[id]) compBottom = Math.max(compBottom, output[id].y + sizeOf(id, 'entity').h);
+    }
+
+    // 6. Видимые карточки отчётов и карт компонента — аккуратной полкой под деревом
+    const detailItems: Array<{ id: string; kind: 'result' | 'map'; ownerX: number }> = [];
+    for (const id of component) {
+      const ox = output[id]?.x ?? START_X;
+      for (const card of results.get(id) ?? []) detailItems.push({ id: card.id, kind: 'result', ownerX: ox });
+      for (const map of maps.get(id) ?? []) detailItems.push({ id: map.id, kind: 'map', ownerX: ox });
+    }
+    if (detailItems.length > 0) {
+      detailItems.sort((a, b) => a.ownerX - b.ownerX);
+      const shelfY = compBottom + 52;
+      let shelfX = START_X;
+      for (const item of detailItems) {
+        const sz = sizeOf(item.id, item.kind);
+        commit(item.id, Math.max(shelfX, item.ownerX), shelfY);
+        const placed = output[item.id];
+        if (placed) {
+          shelfX = placed.x + sz.w + 32;
+          compBottom = Math.max(compBottom, placed.y + sz.h);
+        }
+      }
+    }
+
+    cursorY = compBottom + COMPONENT_GAP_Y;
+  }
+
+  // Остаточные непривязанные карточки (например, заметки или карты без владельца)
+  for (const [id, kind] of Array.from(kinds.entries())) {
+    if (!output[id]) {
+      commit(id, START_X, cursorY);
+      const pos = output[id] as { x: number; y: number } | undefined;
+      if (pos) cursorY = Math.max(cursorY, pos.y + sizeOf(id, kind).h + 44);
+    }
+  }
+
+  return output;
+}
+
 /** Раскладка связных частей с учётом размеров и закреплённых карточек. */
 export function computeTidyLayout(params: {
   nodes: Array<{ id: string; kind: string }>;

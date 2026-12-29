@@ -39,3 +39,14 @@ test('выбирает другой край карточки, если ближ
   assert.ok(route);
   for (let i = 1; i < route.points.length; i++) assert.ok(!crossesCard(route.points[i - 1], route.points[i], cards.overlap));
 });
+
+test('каскадное дерево соединяет правый край корня с левым краем высокого столбца детей', () => {
+  const cards = {
+    root: { id: 'root', x: 80, y: 400, w: 244, h: 72 },
+    topChild: { id: 'topChild', x: 472, y: 40, w: 244, h: 72 },
+  };
+  const route = routeBoardEdges([{ id: 'r1', source: 'root', target: 'topChild' }], cards).r1;
+  assert.ok(route);
+  assert.equal(route.points[0].x, cards.root.x + cards.root.w + 3);
+  assert.equal(route.points.at(-1).x, cards.topChild.x - 3);
+});

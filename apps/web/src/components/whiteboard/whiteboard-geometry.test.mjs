@@ -10,6 +10,7 @@ import {
   bezierPath,
   buildOsintQueries,
   computeAutoLayout,
+  computeCascadeTreeLayout,
   computeClusterLayout,
   computeDegreeCentrality,
   computeRadialLayout,
@@ -410,4 +411,83 @@ test('соседи общего хаба распределяются по не�
   const children = nodes.slice(1).map((node) => positions[node.id]);
   assert.ok(new Set(children.map((position) => position.x)).size >= 3);
   assert.ok(new Set(children.map((position) => position.y)).size >= 3);
+});
+
+test('computeCascadeTreeLayout ставит главный блок слева, детей столбцом справа и внуков ещё правее без наложений', () => {
+  const nodes = [
+    { id: 'root', kind: 'IP' },
+    { id: 'c1', kind: 'DOMAIN' },
+    { id: 'c2', kind: 'DOMAIN' },
+    { id: 'c3', kind: 'ASN' },
+    { id: 'g1', kind: 'EMAIL' },
+    { id: 'g2', kind: 'EMAIL' },
+    { id: 'g3', kind: 'COMPANY' },
+  ];
+  const edges = [
+    { source: 'root', target: 'c1' },
+    { source: 'root', target: 'c2' },
+    { source: 'root', target: 'c3' },
+    { source: 'c1', target: 'g1' },
+    { source: 'c1', target: 'g2' },
+    { source: 'c2', target: 'g3' },
+  ];
+  const pos = computeCascadeTreeLayout({
+    nodes,
+    edges,
+    resultCards: [],
+    allMaps: [],
+    notes: [],
+    hiddenIds: [],
+    rootId: 'root',
+  });
+
+  // 1. Строгое движение слева направо по глубине
+  assert.ok(pos.root.x < pos.c1.x, 'root must be left of children');
+  assert.equal(pos.c1.x, pos.c2.x, 'depth-1 children must share exact same column X');
+  assert.equal(pos.c2.x, pos.c3.x, 'depth-1 children must share exact same column X');
+  assert.ok(pos.c1.x < pos.g1.x, 'depth-2 grandchildren must be right of depth-1');
+  assert.equal(pos.g1.x, pos.g2.x, 'depth-2 grandchildren must share exact same column X');
+  assert.equal(pos.g2.x, pos.g3.x, 'depth-2 grandchildren must share exact same column X');
+
+  // 2. Главный блок центрирован по вертикали относительно своих детей
+  const minChildY = Math.min(pos.c1.y, pos.c2.y, pos.c3.y);
+  const maxChildY = Math.max(pos.c1.y, pos.c2.y, pos.c3.y);
+  assert.ok(pos.root.y >= minChildY && pos.root.y <= maxChildY, 'root should be vertically centered against its children');
+
+  // 3. Никаких пересечений карточек
+  const ids = nodes.map((n) => n.id);
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const a = { ...pos[ids[i]], ...CARD_DIMS.entity };
+      const b = { ...pos[ids[j]], ...CARD_DIMS.entity };
+      assert.ok(
+        a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y,
+        `${ids[i]} overlaps ${ids[j]}`,
+      );
+    }
+  }
+});
+
+test('computeCascadeTreeLayout уважает выбранный rootId и закреплённые карточки', () => {
+  const nodes = [
+    { id: 'a', kind: 'DOMAIN' },
+    { id: 'b', kind: 'IP' },
+    { id: 'c', kind: 'ASN' },
+  ];
+  const edges = [
+    { source: 'a', target: 'b' },
+    { source: 'b', target: 'c' },
+  ];
+  const pos = computeCascadeTreeLayout({
+    nodes,
+    edges,
+    resultCards: [],
+    allMaps: [],
+    notes: [{ id: 'note-1' }],
+    hiddenIds: [],
+    rootId: 'c',
+    fixedPositions: { 'note-1': { x: 900, y: 50 } },
+  });
+  assert.ok(pos.c.x < pos.b.x && pos.b.x < pos.a.x, 'explicit rootId=c should place c -> b -> a left-to-right');
+  assert.deepEqual(pos['note-1'], { x: 900, y: 50 });
 });

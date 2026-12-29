@@ -11,6 +11,10 @@ const PORT_LENGTH = 24;
 const TURN_COST = 28;
 
 function sideFor(a: CardGeometry, b: CardGeometry): HandleSide {
+  // Если карточки стоят в разных колонках (явный горизонтальный зазор >= 48px),
+  // всегда соединяем правый край левой с левым краем правой — идеально для каскадного дерева.
+  if (b.x >= a.x + a.w + 48) return 'right';
+  if (a.x >= b.x + b.w + 48) return 'left';
   const dx = b.x + b.w / 2 - a.x - a.w / 2;
   const dy = b.y + b.h / 2 - a.y - a.h / 2;
   if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? 'right' : 'left';

@@ -109,6 +109,7 @@ import {
   bestAnchors,
   bezierPath,
   buildOsintQueries,
+  computeCascadeTreeLayout,
   computeClusterLayout,
   computeDegreeCentrality,
   computeRadialLayout,
@@ -293,6 +294,7 @@ export function OsintWhiteboard({
   const [highlightedPath, setHighlightedPath] = useState<{ nodeIds: string[]; edgeIds: string[] } | null>(null);
   const [pivotBusyId, setPivotBusyId] = useState<string | null>(null);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const [activeLayoutMode, setActiveLayoutMode] = useState<'cascade' | 'tidy' | 'radial' | 'cluster'>('cascade');
   const [view3DOpen, setView3DOpen] = useState(false);
   const [globalMapOpen, setGlobalMapOpen] = useState(false);
   const [seenMapKeys, setSeenMapKeys] = useState<string[]>(() => {
@@ -2024,7 +2026,71 @@ export function OsintWhiteboard({
     pushNotification(`Доска приведена в порядок: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}${details}`, 'success', 4200);
   }
 
-  function applyLayoutMode(mode: 'radial' | 'cluster' | 'tidy') {
+  function applyCascadeLayout() {
+    pushHistory();
+    const rootEntityId =
+      primarySelectedId && graph.nodes.some((n) => n.id === primarySelectedId)
+        ? primarySelectedId
+        : undefined;
+    const dimensions = Object.fromEntries(
+      Array.from(containerRef.current?.querySelectorAll<HTMLElement>('[data-board-card-id]') ?? []).map((element) => [
+        element.dataset.boardCardId!,
+        { w: element.offsetWidth, h: element.offsetHeight },
+      ]),
+    );
+    const nextPos = computeCascadeTreeLayout({
+      nodes: graph.nodes,
+      edges: [...graph.edges, ...manualEdges],
+      resultCards,
+      allMaps,
+      notes,
+      hiddenIds,
+      rootId: rootEntityId,
+      fixedPositions: Object.fromEntries([
+        ...notes.map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
+        ...pinnedIds.filter((id) => resolvedPositions[id]).map((id) => [id, resolvedPositions[id]] as const),
+      ]),
+      dimensions,
+    });
+    const mergedPositions = { ...positions, ...nextPos };
+    setPositions(mergedPositions);
+    const rect = containerRef.current?.getBoundingClientRect();
+    const arranged = Object.entries(nextPos)
+      .map(([id, position]) => ({ ...geometries[id], ...position, ...(dimensions[id] ?? {}) }))
+      .filter((card) => card.w && card.h);
+    if (rect && arranged.length) {
+      const minX = Math.min(...arranged.map((card) => card.x));
+      const minY = Math.min(...arranged.map((card) => card.y));
+      const maxX = Math.max(...arranged.map((card) => card.x + card.w));
+      const maxY = Math.max(...arranged.map((card) => card.y + card.h));
+      const nextZoom = Math.max(0.25, Math.min(1.15, rect.width / (maxX - minX + 180), rect.height / (maxY - minY + 180)));
+      const nextPan = {
+        x: rect.width / 2 - ((minX + maxX) / 2) * nextZoom,
+        y: rect.height / 2 - ((minY + maxY) / 2) * nextZoom,
+      };
+      setZoom(nextZoom);
+      setPan(nextPan);
+      void saveImmediately({ positions: mergedPositions, zoom: nextZoom, pan: nextPan });
+    } else {
+      void saveImmediately({ positions: mergedPositions });
+    }
+    const rootNode = rootEntityId ? graph.nodes.find((n) => n.id === rootEntityId) : undefined;
+    const total = Object.keys(nextPos).length;
+    const suffix = rootNode ? ` · корень: ${rootNode.label}` : '';
+    pushNotification(
+      `Каскадная раскладка: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}${suffix}`,
+      'success',
+      3800,
+    );
+  }
+
+  function applyLayoutMode(mode: 'cascade' | 'radial' | 'cluster' | 'tidy') {
+    setActiveLayoutMode(mode);
+    if (mode === 'cascade') {
+      applyCascadeLayout();
+      setLayoutMenuOpen(false);
+      return;
+    }
     if (mode === 'tidy') {
       tidyBoard();
       setLayoutMenuOpen(false);
@@ -3942,7 +4008,7 @@ export function OsintWhiteboard({
           >
             {correlatingHidden ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
           </button>
-          <button onClick={tidyBoard} title="Привести в порядок (расположить связанные карточки)" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
+          <button onClick={() => applyLayoutMode(activeLayoutMode)} title="Привести в порядок (текущий режим раскладки)" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
             <LayoutGrid className="h-4 w-4" />
           </button>
           <button
@@ -3957,10 +4023,124 @@ export function OsintWhiteboard({
               <Compass className="h-4 w-4" />
             </button>
             {layoutMenuOpen && (
-              <div className="liquid-glass-pill absolute right-12 top-0 z-40 w-48 rounded-xl p-1.5 text-xs text-zinc-200">
-                <button onClick={() => applyLayoutMode('tidy')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-[#98aee2] hover:bg-white/10">Связи слева направо</button>
-                <button onClick={() => applyLayoutMode('radial')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-white/10">Радиальная</button>
-                <button onClick={() => applyLayoutMode('cluster')} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-white/10">По группам</button>
+              <div className="liquid-glass-pill absolute right-12 top-0 z-40 w-[268px] rounded-2xl border border-white/12 p-2 text-xs text-zinc-200 shadow-2xl">
+                <div className="px-2 pb-1.5 pt-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+                  Режим расстановки
+                </div>
+                <div className="space-y-1">
+                  <button
+                    onClick={() => applyLayoutMode('cascade')}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${
+                      activeLayoutMode === 'cascade'
+                        ? 'border border-[#6c8cd5]/45 bg-[#6c8cd5]/15 text-white'
+                        : 'border border-transparent hover:bg-white/[0.07] text-zinc-200'
+                    }`}
+                  >
+                    <svg viewBox="0 0 28 24" className="h-6 w-7 shrink-0 text-[#7ea1ee]" fill="none" stroke="currentColor" strokeWidth="1.5">
+                      <rect x="1.5" y="9" width="6" height="6" rx="1.5" fill="currentColor" fillOpacity="0.25" />
+                      <rect x="11.5" y="2.5" width="5.5" height="5" rx="1.2" />
+                      <rect x="11.5" y="9.5" width="5.5" height="5" rx="1.2" />
+                      <rect x="11.5" y="16.5" width="5.5" height="5" rx="1.2" />
+                      <rect x="21" y="2.5" width="5.5" height="5" rx="1.2" />
+                      <rect x="21" y="10" width="5.5" height="5" rx="1.2" />
+                      <path d="M7.5 12H9.5M9.5 5H11.5M9.5 12H11.5M9.5 19H11.5M9.5 5V19M17 5H21M17 12H21" strokeLinecap="round" />
+                    </svg>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-medium text-white">Каскад слева → направо</span>
+                        {activeLayoutMode === 'cascade' && (
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#7ea1ee]" />
+                        )}
+                      </div>
+                      <div className="text-[10px] text-zinc-400">Главный блок слева, ветки столбцами</div>
+                    </div>
+                  </button>
+
+                  <button
+                    onClick={() => applyLayoutMode('tidy')}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${
+                      activeLayoutMode === 'tidy'
+                        ? 'border border-[#6c8cd5]/45 bg-[#6c8cd5]/15 text-white'
+                        : 'border border-transparent hover:bg-white/[0.07] text-zinc-200'
+                    }`}
+                  >
+                    <svg viewBox="0 0 28 24" className="h-6 w-7 shrink-0 text-zinc-400" fill="none" stroke="currentColor" strokeWidth="1.5">
+                      <rect x="2" y="3" width="6.5" height="5.5" rx="1.2" />
+                      <rect x="11" y="3" width="6.5" height="5.5" rx="1.2" />
+                      <rect x="20" y="3" width="6" height="5.5" rx="1.2" />
+                      <rect x="2" y="13.5" width="10.5" height="7" rx="1.2" strokeDasharray="2 1.5" />
+                      <rect x="15" y="13.5" width="11" height="7" rx="1.2" strokeDasharray="2 1.5" />
+                    </svg>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-medium">Компактная сетка</span>
+                        {activeLayoutMode === 'tidy' && (
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#7ea1ee]" />
+                        )}
+                      </div>
+                      <div className="text-[10px] text-zinc-400">Уровни плотно, отчёты снизу</div>
+                    </div>
+                  </button>
+
+                  <button
+                    onClick={() => applyLayoutMode('radial')}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${
+                      activeLayoutMode === 'radial'
+                        ? 'border border-[#6c8cd5]/45 bg-[#6c8cd5]/15 text-white'
+                        : 'border border-transparent hover:bg-white/[0.07] text-zinc-200'
+                    }`}
+                  >
+                    <svg viewBox="0 0 28 24" className="h-6 w-7 shrink-0 text-zinc-400" fill="none" stroke="currentColor" strokeWidth="1.5">
+                      <circle cx="14" cy="12" r="3" fill="currentColor" fillOpacity="0.25" />
+                      <circle cx="14" cy="3.5" r="2" />
+                      <circle cx="22.5" cy="12" r="2" />
+                      <circle cx="14" cy="20.5" r="2" />
+                      <circle cx="5.5" cy="12" r="2" />
+                      <path d="M14 5.5V9M17 12H20.5M14 15V18.5M7.5 12H11" strokeLinecap="round" />
+                    </svg>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-medium">Радиальная</span>
+                        {activeLayoutMode === 'radial' && (
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#7ea1ee]" />
+                        )}
+                      </div>
+                      <div className="text-[10px] text-zinc-400">Кольцами вокруг главного узла</div>
+                    </div>
+                  </button>
+
+                  <button
+                    onClick={() => applyLayoutMode('cluster')}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${
+                      activeLayoutMode === 'cluster'
+                        ? 'border border-[#6c8cd5]/45 bg-[#6c8cd5]/15 text-white'
+                        : 'border border-transparent hover:bg-white/[0.07] text-zinc-200'
+                    }`}
+                  >
+                    <svg viewBox="0 0 28 24" className="h-6 w-7 shrink-0 text-zinc-400" fill="none" stroke="currentColor" strokeWidth="1.5">
+                      <rect x="2" y="2.5" width="10.5" height="19" rx="2" strokeDasharray="2 1.5" />
+                      <rect x="4.5" y="5.5" width="5.5" height="4.5" rx="1" />
+                      <rect x="4.5" y="13" width="5.5" height="4.5" rx="1" />
+                      <rect x="15.5" y="2.5" width="10.5" height="19" rx="2" strokeDasharray="2 1.5" />
+                      <rect x="18" y="5.5" width="5.5" height="4.5" rx="1" />
+                      <rect x="18" y="13" width="5.5" height="4.5" rx="1" />
+                    </svg>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-medium">По группам</span>
+                        {activeLayoutMode === 'cluster' && (
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#7ea1ee]" />
+                        )}
+                      </div>
+                      <div className="text-[10px] text-zinc-400">Кластеры и связные части отдельно</div>
+                    </div>
+                  </button>
+                </div>
+                <div className="mt-2 border-t border-white/10 px-2 pt-1.5 text-[10px] text-zinc-500">
+                  {primarySelectedId && graph.nodes.some((n) => n.id === primarySelectedId)
+                    ? `Корень: ${graph.nodes.find((n) => n.id === primarySelectedId)?.label ?? ''}`
+                    : 'Выделите блок, чтобы сделать его главным слева'}
+                </div>
               </div>
             )}
           </div>
@@ -4414,6 +4594,7 @@ export function OsintWhiteboard({
               <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">Быстрые команды</div>
               <button onClick={() => { setSearchOpen(false); setIocModalOpen(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Database className="h-3.5 w-3.5 text-[#6c8cd5]" /> Извлечь IOC из текста</button>
               <button onClick={() => { setSearchOpen(false); fileIntelInputRef.current?.click(); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><FileText className="h-3.5 w-3.5 text-[#6c8cd5]" /> Метаданные файла (EXIF/PDF)</button>
+              <button onClick={() => { setSearchOpen(false); applyLayoutMode('cascade'); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Compass className="h-3.5 w-3.5 text-[#6c8cd5]" /> Каскад слева → направо</button>
               <button onClick={() => { setSearchOpen(false); applyLayoutMode('radial'); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Compass className="h-3.5 w-3.5 text-[#6c8cd5]" /> Радиальная раскладка</button>
               <button onClick={() => { setSearchOpen(false); setHubMode((v) => !v); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Network className="h-3.5 w-3.5 text-[#6c8cd5]" /> Подсветка хабов центральности</button>
               <button onClick={() => { setSearchOpen(false); setSnapshotsModalOpen(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><History className="h-3.5 w-3.5 text-[#6c8cd5]" /> Снимки / Версии доски</button>
