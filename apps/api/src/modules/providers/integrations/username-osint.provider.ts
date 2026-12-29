@@ -21,6 +21,91 @@ interface PlatformHit {
   extra?: Record<string, unknown>;
 }
 
+interface WebMention {
+  title: string;
+  url: string;
+  domain: string;
+  snippet: string;
+  source: 'bing' | 'duckduckgo';
+  favicon: string;
+}
+
+function stripTags(s: string): string {
+  return decodeHtmlEntities(s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+}
+
+function extractDomainSafe(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+async function searchBingRss(query: string, limit = 10): Promise<WebMention[]> {
+  const xml = await fetchText(`https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&count=${limit}`, 7_000);
+  if (!xml) return [];
+  const items: WebMention[] = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(xml)) !== null && items.length < limit) {
+    const block = m[1];
+    const title = stripTags(block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] ?? '');
+    const link = stripTags(block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] ?? '');
+    const desc = stripTags(block.match(/<description>([\s\S]*?)<\/description>/i)?.[1] ?? '');
+    if (!title || !/^https?:\/\//i.test(link)) continue;
+    const domain = extractDomainSafe(link);
+    if (!domain) continue;
+    items.push({
+      title: title.slice(0, 160),
+      url: link,
+      domain,
+      snippet: desc.slice(0, 240),
+      source: 'bing',
+      favicon: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`,
+    });
+  }
+  return items;
+}
+
+async function searchDuckDuckGoHtml(query: string, limit = 10): Promise<WebMention[]> {
+  const html = await fetchText(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, 7_000);
+  if (!html) return [];
+  const items: WebMention[] = [];
+  const blockRe = /<div class="result[^"]*">([\s\S]*?)<div class="clear"><\/div>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = blockRe.exec(html)) !== null && items.length < limit) {
+    const block = m[1];
+    const linkM = block.match(/<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!linkM) continue;
+    let url = decodeHtmlEntities(linkM[1]);
+    if (url.includes('uddg=')) {
+      const uddg = url.match(/uddg=([^&]+)/)?.[1];
+      if (uddg) {
+        try {
+          url = decodeURIComponent(uddg);
+        } catch {
+          // keep raw
+        }
+      }
+    }
+    if (!/^https?:\/\//i.test(url)) continue;
+    const title = stripTags(linkM[2]);
+    const snippet = stripTags(block.match(/<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>/i)?.[1] ?? '');
+    const domain = extractDomainSafe(url);
+    if (!title || !domain) continue;
+    items.push({
+      title: title.slice(0, 160),
+      url,
+      domain,
+      snippet: snippet.slice(0, 240),
+      source: 'duckduckgo',
+      favicon: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`,
+    });
+  }
+  return items;
+}
+
 const UA = {
   'User-Agent':
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -580,11 +665,49 @@ export class UsernameOsintProvider extends BaseProvider {
       ),
     ];
 
-    const settled = await Promise.allSettled(probes);
+    const [settled, bingMentions, ddgMentions] = await Promise.all([
+      Promise.allSettled(probes),
+      searchBingRss(`"${handle}"`, 10),
+      searchDuckDuckGoHtml(`"${handle}"`, 10),
+    ]);
     const found: PlatformHit[] = [];
     for (const s of settled) {
       if (s.status === 'fulfilled' && s.value) found.push(s.value);
     }
+
+    // Deduplicate live web search mentions
+    const webMentions: WebMention[] = [];
+    const seenMentionUrls = new Set<string>();
+    for (const item of [...bingMentions, ...ddgMentions]) {
+      const norm = item.url.replace(/\/+$/, '').toLowerCase();
+      if (seenMentionUrls.has(norm)) continue;
+      seenMentionUrls.add(norm);
+      webMentions.push(item);
+      if (webMentions.length >= 16) break;
+    }
+
+    const googleDorks = [
+      {
+        label: `Google: "${handle}"`,
+        query: `"${handle}"`,
+        url: `https://www.google.com/search?q=${encodeURIComponent(`"${handle}"`)}`,
+      },
+      {
+        label: 'Соцсети (TT / IG / TG / X / VK)',
+        query: `"${handle}" (site:tiktok.com OR site:instagram.com OR site:t.me OR site:x.com OR site:vk.com)`,
+        url: `https://www.google.com/search?q=${encodeURIComponent(`"${handle}" (site:tiktok.com OR site:instagram.com OR site:t.me OR site:x.com OR site:vk.com)`)}`,
+      },
+      {
+        label: 'Утечки, Pastebin и код',
+        query: `"${handle}" (site:pastebin.com OR site:github.com OR "leak" OR "breach" OR "email")`,
+        url: `https://www.google.com/search?q=${encodeURIComponent(`"${handle}" (site:pastebin.com OR site:github.com OR "leak" OR "breach" OR "email")`)}`,
+      },
+      {
+        label: 'Форумы и упоминания',
+        query: `"${handle}" (site:reddit.com OR site:habr.com OR site:medium.com OR site:youtube.com)`,
+        url: `https://www.google.com/search?q=${encodeURIComponent(`"${handle}" (site:reddit.com OR site:habr.com OR site:medium.com OR site:youtube.com)`)}`,
+      },
+    ];
 
     const names = Array.from(new Set(found.map((f) => f.name).filter((v): v is string => Boolean(v))));
     const avatars = Array.from(new Set(found.map((f) => f.avatar).filter((v): v is string => Boolean(v))));
@@ -655,6 +778,9 @@ export class UsernameOsintProvider extends BaseProvider {
         avatar_url: avatars[0],
         urls: found.map((f) => f.url),
         social_pivots: socialPivots,
+        google_dorks: googleDorks,
+        web_mentions_count: webMentions.length,
+        web_mentions: webMentions,
         details: found.map((f) => ({
           platform: f.platform,
           category: f.category,

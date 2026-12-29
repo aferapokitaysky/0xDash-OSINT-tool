@@ -12,9 +12,12 @@ import {
   Database,
   ExternalLink,
   GitBranch,
+  Globe,
   Link2,
   Loader2,
+  Plus,
   Radar,
+  Search,
   Sparkles,
   X,
   Zap,
@@ -22,8 +25,9 @@ import {
 import type { GraphNode } from '@/lib/api';
 import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './crypto-badge';
 import { GeminiStarIcon } from './ai-analyst-modal';
+import { SiteFavicon, extractSiteMeta } from './site-favicon';
 import { flattenEntries } from './whiteboard-geometry';
-import { cn } from '@/lib/utils';
+import { cn, safeHttpUrl } from '@/lib/utils';
 
 export function EntityInspectorDrawer({
   node,
@@ -39,6 +43,7 @@ export function EntityInspectorDrawer({
   onOpenPlaybook,
   onOpenCryptoTrace,
   onPinToAi,
+  onAddUrlToBoard,
   onCopy,
   onClose,
 }: {
@@ -55,10 +60,114 @@ export function EntityInspectorDrawer({
   onOpenPlaybook: (node: GraphNode) => void;
   onOpenCryptoTrace: (node: GraphNode) => void;
   onPinToAi: (node: GraphNode) => void;
+  onAddUrlToBoard?: (url: string, parentId: string) => void;
   onCopy: (text: string, label?: string) => void;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<'overview' | 'providers' | 'findings'>('overview');
+  const isSocialTarget = node.kind === 'USERNAME' || node.kind === 'SOCIAL_PROFILE';
+  const siteMeta = useMemo(() => extractSiteMeta(node.kind, node.label), [node.kind, node.label]);
+
+  const socialFeed = useMemo(() => {
+    const resList = node.results ?? [];
+    const usernameRes = resList.find((r) => r.provider === 'username-osint' && r.status === 'OK');
+    const deepRes = resList.find((r) => r.provider === 'social-profiles-deep' && r.status === 'OK');
+    const uData = (usernameRes?.data ?? {}) as Record<string, any>;
+    const dData = (deepRes?.data ?? {}) as Record<string, any>;
+
+    const profiles: Array<{
+      platform: string;
+      url: string;
+      hostname: string;
+      name?: string;
+      bio?: string;
+      followers?: number | string;
+      category?: string;
+    }> = [];
+    const seenUrls = new Set<string>();
+    const rawProfiles = [
+      ...(Array.isArray(uData.details) ? uData.details : []),
+      ...(Array.isArray(dData.profiles) ? dData.profiles : []),
+    ];
+    for (const p of rawProfiles) {
+      if (!p || typeof p.url !== 'string') continue;
+      const safe = safeHttpUrl(p.url);
+      if (!safe) continue;
+      const key = safe.replace(/\/+$/, '').toLowerCase();
+      if (seenUrls.has(key)) continue;
+      seenUrls.add(key);
+      let hostname = '';
+      try {
+        hostname = new URL(safe).hostname.replace(/^www\./, '');
+      } catch {
+        hostname = '';
+      }
+      profiles.push({
+        platform: String(p.platform || hostname || 'Profile'),
+        url: safe,
+        hostname,
+        name: typeof p.name === 'string' ? p.name : typeof p.display_name === 'string' ? p.display_name : typeof p.full_name === 'string' ? p.full_name : undefined,
+        bio: typeof p.bio === 'string' ? p.bio : undefined,
+        followers: p.followers,
+        category: typeof p.category === 'string' ? p.category : undefined,
+      });
+    }
+
+    const webMentions: Array<{
+      title: string;
+      url: string;
+      domain: string;
+      snippet: string;
+      source?: string;
+    }> = [];
+    if (Array.isArray(uData.web_mentions)) {
+      for (const m of uData.web_mentions) {
+        const safe = typeof m?.url === 'string' ? safeHttpUrl(m.url) : null;
+        if (!safe || !m?.title) continue;
+        webMentions.push({
+          title: String(m.title),
+          url: safe,
+          domain: String(m.domain || ''),
+          snippet: String(m.snippet || ''),
+          source: typeof m.source === 'string' ? m.source : undefined,
+        });
+      }
+    }
+
+    const handle = String(uData.username || node.label.trim().replace(/^@/, ''));
+    const googleDorks: Array<{ label: string; url: string }> = Array.isArray(uData.google_dorks)
+      ? uData.google_dorks
+          .map((d: any) => ({ label: String(d?.label || 'Google'), url: safeHttpUrl(d?.url) }))
+          .filter((d: any): d is { label: string; url: string } => Boolean(d.url))
+      : isSocialTarget
+        ? [
+            { label: `Google: "${handle}"`, url: `https://www.google.com/search?q=${encodeURIComponent(`"${handle}"`)}` },
+            { label: 'Соцсети (TT / IG / TG / X / VK)', url: `https://www.google.com/search?q=${encodeURIComponent(`"${handle}" (site:tiktok.com OR site:instagram.com OR site:t.me OR site:x.com OR site:vk.com)`)}` },
+            { label: 'Утечки и Pastebin', url: `https://www.google.com/search?q=${encodeURIComponent(`"${handle}" (site:pastebin.com OR site:github.com OR "leak" OR "breach")`)}` },
+          ]
+        : [];
+
+    const avatarUrl = safeHttpUrl(uData.avatar_url || dData.avatar_url);
+    const names = Array.from(new Set([...(Array.isArray(uData.discovered_names) ? uData.discovered_names : [])].filter((x): x is string => typeof x === 'string')));
+    const emails = Array.from(new Set([...(Array.isArray(uData.discovered_emails) ? uData.discovered_emails : [])].filter((x): x is string => typeof x === 'string')));
+    const locations = Array.from(new Set([...(Array.isArray(uData.discovered_locations) ? uData.discovered_locations : [])].filter((x): x is string => typeof x === 'string')));
+
+    return {
+      hasData: isSocialTarget || profiles.length > 0 || webMentions.length > 0,
+      handle,
+      avatarUrl,
+      names,
+      emails,
+      locations,
+      profiles,
+      webMentions,
+      googleDorks,
+    };
+  }, [node.results, node.label, isSocialTarget]);
+
+  const [tab, setTab] = useState<'feed' | 'overview' | 'providers' | 'findings'>(
+    socialFeed.hasData ? 'feed' : 'overview',
+  );
+  const [addedUrls, setAddedUrls] = useState<Record<string, boolean>>({});
   const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
   const [rawProviders, setRawProviders] = useState<Record<string, boolean>>({});
   const [copiedMain, setCopiedMain] = useState(false);
@@ -108,15 +217,19 @@ export function EntityInspectorDrawer({
       aria-label="Просмотр карточки"
       onPointerDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
-      className="wb-card animate-fade-up absolute bottom-20 right-[72px] top-14 z-40 flex w-[410px] max-w-[calc(100%-5.5rem)] flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#131318]/98 shadow-[0_24px_80px_rgba(0,0,0,0.88)] backdrop-blur-xl select-text"
+      className={cn(
+        'wb-card animate-fade-up absolute bottom-20 right-[72px] top-14 z-40 flex max-w-[calc(100%-5.5rem)] flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#131318]/98 shadow-[0_24px_80px_rgba(0,0,0,0.88)] backdrop-blur-xl select-text',
+        socialFeed.hasData ? 'w-[540px]' : 'w-[420px]',
+      )}
     >
       {/* Header */}
       <div className="border-b border-white/[0.08] px-4 py-3.5">
         <div className="flex items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {cryptoNet && <CryptoLogo network={cryptoNet.id} size={16} />}
+            {!cryptoNet && siteMeta && <SiteFavicon hostname={siteMeta.hostname} size={16} />}
             <span className="rounded-md border border-white/[0.1] bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#bacaee]">
-              {node.kind === 'CRYPTO_WALLET' ? 'WALLET' : node.kind}
+              {siteMeta?.brand ? siteMeta.brand : node.kind === 'CRYPTO_WALLET' ? 'WALLET' : node.kind}
             </span>
             {isCrypto && <CryptoNetworkPill value={node.label} results={node.results} />}
             {isAiCreated && (
@@ -221,6 +334,9 @@ export function EntityInspectorDrawer({
       <div className="flex items-center gap-1 border-b border-white/[0.07] bg-[#16161c] px-4 py-1.5 text-xs">
         {(
           [
+            ...(socialFeed.hasData
+              ? ([['feed', `Лента (${socialFeed.profiles.length + socialFeed.webMentions.length})`]] as const)
+              : []),
             ['overview', `Обзор (${neighbors.length})`],
             ['providers', `Провайдеры (${results.length})`],
             ['findings', `Находки (${findings.length})`],
@@ -242,6 +358,199 @@ export function EntityInspectorDrawer({
 
       {/* Body */}
       <div className="wb-scroll flex-1 overflow-y-auto p-4 space-y-4">
+        {tab === 'feed' && (
+          <div className="space-y-4">
+            {/* Profile Hero Banner */}
+            <div className="flex items-center gap-3.5 rounded-2xl border border-white/[0.08] bg-gradient-to-r from-[#6c8cd5]/12 via-white/[0.02] to-transparent p-3.5">
+              {socialFeed.avatarUrl ? (
+                <img
+                  src={socialFeed.avatarUrl}
+                  alt={socialFeed.handle}
+                  referrerPolicy="no-referrer"
+                  className="h-12 w-12 shrink-0 rounded-full border border-white/15 object-cover"
+                />
+              ) : (
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-[#6c8cd5]/30 bg-[#6c8cd5]/15 font-mono text-sm font-bold text-[#bacaee]">
+                  @{socialFeed.handle.slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="truncate font-mono text-sm font-semibold text-white">@{socialFeed.handle}</span>
+                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                    {socialFeed.profiles.length} профилей
+                  </span>
+                  {socialFeed.webMentions.length > 0 && (
+                    <span className="rounded-full bg-[#6c8cd5]/20 px-2 py-0.5 font-mono text-[10px] text-[#bacaee]">
+                      {socialFeed.webMentions.length} в поиске
+                    </span>
+                  )}
+                </div>
+                {(socialFeed.names.length > 0 || socialFeed.locations.length > 0 || socialFeed.emails.length > 0) && (
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {socialFeed.names.slice(0, 3).map((nm) => (
+                      <span key={nm} className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-200">{nm}</span>
+                    ))}
+                    {socialFeed.locations.slice(0, 2).map((loc) => (
+                      <span key={loc} className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-400">{loc}</span>
+                    ))}
+                    {socialFeed.emails.slice(0, 2).map((em) => (
+                      <span key={em} className="rounded-md bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">{em}</span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 1-Click Google Dorks */}
+            {socialFeed.googleDorks.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                  <Search className="h-3 w-3 text-[#8cb0f8]" /> Поиск в Google
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {socialFeed.googleDorks.map((dork) => (
+                    <a
+                      key={dork.label}
+                      href={dork.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1.5 text-[11px] text-zinc-200 transition hover:border-[#6c8cd5]/50 hover:bg-[#6c8cd5]/15 hover:text-white"
+                    >
+                      <SiteFavicon hostname="google.com" size={13} />
+                      <span>{dork.label}</span>
+                      <ExternalLink className="h-2.5 w-2.5 text-zinc-500" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Found Social & Dev Profiles Grid */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                  <Globe className="h-3 w-3 text-[#8cb0f8]" /> Найденные профили ({socialFeed.profiles.length})
+                </span>
+              </div>
+              {socialFeed.profiles.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-white/[0.08] p-4 text-center text-xs text-zinc-500">
+                  Нажмите «Проверить» сверху — провайдер просканирует 46 соцсетей и соберёт упоминания из поиска.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {socialFeed.profiles.map((p) => (
+                    <div
+                      key={p.url}
+                      className="group flex flex-col justify-between gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 transition hover:border-[#6c8cd5]/45 hover:bg-white/[0.05]"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <SiteFavicon hostname={p.hostname} size={20} />
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-semibold text-white">{p.platform}</div>
+                            {p.name && <div className="truncate text-[10.5px] text-zinc-400">{p.name}</div>}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {onAddUrlToBoard && (
+                            <button
+                              type="button"
+                              title="Добавить профиль на доску"
+                              onClick={() => {
+                                onAddUrlToBoard(p.url, node.id);
+                                setAddedUrls((prev) => ({ ...prev, [p.url]: true }));
+                              }}
+                              className="rounded-md p-1 text-zinc-400 transition hover:bg-[#6c8cd5]/20 hover:text-white"
+                            >
+                              {addedUrls[p.url] ? <Check className="h-3 w-3 text-emerald-400" /> : <Plus className="h-3 w-3" />}
+                            </button>
+                          )}
+                          <a
+                            href={p.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Открыть профиль"
+                            className="rounded-md p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        </div>
+                      </div>
+                      {p.bio && <p className="line-clamp-2 text-[11px] leading-4 text-zinc-400">{p.bio}</p>}
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500">
+                        <span className="truncate font-mono">{p.hostname}</span>
+                        {p.followers !== undefined && (
+                          <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-zinc-300">
+                            {p.followers}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Live Web Search Mentions Feed */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                <Search className="h-3 w-3 text-emerald-400" /> Лента упоминаний в сети ({socialFeed.webMentions.length})
+              </div>
+              {socialFeed.webMentions.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-white/[0.08] p-3 text-center text-[11px] text-zinc-500">
+                  Упоминания в поисковиках загрузятся автоматически при нажатии «Проверить».
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {socialFeed.webMentions.map((m) => (
+                    <div
+                      key={m.url}
+                      className="rounded-xl border border-white/[0.08] bg-[#16171e] p-3 transition hover:border-[#6c8cd5]/45"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <SiteFavicon hostname={m.domain} size={16} />
+                          <span className="truncate font-mono text-[10.5px] text-zinc-400">{m.domain}</span>
+                          {m.source && (
+                            <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9px] uppercase text-zinc-400">
+                              {m.source}
+                            </span>
+                          )}
+                        </div>
+                        {onAddUrlToBoard && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onAddUrlToBoard(m.url, node.id);
+                              setAddedUrls((prev) => ({ ...prev, [m.url]: true }));
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] text-zinc-300 transition hover:border-[#6c8cd5]/50 hover:bg-[#6c8cd5]/20 hover:text-white"
+                          >
+                            {addedUrls[m.url] ? <Check className="h-2.5 w-2.5 text-emerald-400" /> : <Plus className="h-2.5 w-2.5" />}
+                            На доску
+                          </button>
+                        )}
+                      </div>
+                      <a
+                        href={m.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-1.5 block text-[12.5px] font-semibold leading-snug text-[#9ebbf8] hover:text-white hover:underline"
+                      >
+                        {m.title}
+                      </a>
+                      {m.snippet && (
+                        <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-zinc-400">{m.snippet}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {tab === 'overview' && (
           <>
             {node.notes && (

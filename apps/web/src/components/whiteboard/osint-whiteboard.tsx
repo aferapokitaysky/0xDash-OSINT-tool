@@ -79,6 +79,7 @@ import { CaseBriefingModal } from './case-briefing';
 import { PlaybookModal } from './playbook-modal';
 import { CryptoTraceModal } from './crypto-trace-modal';
 import { EntityInspectorDrawer } from './entity-inspector-drawer';
+import { SiteFavicon, extractSiteMeta } from './site-favicon';
 import { SmartCleanupModal } from './smart-cleanup-modal';
 import { AiAnalystModal, GeminiStarIcon, type PinnedChatItem } from './ai-analyst-modal';
 import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './crypto-badge';
@@ -3148,11 +3149,15 @@ export function OsintWhiteboard({
                           setDrawerTab('none');
                           setInspectEntityId(node.id);
                         }}
-                        title="Просмотр полной информации о карточке (2×клик)"
+                        title={
+                          node.kind === 'USERNAME' || node.kind === 'SOCIAL_PROFILE'
+                            ? 'Открыть ленту соцсетей и упоминаний в поиске (2×клик)'
+                            : 'Просмотр полной информации о карточке (2×клик)'
+                        }
                         className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-white/10 hover:text-white"
                       >
                         <FileText className="h-3.5 w-3.5 text-[#98aee2]" />
-                        <span>Инфо</span>
+                        <span>{node.kind === 'USERNAME' || node.kind === 'SOCIAL_PROFILE' ? 'Лента' : 'Инфо'}</span>
                       </button>
                       <button
                         onClick={() => pinToAiChat([{ kind: 'entity', id: node.id, label: node.label, entityKind: node.kind }])}
@@ -3195,14 +3200,25 @@ export function OsintWhiteboard({
                       {(() => {
                         const isCrypto = node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label);
                         const resolved = isCrypto ? resolveNodeCryptoNetworks(node.label, node.results) : null;
-                        return resolved?.primary ? (
-                          <CryptoLogo network={resolved.primary.id} size={15} />
-                        ) : (
-                          <Icon className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />
-                        );
+                        if (resolved?.primary) return <CryptoLogo network={resolved.primary.id} size={15} />;
+                        const siteMeta = extractSiteMeta(node.kind, node.label);
+                        if (siteMeta) {
+                          return (
+                            <SiteFavicon
+                              hostname={siteMeta.hostname}
+                              size={16}
+                              fallback={<Icon className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />}
+                            />
+                          );
+                        }
+                        return <Icon className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />;
                       })()}
-                      <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                        {node.kind === 'CRYPTO_WALLET' ? 'WALLET' : node.kind}
+                      <span className="truncate font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                        {(() => {
+                          if (node.kind === 'CRYPTO_WALLET') return 'WALLET';
+                          const siteMeta = extractSiteMeta(node.kind, node.label);
+                          return siteMeta?.brand ?? node.kind;
+                        })()}
                       </span>
                       {(node.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(node.label)) && (
                         <CryptoNetworkPill value={node.label} results={node.results} />
@@ -3260,10 +3276,10 @@ export function OsintWhiteboard({
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-2">
                     <p
-                      className={`font-mono text-[13px] font-semibold text-white ${selected ? 'line-clamp-2 break-words leading-snug' : 'truncate'}`}
+                      className={`font-mono text-[13px] font-semibold text-white ${selected ? 'line-clamp-2 break-all leading-snug' : 'truncate'}`}
                       title={node.label}
                     >
-                      {node.label}
+                      {extractSiteMeta(node.kind, node.label)?.displayLabel ?? node.label}
                     </p>
                     {(repeatedFieldsByEntity.get(node.id)?.length ?? 0) > 0 && <span className="shrink-0 rounded-full bg-[#6c8cd5]/15 px-1.5 py-0.5 text-[9px] text-[#98aee2]" title="Одинаковые поля в результатах разных провайдеров">{repeatedFieldsByEntity.get(node.id)?.length} общих</span>}
                     {(() => {
@@ -5611,6 +5627,9 @@ export function OsintWhiteboard({
             onOpenPlaybook={(n) => setPlaybookEntity(n)}
             onOpenCryptoTrace={(n) => setCryptoTraceEntity(n)}
             onPinToAi={(n) => pinToAiChat([{ kind: 'entity', id: n.id, label: n.label, entityKind: n.kind }])}
+            onAddUrlToBoard={(url, parentId) => {
+              addEntityMut.mutate({ value: url, kind: 'URL', fromId: parentId });
+            }}
             onCopy={(text, lbl) => {
               void navigator.clipboard?.writeText(text);
               showToast(lbl ? `Скопировано: ${lbl}` : 'Скопировано в буфер');
