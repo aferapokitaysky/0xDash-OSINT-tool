@@ -52,6 +52,8 @@ import {
   Eraser,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
+  EyeOff,
   MessageSquare,
   Signal,
   Boxes,
@@ -130,6 +132,29 @@ import {
   type ExtractedIoc,
   type HandleSide,
 } from './whiteboard-geometry';
+import {
+  extractEntityIntel,
+  shortProviderName,
+  type EntityIntelSummary,
+  type IntelTone,
+} from './osint-result-summary';
+
+function intelChipClasses(tone: IntelTone): string {
+  switch (tone) {
+    case 'emerald':
+      return 'border-emerald-400/25 bg-emerald-500/12 text-emerald-300';
+    case 'amber':
+      return 'border-amber-400/25 bg-amber-500/12 text-amber-300';
+    case 'rose':
+      return 'border-rose-400/30 bg-rose-500/14 text-rose-300';
+    case 'blue':
+      return 'border-sky-400/25 bg-sky-500/12 text-sky-300';
+    case 'violet':
+      return 'border-violet-400/25 bg-violet-500/12 text-violet-300';
+    default:
+      return 'border-white/10 bg-white/[0.06] text-zinc-300';
+  }
+}
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s)<>]+)/g);
@@ -459,10 +484,12 @@ export function OsintWhiteboard({
   const [kindFilter, setKindFilter] = useState<'ALL' | 'IP' | 'DOMAIN' | 'USERNAME' | 'CRYPTO_WALLET' | 'EMAIL' | 'RISK'>('ALL');
   const [filterBarOpen, setFilterBarOpen] = useState(false);
   const [hiddenMenuOpen, setHiddenMenuOpen] = useState(false);
-  // Keep dense provider JSON cards folded when an entity has >= 3 reports so the graph stays compact and readable
+  // Clean Graph Mode by default: keep bulky report cards folded into entity intel chips until expanded
   const [showAllReports, setShowAllReports] = useState(false);
   const [showAllEdgeLabels, setShowAllEdgeLabels] = useState(false);
   const [expandedReportNodes, setExpandedReportNodes] = useState<Record<string, boolean>>({});
+  const [activeReportTabs, setActiveReportTabs] = useState<Record<string, string>>({});
+  const [collapsedReportCards, setCollapsedReportCards] = useState<Record<string, boolean>>({});
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [livePeers, setLivePeers] = useState(1);
   const bcRef = useRef<{ ch: BroadcastChannel; peerId: string } | null>(null);
@@ -788,26 +815,44 @@ export function OsintWhiteboard({
     showToast('Повторено');
   }, [future, currentSnapshot, applySnapshot, showToast]);
 
-  // Derived provider result cards + auto-extracted map cards
-  // When showAllReports is false (default), entities with >= 3 provider reports fold them behind a 1-click badge on the card
-  const { resultCards, totalResultCount, autoMaps } = useMemo(() => {
-    const rCards: Array<{ id: string; entityId: string; entityValue: string; result: ProviderResult }> = [];
+  // Derived unified provider report hubs (1 tabbed card per entity) + per-entity smart intel summary + auto-extracted map cards.
+  // Default Clean Graph Mode (showAllReports = false): bulky report cards stay hidden behind compact intel chips on each entity card until expanded.
+  const { resultCards, entityIntelMap, totalResultCount, autoMaps } = useMemo(() => {
+    const rCards: Array<{
+      id: string;
+      entityId: string;
+      entityValue: string;
+      results: ProviderResult[];
+      result: ProviderResult;
+      summary: EntityIntelSummary;
+    }> = [];
+    const intelMap: Record<string, EntityIntelSummary> = {};
     const aMaps: BoardMapCard[] = [];
     let totalRes = 0;
     for (const node of graph.nodes) {
       if (hiddenIds.includes(node.id)) continue;
       const visibleResults = (node.results ?? []).filter((res) => !hiddenIds.includes(`res-${res.id}`));
       totalRes += visibleResults.length;
+      const summary = extractEntityIntel(visibleResults);
+      intelMap[node.id] = summary;
+
       const reportsExpanded =
-        showAllReports ||
-        Boolean(expandedReportNodes[node.id]) ||
-        (expandedReportNodes[node.id] !== false && visibleResults.length <= 2);
+        visibleResults.length > 0 &&
+        (showAllReports ? expandedReportNodes[node.id] !== false : Boolean(expandedReportNodes[node.id]));
+
+      const bundleId = `res-bundle-${node.id}`;
+      if (reportsExpanded) {
+        rCards.push({
+          id: bundleId,
+          entityId: node.id,
+          entityValue: node.label,
+          results: visibleResults,
+          result: visibleResults[0],
+          summary,
+        });
+      }
 
       for (const res of visibleResults) {
-        const rid = `res-${res.id}`;
-        if (reportsExpanded) {
-          rCards.push({ id: rid, entityId: node.id, entityValue: node.label, result: res });
-        }
         const coords = extractCoords(res.data);
         if (coords) {
           const mid = `map-${res.id}`;
@@ -819,13 +864,13 @@ export function OsintWhiteboard({
               lon: coords.lon,
               x: 0,
               y: 0,
-              sourceNodeId: reportsExpanded ? rid : node.id,
+              sourceNodeId: reportsExpanded ? bundleId : node.id,
             });
           }
         }
       }
     }
-    return { resultCards: rCards, totalResultCount: totalRes, autoMaps: aMaps };
+    return { resultCards: rCards, entityIntelMap: intelMap, totalResultCount: totalRes, autoMaps: aMaps };
   }, [graph.nodes, hiddenIds, showAllReports, expandedReportNodes]);
 
   const allMaps = useMemo(() => [...autoMaps, ...maps.filter((m) => !hiddenIds.includes(m.id))], [autoMaps, maps, hiddenIds]);
@@ -896,7 +941,8 @@ export function OsintWhiteboard({
     }
     for (const r of resultCards) {
       const p = resolvedPositions[r.id] ?? { x: 440, y: 100 };
-      map[r.id] = { id: r.id, x: p.x, y: p.y, w: CARD_DIMS.result.w, h: CARD_DIMS.result.h };
+      const isCollapsed = Boolean(collapsedReportCards[r.id]);
+      map[r.id] = { id: r.id, x: p.x, y: p.y, w: 344, h: isCollapsed ? 46 : CARD_DIMS.result.h };
     }
     for (const m of allMaps) {
       const p = resolvedPositions[m.id] ?? { x: 820, y: 160 };
@@ -917,7 +963,7 @@ export function OsintWhiteboard({
       map[n.id] = { id: n.id, x: p.x, y: p.y, w, h };
     }
     return map;
-  }, [graph.nodes, hiddenIds, resultCards, allMaps, notes, resolvedPositions, aiCreatedSet]);
+  }, [graph.nodes, hiddenIds, resultCards, allMaps, notes, resolvedPositions, aiCreatedSet, collapsedReportCards]);
 
   // All edges — схлопываем дубликаты и встречные рёбра (A↔B) в одну чистую однонаправленную стрелку
   const allEdges = useMemo(() => {
@@ -1342,8 +1388,20 @@ export function OsintWhiteboard({
     const nextMaps = maps.filter((m) => !idSet.has(m.id));
     const nextEdges = manualEdges.filter((e) => !idSet.has(e.source) && !idSet.has(e.target));
     const entityIdsToDetach = ids.filter((id) => graph.nodes.some((n) => n.id === id));
-    const toHide = ids.filter((id) => !id.startsWith('note-') && !id.startsWith('umap-'));
-    const nextHidden = Array.from(new Set([...hiddenIds, ...toHide]));
+    const expandedToHide: string[] = [];
+    for (const id of ids) {
+      if (id.startsWith('note-') || id.startsWith('umap-')) continue;
+      if (id.startsWith('res-bundle-')) {
+        const eid = id.slice('res-bundle-'.length);
+        const targetNode = graph.nodes.find((n) => n.id === eid);
+        for (const r of targetNode?.results ?? []) {
+          expandedToHide.push(`res-${r.id}`);
+        }
+        continue;
+      }
+      expandedToHide.push(id);
+    }
+    const nextHidden = Array.from(new Set([...hiddenIds, ...expandedToHide]));
     setNotes(nextNotes);
     setMaps(nextMaps);
     setManualEdges(nextEdges);
@@ -3353,24 +3411,18 @@ export function OsintWhiteboard({
                     {(() => {
                       const resCount = (node.results ?? []).filter((r) => !hiddenIds.includes(`res-${r.id}`)).length;
                       if (resCount === 0) return null;
-                      const isExpanded =
-                        showAllReports ||
-                        Boolean(expandedReportNodes[node.id]) ||
-                        (expandedReportNodes[node.id] !== false && resCount <= 2);
+                      const isExpanded = showAllReports
+                        ? expandedReportNodes[node.id] !== false
+                        : Boolean(expandedReportNodes[node.id]);
                       return (
                         <button
                           type="button"
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (showAllReports) {
-                              setShowAllReports(false);
-                              setExpandedReportNodes({ [node.id]: false });
-                            } else {
-                              setExpandedReportNodes((prev) => ({ ...prev, [node.id]: !isExpanded }));
-                            }
+                            setExpandedReportNodes((prev) => ({ ...prev, [node.id]: !isExpanded }));
                           }}
-                          title={isExpanded ? 'Свернуть карточки отчётов провайдеров' : `Показать ${resCount} отчётов провайдеров`}
+                          title={isExpanded ? 'Свернуть сводный отчёт обратно в карточку' : `Открыть сводный отчёт (${resCount} пров.)`}
                           className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-medium transition ${
                             isExpanded
                               ? 'bg-[#6c8cd5]/25 text-[#c7d6f5] hover:bg-[#6c8cd5]/35'
@@ -3384,17 +3436,43 @@ export function OsintWhiteboard({
                       );
                     })()}
                   </div>
+                  {(() => {
+                    const intel = entityIntelMap[node.id];
+                    if (!intel || intel.chips.length === 0) return null;
+                    return (
+                      <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-white/[0.06] pt-1.5">
+                        {intel.chips.map((chip) => (
+                          <span
+                            key={chip.id}
+                            title={chip.title ?? chip.label}
+                            className={`inline-flex max-w-[110px] items-center truncate rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-medium leading-tight ${intelChipClasses(chip.tone)}`}
+                          >
+                            {chip.label}
+                          </span>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
 
-          {/* 2. Scrollable Dark Provider Result Cards (matching screenshot: SUCCESS, Structured/Raw JSON tabs, field count) */}
+          {/* 2. Unified Tabbed OSINT Report Hub Cards (1 clean card per entity: ★ Главное + per-provider tabs + collapse/delete) */}
           {resultCards.map((rc) => {
             const pos = resolvedPositions[rc.id] ?? { x: 400, y: 100 };
             const selected = selectedSet.has(rc.id);
-            const rows = flattenEntries(rc.result.data);
+            const isCollapsed = Boolean(collapsedReportCards[rc.id]);
             const repeatedFields = repeatedFieldsByEntity.get(rc.entityId) ?? [];
-            const showRaw = Boolean(rawJsonCards[rc.id]);
+            const rawActiveTab = activeReportTabs[rc.id] ?? 'summary';
+            const activeResult =
+              rawActiveTab === 'summary'
+                ? null
+                : rc.results.find((r) => r.id === rawActiveTab) ?? null;
+            const activeTab = activeResult ? activeResult.id : 'summary';
+            const showRaw = activeResult ? Boolean(rawJsonCards[activeResult.id]) : false;
+            const activeRows = activeResult ? flattenEntries(activeResult.data) : [];
+            const totalDurationMs = rc.results.reduce((acc, r) => acc + (r.durationMs || 0), 0);
+
             return (
               <div
                 key={rc.id}
@@ -3405,140 +3483,330 @@ export function OsintWhiteboard({
                   setInspectEntityId(rc.entityId);
                 }}
                 onContextMenu={(e) => onCardContextMenu(e, rc.id)}
-                style={{ left: pos.x, top: pos.y, width: 320, ...clusterCardStyle(rc.id) }}
+                style={{ left: pos.x, top: pos.y, width: 344, ...clusterCardStyle(rc.id) }}
                 className={`pointer-events-auto absolute rounded-xl wb-card transition-opacity duration-200 ${isCardDimmed(rc.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(rc.id)} ${selected ? 'wb-card-selected z-20' : isDropHover(rc.id) ? 'ring-2 ring-[#6c8cd5] z-20' : 'z-10'
                   }`}
               >
                 {pinnedIds.includes(rc.id) && <span title="Закреплено при расстановке" className="absolute -right-2 -top-2 z-20 rounded-full bg-[#6c8cd5] p-1 text-white"><Pin className="h-3 w-3" /></span>}
                 {selected && renderHandles(rc.id)}
-                <div className="border-b border-white/[0.07] px-3 pt-2.5 pb-2 cursor-move">
+
+                {/* Header */}
+                <div className={`${isCollapsed ? '' : 'border-b border-white/[0.07]'} px-3 py-2 cursor-move`}>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[11.5px] font-semibold text-zinc-100">{rc.result.provider}</span>
-                    <div className="flex items-center gap-2">
-                      <span className={`font-mono text-[9.5px] font-semibold uppercase tracking-wider ${rc.result.status === 'OK'
-                          ? 'text-emerald-400'
-                          : rc.result.status === 'ERROR'
-                            ? 'text-rose-400'
-                            : 'text-zinc-500'
-                        }`}>
-                        {rc.result.status === 'OK' ? 'SUCCESS' : rc.result.status}
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Database className="h-3.5 w-3.5 shrink-0 text-[#98aee2]" />
+                      <span className="truncate text-[11.5px] font-semibold text-zinc-100">
+                        {rc.results.length === 1
+                          ? shortProviderName(rc.results[0].provider)
+                          : `Сводка · ${rc.results.length} пров.`}
                       </span>
-                      <button onPointerDown={(e) => e.stopPropagation()} onClick={() => removeCards([rc.id])} className="rounded p-0.5 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-200">
-                        <X className="h-3 w-3" />
+                      <span className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+                        rc.summary.okCount > 0
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-rose-500/15 text-rose-300'
+                      }`}>
+                        {rc.summary.okCount}/{rc.summary.totalCount} OK
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5" onPointerDown={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => setCollapsedReportCards((p) => ({ ...p, [rc.id]: !isCollapsed }))}
+                        title={isCollapsed ? 'Развернуть сводку' : 'Свернуть до одной строки'}
+                        className="rounded p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
+                      >
+                        {isCollapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpandedReportNodes((prev) => ({ ...prev, [rc.id.slice('res-bundle-'.length)]: false }));
+                        }}
+                        title="Спрятать карточку обратно в бейдж на сущности (данные сохранятся)"
+                        className="rounded p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
+                      >
+                        <EyeOff className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeCards([rc.id])}
+                        title="Удалить все отчёты этой сущности с доски"
+                        className="rounded p-1 text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300"
+                      >
+                        <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
-                  <div className="mt-1 flex items-center justify-between text-[10px] text-zinc-500 font-mono">
-                    <span className="truncate">Target: {rc.entityValue} · {rc.result.durationMs}ms</span>
-                  </div>
-                  <div className="mt-2 flex items-center gap-3 text-[10px]" onPointerDown={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      onClick={() => setRawJsonCards((p) => ({ ...p, [rc.id]: false }))}
-                      className={`pb-0.5 transition ${!showRaw ? 'border-b border-zinc-200 text-zinc-100 font-medium' : 'text-zinc-500 hover:text-zinc-300'}`}
-                    >
-                      Structured
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRawJsonCards((p) => ({ ...p, [rc.id]: true }))}
-                      className={`pb-0.5 transition ${showRaw ? 'border-b border-zinc-200 text-zinc-100 font-medium' : 'text-zinc-500 hover:text-zinc-300'}`}
-                    >
-                      Raw JSON
-                    </button>
-                  </div>
-                </div>
-                <div className="wb-scroll max-h-[155px] overflow-y-auto px-3 py-2 text-[11px] select-none">
-                  {(() => {
-                    const rawData = rc.result.data as Record<string, unknown> | undefined;
-                    const rawShot = typeof rawData?.screenshot_url === 'string'
-                      ? rawData.screenshot_url
-                      : typeof rawData?.urlscan_screenshot === 'string'
-                        ? rawData.urlscan_screenshot
-                        : null;
-                    const shot = safeHttpUrl(rawShot);
-                    const avatar = safeHttpUrl(typeof rawData?.avatar_url === 'string' ? rawData.avatar_url : null);
-                    if ((!shot && !avatar) || showRaw) return null;
-                    return (
-                      <div className="mb-2 space-y-1.5">
-                        {avatar && (
-                          <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/30 p-1.5">
-                            <img src={avatar} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-9 w-9 rounded-full object-cover border border-white/15" loading="lazy" />
-                            <div className="min-w-0">
-                              <div className="truncate text-[11px] font-medium text-white">{rc.entityValue}</div>
-                              <div className="truncate font-mono text-[9.5px] text-zinc-400">Найден аватар профиля</div>
-                            </div>
-                          </div>
-                        )}
-                        {shot && (
-                          <a href={shot} target="_blank" rel="noopener noreferrer" className="block overflow-hidden rounded-lg border border-white/10 bg-black/40">
-                            <img src={shot} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-24 w-full object-cover object-top" loading="lazy" />
-                          </a>
-                        )}
-                      </div>
-                    );
-                  })()}
-                  {rc.result.error ? (
-                    <p className="text-rose-300/90 font-mono text-[10px]">{rc.result.error}</p>
-                  ) : showRaw ? (
-                    <pre
-                      onPointerDown={(e) => e.stopPropagation()}
-                      className="wb-selectable cursor-text whitespace-pre-wrap break-all font-mono text-[10px] text-zinc-300"
-                    >
-                      {JSON.stringify(rc.result.data ?? {}, null, 2)}
-                    </pre>
-                  ) : rows.length === 0 ? (
-                    <p className="text-zinc-500">Нет структурированных данных</p>
-                  ) : (
-                    <dl className="space-y-1.5">
-                      {rows.map(([k, v], i) => (
-                        <div
-                          key={`${k}-${i}`}
-                          className="group/row flex items-start justify-between gap-2 border-b border-white/[0.04] pb-1 last:border-0"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <dt className="truncate font-mono text-[9.5px] text-zinc-500" title={k}>{k}
-                              {(() => {
-                                const match = repeatedFields.find((entry) => entry.field.toLowerCase() === k.toLowerCase() && entry.value.trim().toLowerCase() === v.trim().toLowerCase());
-                                return match ? <span className="ml-1 text-[#98aee2]" title={`То же значение: ${match.providers.join(', ')}`}>· {match.providers.length} {pluralRu(match.providers.length, 'источник', 'источника', 'источников')}</span> : null;
-                              })()}
-                            </dt>
-                            <dd className="mt-0.5 break-all font-mono text-[10.5px] text-zinc-200">
-                              {/^https?:\/\/\S+$/i.test(v) ? (
-                                <a
-                                  href={v}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  onPointerDown={(e) => e.stopPropagation()}
-                                  className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
-                                >
-                                  {v}
-                                </a>
-                              ) : (
-                                v
-                              )}
-                            </dd>
-                          </div>
-                          <button
-                            type="button"
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={() => {
-                              void navigator.clipboard?.writeText(v);
-                              showToast(`Скопировано: ${k}`);
-                            }}
-                            title="Скопировать значение"
-                            className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/row:opacity-100"
+
+                  {isCollapsed ? (
+                    rc.summary.chips.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                        {rc.summary.chips.map((chip) => (
+                          <span
+                            key={chip.id}
+                            title={chip.title ?? chip.label}
+                            className={`inline-flex max-w-[120px] items-center truncate rounded border px-1.5 py-0.5 font-mono text-[9.5px] ${intelChipClasses(chip.tone)}`}
                           >
-                            <Copy className="h-3 w-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </dl>
+                            {chip.label}
+                          </span>
+                        ))}
+                      </div>
+                    )
+                  ) : (
+                    <>
+                      <div className="mt-0.5 flex items-center justify-between font-mono text-[9.5px] text-zinc-500">
+                        <span className="truncate">{rc.entityValue}</span>
+                        <span className="shrink-0">{totalDurationMs}ms</span>
+                      </div>
+                      {/* Tabs: ★ Главное + individual providers (each with quick remove ×) */}
+                      <div
+                        className="wb-scroll mt-2 flex items-center gap-1 overflow-x-auto pb-0.5"
+                        onPointerDown={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setActiveReportTabs((p) => ({ ...p, [rc.id]: 'summary' }))}
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium transition ${
+                            activeTab === 'summary'
+                              ? 'bg-[#6c8cd5]/25 text-white border border-[#6c8cd5]/45'
+                              : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 border border-transparent'
+                          }`}
+                        >
+                          <Sparkles className="h-2.5 w-2.5 text-[#98aee2]" />
+                          <span>Главное</span>
+                        </button>
+                        {rc.results.map((res) => {
+                          const isTabActive = activeTab === res.id;
+                          return (
+                            <div
+                              key={res.id}
+                              className={`inline-flex shrink-0 items-center rounded-md border text-[10px] transition ${
+                                isTabActive
+                                  ? 'border-white/20 bg-white/[0.12] text-white font-medium'
+                                  : 'border-transparent text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setActiveReportTabs((p) => ({ ...p, [rc.id]: res.id }))}
+                                className="flex items-center gap-1 px-2 py-1"
+                                title={`${res.provider} (${res.status}) · ${res.durationMs}ms`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    res.status === 'OK' ? 'bg-emerald-400' : res.status === 'ERROR' ? 'bg-rose-400' : 'bg-zinc-500'
+                                  }`}
+                                />
+                                <span>{shortProviderName(res.provider)}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  removeCards([`res-${res.id}`]);
+                                }}
+                                title={`Удалить отчёт ${res.provider}`}
+                                className="pr-1.5 pl-0.5 py-1 text-zinc-500 hover:text-rose-300"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
                   )}
                 </div>
-                <div className="border-t border-white/[0.05] px-3 py-1 text-[10px] text-zinc-500 font-mono">
-                  {rows.length} полей
-                </div>
+
+                {/* Body */}
+                {!isCollapsed && (
+                  <>
+                    <div className="wb-scroll max-h-[205px] overflow-y-auto px-3 py-2 text-[11px] select-none">
+                      {activeTab === 'summary' ? (
+                        <div className="space-y-2">
+                          {rc.summary.avatarUrl && (
+                            <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/30 p-1.5">
+                              <img src={rc.summary.avatarUrl} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-9 w-9 rounded-full object-cover border border-white/15" loading="lazy" />
+                              <div className="min-w-0">
+                                <div className="truncate text-[11px] font-medium text-white">{rc.entityValue}</div>
+                                <div className="truncate font-mono text-[9.5px] text-zinc-400">Найден аватар профиля</div>
+                              </div>
+                            </div>
+                          )}
+                          {rc.summary.screenshotUrl && (
+                            <a href={rc.summary.screenshotUrl} target="_blank" rel="noopener noreferrer" onPointerDown={(e) => e.stopPropagation()} className="block overflow-hidden rounded-lg border border-white/10 bg-black/40">
+                              <img src={rc.summary.screenshotUrl} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-24 w-full object-cover object-top" loading="lazy" />
+                            </a>
+                          )}
+                          {rc.summary.chips.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {rc.summary.chips.map((chip) => (
+                                <span
+                                  key={chip.id}
+                                  title={chip.title ?? chip.label}
+                                  className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium ${intelChipClasses(chip.tone)}`}
+                                >
+                                  {chip.label}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {rc.summary.highlights.length === 0 ? (
+                            <p className="py-2 text-center text-[11px] text-zinc-500">
+                              Нет ключевых фактов — откройте вкладку провайдера сверху
+                            </p>
+                          ) : (
+                            <dl className="space-y-1.5">
+                              {rc.summary.highlights.map((h, idx) => (
+                                <div
+                                  key={`${h.key}-${idx}`}
+                                  className="group/row flex items-start justify-between gap-2 border-b border-white/[0.05] pb-1.5 last:border-0"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <dt className="flex items-center gap-1.5 font-mono text-[9.5px] text-zinc-500">
+                                      <span className="truncate">{h.label}</span>
+                                      <span className="shrink-0 rounded bg-white/[0.05] px-1 text-[8.5px] text-zinc-400">
+                                        {shortProviderName(h.provider)}
+                                      </span>
+                                    </dt>
+                                    <dd className="mt-0.5 break-all font-mono text-[11px] text-zinc-100">
+                                      {h.href ? (
+                                        <a
+                                          href={h.href}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          onPointerDown={(e) => e.stopPropagation()}
+                                          className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
+                                        >
+                                          {h.value}
+                                        </a>
+                                      ) : (
+                                        h.value
+                                      )}
+                                    </dd>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onClick={() => {
+                                      void navigator.clipboard?.writeText(h.href ?? h.value);
+                                      showToast(`Скопировано: ${h.label}`);
+                                    }}
+                                    title="Скопировать значение"
+                                    className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/row:opacity-100"
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              ))}
+                            </dl>
+                          )}
+                        </div>
+                      ) : activeResult ? (
+                        <div>
+                          <div className="mb-2 flex items-center justify-between text-[10px]" onPointerDown={(e) => e.stopPropagation()}>
+                            <div className="flex items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() => setRawJsonCards((p) => ({ ...p, [activeResult.id]: false }))}
+                                className={`pb-0.5 transition ${!showRaw ? 'border-b border-zinc-200 text-zinc-100 font-medium' : 'text-zinc-500 hover:text-zinc-300'}`}
+                              >
+                                Structured
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRawJsonCards((p) => ({ ...p, [activeResult.id]: true }))}
+                                className={`pb-0.5 transition ${showRaw ? 'border-b border-zinc-200 text-zinc-100 font-medium' : 'text-zinc-500 hover:text-zinc-300'}`}
+                              >
+                                Raw JSON
+                              </button>
+                            </div>
+                            <span className="font-mono text-[9.5px] text-zinc-500">
+                              {activeResult.durationMs}ms · {activeRows.length} пол.
+                            </span>
+                          </div>
+                          {activeResult.error ? (
+                            <p className="font-mono text-[10px] text-rose-300/90">{activeResult.error}</p>
+                          ) : showRaw ? (
+                            <pre
+                              onPointerDown={(e) => e.stopPropagation()}
+                              className="wb-selectable cursor-text whitespace-pre-wrap break-all font-mono text-[10px] text-zinc-300"
+                            >
+                              {JSON.stringify(activeResult.data ?? {}, null, 2)}
+                            </pre>
+                          ) : activeRows.length === 0 ? (
+                            <p className="text-zinc-500">Нет структурированных данных</p>
+                          ) : (
+                            <dl className="space-y-1.5">
+                              {activeRows.map(([k, v], i) => (
+                                <div
+                                  key={`${k}-${i}`}
+                                  className="group/row flex items-start justify-between gap-2 border-b border-white/[0.04] pb-1 last:border-0"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <dt className="truncate font-mono text-[9.5px] text-zinc-500" title={k}>
+                                      {k}
+                                      {(() => {
+                                        const match = repeatedFields.find(
+                                          (entry) =>
+                                            entry.field.toLowerCase() === k.toLowerCase() &&
+                                            entry.value.trim().toLowerCase() === v.trim().toLowerCase(),
+                                        );
+                                        return match ? (
+                                          <span className="ml-1 text-[#98aee2]" title={`То же значение: ${match.providers.join(', ')}`}>
+                                            · {match.providers.length} {pluralRu(match.providers.length, 'источник', 'источника', 'источников')}
+                                          </span>
+                                        ) : null;
+                                      })()}
+                                    </dt>
+                                    <dd className="mt-0.5 break-all font-mono text-[10.5px] text-zinc-200">
+                                      {/^https?:\/\/\S+$/i.test(v) ? (
+                                        <a
+                                          href={v}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          onPointerDown={(e) => e.stopPropagation()}
+                                          className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
+                                        >
+                                          {v}
+                                        </a>
+                                      ) : (
+                                        v
+                                      )}
+                                    </dd>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onClick={() => {
+                                      void navigator.clipboard?.writeText(v);
+                                      showToast(`Скопировано: ${k}`);
+                                    }}
+                                    title="Скопировать значение"
+                                    className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/row:opacity-100"
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              ))}
+                            </dl>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center justify-between border-t border-white/[0.05] px-3 py-1.5 font-mono text-[9.5px] text-zinc-500">
+                      <span>{rc.summary.highlights.length} фактов · {rc.results.length} {pluralRu(rc.results.length, 'отчёт', 'отчёта', 'отчётов')}</span>
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => setInspectEntityId(rc.entityId)}
+                        className="text-[#98aee2] transition hover:text-white"
+                      >
+                        Инспектор →
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             );
           })}
@@ -5121,15 +5389,25 @@ export function OsintWhiteboard({
               const next = !showAllReports;
               setShowAllReports(next);
               setExpandedReportNodes({});
-              showToast(next ? `Показаны все отчёты провайдеров (${totalResultCount})` : 'Отчёты провайдеров свёрнуты в карточки');
+              showToast(
+                next
+                  ? `Открыты сводные отчёты для всех сущностей (${totalResultCount} пров.)`
+                  : 'Режим «Чистый граф»: все отчёты свёрнуты в выжимку на карточках',
+              );
             }}
-            title={showAllReports ? 'Свернуть громоздкие отчёты провайдеров' : 'Развернуть все отчёты провайдеров на доске'}
+            title={
+              showAllReports
+                ? 'Скрыть все карточки отчётов с холста (режим «Чистый граф»)'
+                : 'Показать сводные карточки отчётов провайдеров для всех сущностей'
+            }
             className={`liquid-glass-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 transition ${
-              showAllReports ? 'bg-[#6c8cd5]/25 text-white font-medium' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+              showAllReports
+                ? 'bg-[#6c8cd5]/25 text-white font-medium border border-[#6c8cd5]/45'
+                : 'text-zinc-300 hover:bg-white/10 hover:text-white'
             }`}
           >
-            <Database className="h-3 w-3 text-[#98aee2]" />
-            <span className="hidden xl:inline">{showAllReports ? 'Все отчёты' : 'Отчёты'}</span>
+            {showAllReports ? <Database className="h-3 w-3 text-[#98aee2]" /> : <EyeOff className="h-3 w-3 text-zinc-400" />}
+            <span className="hidden xl:inline">{showAllReports ? 'Сводки открыты' : 'Отчёты скрыты'}</span>
             <span className="font-mono text-[9.5px] text-zinc-400">{totalResultCount}</span>
           </button>
         )}
@@ -5714,27 +5992,21 @@ export function OsintWhiteboard({
                 };
               }),
             ...resultCards.map((rc) => {
-              const raw = (rc.result.data ?? {}) as Record<string, unknown>;
-              const avatarUrl = typeof raw.avatar_url === 'string' ? raw.avatar_url : null;
-              const screenshotUrl =
-                typeof raw.screenshot_url === 'string'
-                  ? raw.screenshot_url
-                  : typeof raw.urlscan_screenshot === 'string'
-                    ? raw.urlscan_screenshot
-                    : null;
-              const rows = flattenEntries(rc.result.data);
+              const chipText = rc.summary.chips.map((c) => c.label).join(' · ');
+              const details = rc.summary.highlights.map((h) => [
+                `${h.label} (${shortProviderName(h.provider)})`,
+                h.href ?? h.value,
+              ]) as Array<[string, string]>;
               return {
                 id: rc.id,
-                label: `${rc.result.provider}: ${rc.entityValue}`,
+                label: `Сводка (${rc.results.length}): ${rc.entityValue}`,
                 kind: 'RESULT',
-                subtitle: `${rc.result.status === 'OK' ? 'SUCCESS' : rc.result.status} · ${rc.result.durationMs}ms · ${rows.length} полей`,
-                details: (rc.result.error ? [['Ошибка', rc.result.error]] : rows) as Array<[string, string]>,
+                subtitle: chipText || `${rc.summary.okCount}/${rc.summary.totalCount} OK`,
+                details,
                 meta: {
-                  status: rc.result.status,
-                  durationMs: rc.result.durationMs,
-                  avatarUrl,
-                  screenshotUrl,
-                  rawJson: rc.result.data,
+                  status: rc.summary.okCount > 0 ? 'OK' : 'ERROR',
+                  avatarUrl: rc.summary.avatarUrl,
+                  screenshotUrl: rc.summary.screenshotUrl,
                 },
               };
             }),
