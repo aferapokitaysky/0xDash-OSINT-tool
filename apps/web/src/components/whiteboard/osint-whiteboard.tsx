@@ -669,6 +669,28 @@ export function OsintWhiteboard({
     scheduleSave(snap);
   }, [scheduleSave]);
 
+  // Sync server-mutated overlay (e.g. notes, clusters, manualEdges, positions created by AI agent)
+  const syncOverlayFromServer = useCallback((fresh: InvestigationGraph) => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingSaveRef.current = null;
+    const extra = fresh as InvestigationGraph & { pinnedIds?: string[]; dismissedLinkKeys?: string[] };
+    setPositions(fresh.positions ?? {});
+    setNotes(fresh.notes ?? []);
+    setMaps(fresh.maps ?? []);
+    setManualEdges(fresh.manualEdges ?? []);
+    setHiddenIds(fresh.hiddenIds ?? []);
+    setCardColors(fresh.cardColors ?? {});
+    setCardConfidence(fresh.cardConfidence ?? {});
+    setClusters(fresh.clusters ?? []);
+    setStrokes(fresh.strokes ?? []);
+    if (extra.pinnedIds) setPinnedIds(extra.pinnedIds);
+    if (extra.dismissedLinkKeys) setDismissedSuggestions(extra.dismissedLinkKeys);
+    if (fresh.snapshots) setSavedSnapshots(fresh.snapshots);
+  }, []);
+
   const undo = useCallback(() => {
     if (past.length === 0) return;
     const prev = past[past.length - 1];
@@ -2401,9 +2423,10 @@ export function OsintWhiteboard({
     const c = clusterColorByCard[id];
     if (!c) return {};
     return {
-      borderColor: `${c}80`,
-      backgroundImage: `linear-gradient(135deg, ${c}24 0%, rgba(24, 24, 27, 0.96) 65%)`,
-      boxShadow: `inset 3px 0 0 ${c}, 0 10px 28px -12px ${c}55`,
+      borderColor: `${c}aa`,
+      backgroundColor: '#141418',
+      backgroundImage: `linear-gradient(135deg, ${c}46 0%, ${c}26 55%, ${c}14 100%)`,
+      boxShadow: `inset 0 0 0 1px ${c}33, 0 8px 24px -12px ${c}55`,
     };
   };
 
@@ -2492,8 +2515,16 @@ export function OsintWhiteboard({
           showToast('Создан AI-журнал справа от графа (дальнейшие итерации будут дописываться сюда)', 'success');
         }}
         onBoardMutated={() => {
-          onRefresh();
-          showToast('AI-ассистент обновил доску', 'success');
+          void (async () => {
+            try {
+              const fresh = await api.graph(investigation.id);
+              syncOverlayFromServer(fresh);
+              queryClient.setQueryData(['graph', investigation.id], fresh);
+            } catch {
+              onRefresh();
+            }
+            showToast('AI-ассистент обновил доску', 'success');
+          })();
         }}
         onClose={() => setAiOpen(false)}
       />
@@ -2996,35 +3027,48 @@ export function OsintWhiteboard({
             )}
           </svg>
 
-          {/* 0. Cluster Frames (drawn behind cards) */}
+          {/* 0. Cluster Badges & Subtle Multi-Card Grouping (cards themselves carry the cluster tint) */}
           {clusters.map((cluster) => {
             const members = cluster.cardIds.map((cid) => geometries[cid]).filter(Boolean);
             if (members.length === 0) return null;
-            const pad = 26;
+            const isMulti = members.length > 1;
+            const pad = isMulti ? 18 : 0;
             const x = Math.min(...members.map((m) => m.x)) - pad;
-            const y = Math.min(...members.map((m) => m.y)) - pad - 18;
+            const y = Math.min(...members.map((m) => m.y)) - (isMulti ? pad + 14 : 26);
             const maxX = Math.max(...members.map((m) => m.x + m.w)) + pad;
             const maxY = Math.max(...members.map((m) => m.y + m.h)) + pad;
             return (
               <div
                 key={cluster.id}
-                style={{
-                  left: x,
-                  top: y,
-                  width: maxX - x,
-                  height: maxY - y,
-                  borderColor: `${cluster.color}88`,
-                  backgroundColor: `${cluster.color}1c`,
-                  boxShadow: `inset 0 0 44px -14px ${cluster.color}48, 0 0 28px -12px ${cluster.color}38`,
-                }}
-                className="pointer-events-none absolute rounded-2xl border-[1.5px] border-dashed z-0 transition-colors duration-200"
+                style={
+                  isMulti
+                    ? {
+                        left: x,
+                        top: y,
+                        width: maxX - x,
+                        height: maxY - y,
+                        borderColor: `${cluster.color}44`,
+                      }
+                    : {
+                        left: x,
+                        top: y,
+                      }
+                }
+                className={
+                  isMulti
+                    ? 'pointer-events-none absolute rounded-2xl border border-dashed z-0'
+                    : 'pointer-events-none absolute z-20'
+                }
               >
                 <div
-                  className="pointer-events-auto absolute -top-3.5 left-3 flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow"
+                  className={
+                    isMulti
+                      ? 'pointer-events-auto absolute -top-3.5 left-3 flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow'
+                      : 'pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow'
+                  }
                   style={{
                     backgroundColor: '#17171c',
-                    borderColor: `${cluster.color}aa`,
-                    boxShadow: `0 0 14px -3px ${cluster.color}66`,
+                    borderColor: `${cluster.color}99`,
                   }}
                 >
                   <button
