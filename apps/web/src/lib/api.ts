@@ -51,7 +51,7 @@ export interface BoardNote {
   y: number;
   w?: number;
   h?: number;
-  kind?: 'note' | 'ai-report';
+  kind?: 'note' | 'ai-report' | 'analyst-pad';
   collapsed?: boolean;
   color?: string;
 }

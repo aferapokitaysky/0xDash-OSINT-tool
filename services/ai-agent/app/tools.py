@@ -8,6 +8,7 @@ respects 0xDash ACL and RBAC policies.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import html as html_lib
 import ipaddress
 import json
@@ -201,23 +202,30 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "type": "function",
         "name": "add_board_note",
         "description": (
-            "Pin a formatted analyst note card onto the investigation whiteboard in a free "
-            "non-overlapping position."
+            "Write or append an analytical iteration to the board's living AI Report Journal frame "
+            "(kind='ai-report'). By default (mode='append'), appends as a new timestamped section "
+            "into the existing AI Journal so all AI iterations stay organized in one clean space. "
+            "Never modifies the human analyst's personal pad."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "title": {
                     "type": "string",
-                    "description": "Short headline for the note card.",
+                    "description": "Short headline for this iteration or report section.",
                 },
                 "body": {
                     "type": "string",
-                    "description": "Markdown or plain text analytical content.",
+                    "description": "Structured Markdown analytical content (headings, bullets, links, checklists).",
                 },
                 "color": {
                     "type": "string",
                     "description": "Optional hex accent color (default '#6c8cd5').",
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["append", "new"],
+                    "description": "Default 'append' adds a timestamped iteration to the existing AI Journal frame; 'new' creates a separate frame.",
                 },
             },
             "required": ["title", "body"],
@@ -1014,11 +1022,18 @@ class OxDashToolkit:
         self.board_mutated = True
         return {"ok": True, "deduplicated": False, "edge": new_edge}
 
-    async def add_board_note(self, title: str, body: str, color: str = "#6c8cd5") -> dict[str, Any]:
-        clean_title = str(title or "AI-отчёт расследования").strip()[:160]
+    async def add_board_note(
+        self,
+        title: str,
+        body: str,
+        color: str = "#6c8cd5",
+        mode: str = "append",
+    ) -> dict[str, Any]:
+        clean_title = str(title or "AI-журнал расследования").strip()[:160]
         clean_body = str(body or "").strip()[:8000]
         raw_color = str(color or "#6c8cd5").strip()
         clean_color = raw_color if _SAFE_HEX_COLOR_RE.match(raw_color) else "#6c8cd5"
+        clean_mode = "new" if str(mode or "").strip().lower() == "new" else "append"
 
         graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
         persistable = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
@@ -1026,18 +1041,55 @@ class OxDashToolkit:
         notes = list(persistable.get("notes") or []) if isinstance(persistable.get("notes"), list) else []
         positions = dict(persistable.get("positions") or {}) if isinstance(persistable.get("positions"), dict) else {}
         card_colors = dict(persistable.get("cardColors") or {}) if isinstance(persistable.get("cardColors"), dict) else {}
+        ai_created = set(persistable.get("aiCreatedIds") or []) if isinstance(persistable.get("aiCreatedIds"), list) else set()
 
-        # Spacious dedicated AI Dossier / Report workspace frame on the canvas
-        line_count = max(clean_body.count("\n") + 1, len(clean_body) // 58 + 1)
+        stamp = datetime.now(timezone.utc).strftime("%H:%M UTC")
+
+        # В режиме append дописываем новую итерацию в существующий AI-журнал (никогда не трогаем analyst-pad человека!)
+        if clean_mode == "append":
+            existing_idx: int | None = None
+            for idx, n in enumerate(notes):
+                if not isinstance(n, dict):
+                    continue
+                if n.get("kind") == "analyst-pad":
+                    continue
+                if n.get("kind") == "ai-report" or n.get("id") in ai_created:
+                    existing_idx = idx
+                    break
+
+            if existing_idx is not None:
+                target = dict(notes[existing_idx])
+                prev_body = str(target.get("body") or "").rstrip()
+                section = f"### {stamp} · {clean_title}\n\n{clean_body}"
+                merged_body = f"{prev_body}\n\n---\n\n{section}" if prev_body else section
+                # Ограничиваем разумный размер журнала (~24k символов), сохраняя свежие итерации
+                if len(merged_body) > 24000:
+                    merged_body = "...\n\n" + merged_body[-23500:]
+                target["body"] = merged_body
+                target["kind"] = "ai-report"
+                target["w"] = max(int(target.get("w") or 580), 580)
+                line_count = max(merged_body.count("\n") + 1, len(merged_body) // 58 + 1)
+                target["h"] = max(int(target.get("h") or 420), int(min(680, max(380, 140 + line_count * 18))))
+                target["collapsed"] = False
+                notes[existing_idx] = target
+                persistable["notes"] = notes
+                await self._mark_ai_created([str(target.get("id") or "")], persistable)
+                await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+                self.board_mutated = True
+                return {"ok": True, "appended": True, "note": target, "aiMarked": True}
+
+        # Создаём новый просторный AI-журнал в свободной области справа от графа
+        initial_body = f"### {stamp} · {clean_title}\n\n{clean_body}"
+        line_count = max(initial_body.count("\n") + 1, len(initial_body) // 58 + 1)
         frame_w = 580
-        frame_h = int(min(580, max(340, 120 + line_count * 20)))
+        frame_h = int(min(600, max(360, 130 + line_count * 20)))
 
         x, y = compute_free_note_position(persistable, card_w=float(frame_w), card_h=float(frame_h), padding=64.0)
         note_id = f"note-{uuid.uuid4().hex[:8]}"
         note_obj = {
             "id": note_id,
-            "title": clean_title,
-            "body": clean_body,
+            "title": "AI-журнал расследования",
+            "body": initial_body,
             "x": x,
             "y": y,
             "w": frame_w,
@@ -1056,7 +1108,7 @@ class OxDashToolkit:
 
         await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
         self.board_mutated = True
-        return {"ok": True, "note": note_obj, "aiMarked": True}
+        return {"ok": True, "appended": False, "note": note_obj, "aiMarked": True}
 
     async def correlate_hidden_links(self) -> dict[str, Any]:
         result = await self._request_json("POST", f"/investigations/{self.investigation_id}/correlate-hidden")

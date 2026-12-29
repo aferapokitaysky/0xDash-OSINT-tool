@@ -461,6 +461,55 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(toolkit.actions), 4)
             self.assertTrue(all(a["ok"] for a in toolkit.actions))
 
+    async def test_add_board_note_appends_to_ai_journal_and_protects_analyst_pad(self) -> None:
+        fake_http = _FakeAsyncHttpClient()
+        # Pre-seed board with a human analyst-pad and an existing ai-report
+        state: dict = {
+            "nodes": [],
+            "edges": [],
+            "notes": [
+                {"id": "pad-1", "title": "Блокнот аналитика", "body": "My private notes", "x": 100, "y": 100, "kind": "analyst-pad"},
+            ],
+            "positions": {},
+            "aiCreatedIds": [],
+        }
+
+        async def _fake_request(method: str, path: str, **kwargs):
+            fake_http.requests.append((method, path, kwargs))
+            if method == "GET" and path.endswith("/graph"):
+                return _FakeResponse(200, state)
+            if method == "POST" and path.endswith("/graph"):
+                payload = kwargs.get("json") or {}
+                state.update(payload)
+                return _FakeResponse(200, {"ok": True})
+            return _FakeResponse(200, {})
+
+        fake_http.request = _fake_request  # type: ignore[method-assign]
+
+        async with OxDashToolkit(
+            api_base_url="http://api:4000/api/v1",
+            investigation_id="inv-42",
+            auth_header="Bearer test-token",
+            http_client=fake_http,
+        ) as toolkit:
+            r1 = await toolkit.execute_tool(1, "add_board_note", {"title": "Итерация 1", "body": "Найдены домены."})
+            self.assertTrue(r1["ok"])
+            self.assertFalse(r1.get("appended"))
+            self.assertEqual(len(state["notes"]), 2)
+            # Human pad untouched
+            self.assertEqual(state["notes"][0]["body"], "My private notes")
+
+            r2 = await toolkit.execute_tool(2, "add_board_note", {"title": "Итерация 2", "body": "Проверены утечки."})
+            self.assertTrue(r2["ok"])
+            self.assertTrue(r2.get("appended"))
+            # Still 2 notes (analyst-pad + single living ai-report), second iteration appended!
+            self.assertEqual(len(state["notes"]), 2)
+            ai_body = state["notes"][1]["body"]
+            self.assertIn("Итерация 1", ai_body)
+            self.assertIn("Итерация 2", ai_body)
+            self.assertIn("Проверены утечки.", ai_body)
+            self.assertEqual(state["notes"][0]["body"], "My private notes")
+
 
 if __name__ == "__main__":
     unittest.main()

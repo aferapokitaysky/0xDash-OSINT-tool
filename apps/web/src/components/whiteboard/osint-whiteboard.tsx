@@ -163,13 +163,40 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
   });
 }
 
-function renderAiReportMarkdown(body: string): React.ReactNode {
+function renderAiReportMarkdown(
+  body: string,
+  onToggleCheckbox?: (lineIndex: number) => void,
+): React.ReactNode {
   const lines = body.split(/\r?\n/);
   return (
     <div className="space-y-1.5 text-[12px] leading-relaxed text-zinc-200 select-text">
       {lines.map((rawLine, idx) => {
         const line = rawLine.trim();
         if (!line) return <div key={idx} className="h-1.5" />;
+        if (/^-{3,}$/.test(line)) {
+          return <hr key={idx} className="my-2.5 border-white/[0.1]" />;
+        }
+        const taskMatch = line.match(/^[-•*]\s+\[([ xX])\]\s+(.*)$/);
+        if (taskMatch) {
+          const checked = taskMatch[1].toLowerCase() === 'x';
+          return (
+            <label
+              key={idx}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="flex cursor-pointer items-start gap-2 rounded-md px-1 py-0.5 transition hover:bg-white/[0.04]"
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={() => onToggleCheckbox?.(idx)}
+                className="mt-1 h-3.5 w-3.5 shrink-0 accent-emerald-400"
+              />
+              <span className={`min-w-0 flex-1 ${checked ? 'text-zinc-500 line-through' : 'text-zinc-200'}`}>
+                {renderInlineMarkdown(taskMatch[2])}
+              </span>
+            </label>
+          );
+        }
         if (line.startsWith('### ')) {
           return (
             <h4 key={idx} className="pt-2 text-[11.5px] font-semibold uppercase tracking-wider text-[#98aee2]">
@@ -874,9 +901,15 @@ export function OsintWhiteboard({
     }
     for (const n of notes) {
       const p = resolvedPositions[n.id] ?? { x: n.x, y: n.y };
-      const isReport = n.kind === 'ai-report' || aiCreatedSet.has(n.id) || (n.w ?? 0) >= 420 || n.body.length > 260;
-      const w = n.w ?? (isReport ? 580 : CARD_DIMS.note.w);
-      const h = n.collapsed ? 44 : (n.h ?? (isReport ? 420 : CARD_DIMS.note.h));
+      const isWorkspace =
+        n.kind === 'ai-report' ||
+        n.kind === 'analyst-pad' ||
+        aiCreatedSet.has(n.id) ||
+        (n.w ?? 0) >= 420 ||
+        n.body.length > 260;
+      const defaultW = n.kind === 'analyst-pad' ? 520 : 580;
+      const w = n.w ?? (isWorkspace ? defaultW : CARD_DIMS.note.w);
+      const h = n.collapsed ? 44 : (n.h ?? (isWorkspace ? 420 : CARD_DIMS.note.h));
       map[n.id] = { id: n.id, x: p.x, y: p.y, w, h };
     }
     return map;
@@ -2403,37 +2436,44 @@ export function OsintWhiteboard({
         }
         onClearPins={() => setAiPinnedItems([])}
         onAddNote={(title, body) => {
+          const now = new Date();
+          const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+          const existingAi = notes.find((n) => n.kind === 'ai-report' || (n.kind !== 'analyst-pad' && aiCreatedSet.has(n.id)));
+          if (existingAi) {
+            const section = `### ${stamp} · ${title}\n\n${body}`;
+            const mergedBody = existingAi.body.trim() ? `${existingAi.body.trim()}\n\n---\n\n${section}` : section;
+            const lineCount = Math.max(mergedBody.split(/\r?\n/).length, Math.ceil(mergedBody.length / 58));
+            const nextH = Math.max(existingAi.h ?? 420, Math.min(680, Math.max(380, 140 + lineCount * 18)));
+            const nextNotes = notes.map((n) =>
+              n.id === existingAi.id
+                ? { ...n, body: mergedBody, kind: 'ai-report' as const, w: Math.max(n.w ?? 580, 580), h: nextH, collapsed: false }
+                : n,
+            );
+            setNotes(nextNotes);
+            saveImmediately({ notes: nextNotes });
+            showToast('Новая итерация добавлена в AI-журнал на доске', 'success');
+            return;
+          }
+
           const id = `note-${Date.now()}`;
-          const lineCount = Math.max(body.split(/\r?\n/).length, Math.ceil(body.length / 58));
+          const initialBody = `### ${stamp} · ${title}\n\n${body}`;
+          const lineCount = Math.max(initialBody.split(/\r?\n/).length, Math.ceil(initialBody.length / 58));
           const frameW = 580;
-          const frameH = Math.min(580, Math.max(340, 120 + lineCount * 20));
-          // Выделяем чистое пространство справа от графа сущностей, чтобы отчёт ИИ никогда не лез на карточки
+          const frameH = Math.min(600, Math.max(360, 130 + lineCount * 20));
           const entityGeoms = graph.nodes
             .filter((n) => !hiddenIds.includes(n.id))
             .map((n) => geometries[n.id])
             .filter((g): g is CardGeometry => Boolean(g));
-          const existingReportNotes = notes.filter((n) => n.kind === 'ai-report' || aiCreatedSet.has(n.id));
           let spotX = Math.round((-pan.x + 260) / zoom);
           let spotY = Math.round((-pan.y + 140) / zoom);
           if (entityGeoms.length > 0) {
             spotX = Math.round(Math.max(...entityGeoms.map((g) => g.x + g.w)) + 120);
-            const baseTopY = Math.round(Math.min(...entityGeoms.map((g) => g.y)));
-            if (existingReportNotes.length > 0) {
-              const bottomOfReports = Math.max(
-                ...existingReportNotes.map((rn) => {
-                  const rp = resolvedPositions[rn.id] ?? { x: rn.x, y: rn.y };
-                  return rp.y + (rn.collapsed ? 44 : (rn.h ?? 420));
-                }),
-              );
-              spotY = Math.round(bottomOfReports + 36);
-            } else {
-              spotY = baseTopY;
-            }
+            spotY = Math.round(Math.min(...entityGeoms.map((g) => g.y)));
           }
           const newNote: BoardNote = {
             id,
-            title,
-            body,
+            title: 'AI-журнал расследования',
+            body: initialBody,
             x: spotX,
             y: spotY,
             w: frameW,
@@ -2446,7 +2486,7 @@ export function OsintWhiteboard({
           setNotes(nextNotes);
           setPositions(nextPositions);
           saveImmediately({ notes: nextNotes, positions: nextPositions });
-          showToast('AI-отчёт размещён в отдельной области справа от графа', 'success');
+          showToast('Создан AI-журнал справа от графа (дальнейшие итерации будут дописываться сюда)', 'success');
         }}
         onBoardMutated={() => {
           onRefresh();
@@ -3458,19 +3498,46 @@ export function OsintWhiteboard({
             );
           })}
 
-          {/* 4. Editable Note Cards & Spacious Resizable AI Report Frames */}
+          {/* 4. Editable Note Cards, Living AI Journal & Personal Analyst Workspace */}
           {notes.map((note) => {
             const pos = resolvedPositions[note.id] ?? { x: note.x, y: note.y };
             const selected = selectedSet.has(note.id);
+            const isAnalystPad = note.kind === 'analyst-pad';
             const isAiReport =
-              note.kind === 'ai-report' ||
-              aiCreatedSet.has(note.id) ||
-              (note.w ?? 0) >= 420 ||
-              note.body.length > 260;
-            const frameW = note.w ?? (isAiReport ? 580 : 256);
-            const frameH = note.h ?? (isAiReport ? 420 : 168);
+              !isAnalystPad &&
+              (note.kind === 'ai-report' ||
+                aiCreatedSet.has(note.id) ||
+                (note.w ?? 0) >= 420 ||
+                note.body.length > 260);
+            const isWorkspace = isAiReport || isAnalystPad;
+            const frameW = note.w ?? (isAnalystPad ? 520 : isAiReport ? 580 : 256);
+            const frameH = note.h ?? (isWorkspace ? 420 : 168);
             const isCollapsed = Boolean(note.collapsed);
-            const isEditing = !isAiReport || editingNoteIds.includes(note.id);
+            const isEditing = !isWorkspace || editingNoteIds.includes(note.id);
+
+            const toggleTaskLine = (lineIdx: number) => {
+              const lines = note.body.split(/\r?\n/);
+              if (lineIdx < 0 || lineIdx >= lines.length) return;
+              lines[lineIdx] = lines[lineIdx].replace(
+                /^(\s*[-•*]\s+\[)([ xX])(\]\s+)/,
+                (_, p1, mark, p3) => `${p1}${mark.toLowerCase() === 'x' ? ' ' : 'x'}${p3}`,
+              );
+              const updatedBody = lines.join('\n');
+              const next = notes.map((n) => (n.id === note.id ? { ...n, body: updatedBody } : n));
+              setNotes(next);
+              scheduleSave({ notes: next });
+            };
+
+            const appendTimestampedEntry = () => {
+              const now = new Date();
+              const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+              const prefix = note.body.trim() ? `${note.body.trimEnd()}\n\n---\n\n` : '';
+              const nextBody = `${prefix}### ${stamp} · Новая запись\n- [ ] `;
+              const next = notes.map((n) => (n.id === note.id ? { ...n, body: nextBody, collapsed: false } : n));
+              setNotes(next);
+              if (!editingNoteIds.includes(note.id)) setEditingNoteIds((prev) => [...prev, note.id]);
+              scheduleSave({ notes: next });
+            };
 
             const startResize = (e: React.PointerEvent) => {
               e.stopPropagation();
@@ -3479,8 +3546,8 @@ export function OsintWhiteboard({
               const startY = e.clientY;
               const initW = frameW;
               const initH = frameH;
-              const minW = isAiReport ? 340 : 220;
-              const minH = isAiReport ? 200 : 120;
+              const minW = isWorkspace ? 340 : 220;
+              const minH = isWorkspace ? 200 : 120;
               let latestW = initW;
               let latestH = initH;
 
@@ -3520,9 +3587,11 @@ export function OsintWhiteboard({
                   height: isCollapsed ? undefined : frameH,
                 }}
                 className={`pointer-events-auto absolute flex flex-col transition-opacity duration-200 ${
-                  isAiReport
-                    ? 'rounded-2xl border border-[#6c8cd5]/30 bg-[#14161c]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
-                    : 'rounded-xl wb-card'
+                  isAnalystPad
+                    ? 'rounded-2xl border border-emerald-400/30 bg-[#121816]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
+                    : isAiReport
+                      ? 'rounded-2xl border border-[#6c8cd5]/30 bg-[#14161c]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
+                      : 'rounded-xl wb-card'
                 } ${isCardDimmed(note.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(note.id)} ${
                   selected ? 'wb-card-selected z-20' : isDropHover(note.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
                 }`}
@@ -3537,19 +3606,29 @@ export function OsintWhiteboard({
                 {/* Header */}
                 <div
                   className={`flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-2 cursor-move ${
-                    isAiReport
-                      ? 'rounded-t-2xl border-white/[0.08] bg-gradient-to-r from-[#6c8cd5]/15 via-[#6c8cd5]/5 to-transparent'
-                      : 'border-white/[0.07]'
+                    isAnalystPad
+                      ? 'rounded-t-2xl border-emerald-400/15 bg-gradient-to-r from-emerald-500/15 via-emerald-500/5 to-transparent'
+                      : isAiReport
+                        ? 'rounded-t-2xl border-white/[0.08] bg-gradient-to-r from-[#6c8cd5]/15 via-[#6c8cd5]/5 to-transparent'
+                        : 'border-white/[0.07]'
                   }`}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2">
-                    {(isAiReport || aiCreatedSet.has(note.id)) && (
+                    {isAnalystPad ? (
                       <span
-                        title="AI-пространство Gemini"
+                        title="Личное пространство аналитика (ИИ сюда не пишет)"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-300"
+                      >
+                        <Pencil className="h-2.5 w-2.5" />
+                        Мои заметки
+                      </span>
+                    ) : (isAiReport || aiCreatedSet.has(note.id)) && (
+                      <span
+                        title="Живой AI-журнал Gemini (новые итерации дописываются сюда)"
                         className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-[#c5d6ff]"
                       >
                         <GeminiStarIcon className="h-3 w-3" />
-                        AI-отчёт
+                        AI-журнал
                       </span>
                     )}
                     <input
@@ -3561,12 +3640,22 @@ export function OsintWhiteboard({
                         scheduleSave({ notes: next });
                       }}
                       className={`w-full min-w-0 bg-transparent outline-none ${
-                        isAiReport ? 'text-[13px] font-semibold text-white' : 'text-xs font-semibold text-zinc-200'
+                        isWorkspace ? 'text-[13px] font-semibold text-white' : 'text-xs font-semibold text-zinc-200'
                       }`}
                     />
                   </div>
                   <div className="flex shrink-0 items-center gap-1" onPointerDown={(e) => e.stopPropagation()}>
-                    {isAiReport && (
+                    {isAnalystPad && (
+                      <button
+                        type="button"
+                        title="Добавить новую запись с текущим временем"
+                        onClick={appendTimestampedEntry}
+                        className="rounded-md border border-emerald-400/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 transition hover:bg-emerald-500/20 hover:text-emerald-200"
+                      >
+                        + Запись
+                      </button>
+                    )}
+                    {isWorkspace && (
                       <>
                         <button
                           type="button"
@@ -3578,7 +3667,9 @@ export function OsintWhiteboard({
                           }
                           className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition ${
                             isEditing
-                              ? 'bg-[#6c8cd5]/25 text-[#c5d6ff]'
+                              ? isAnalystPad
+                                ? 'bg-emerald-500/25 text-emerald-200'
+                                : 'bg-[#6c8cd5]/25 text-[#c5d6ff]'
                               : 'text-zinc-400 hover:bg-white/10 hover:text-white'
                           }`}
                         >
@@ -3586,10 +3677,10 @@ export function OsintWhiteboard({
                         </button>
                         <button
                           type="button"
-                          title="Скопировать отчёт"
+                          title="Скопировать текст"
                           onClick={() => {
                             void navigator.clipboard.writeText(`# ${note.title}\n\n${note.body}`);
-                            showToast('Отчёт скопирован', 'success');
+                            showToast('Скопировано в буфер', 'success');
                           }}
                           className="rounded-md p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
                         >
@@ -3631,7 +3722,11 @@ export function OsintWhiteboard({
                     {isEditing ? (
                       <textarea
                         value={note.body}
-                        placeholder="Введите заметку расследования…"
+                        placeholder={
+                          isAnalystPad
+                            ? 'Ваши гипотезы, выводы, чек-лист (- [ ] задача) и ссылки…'
+                            : 'Введите заметку расследования…'
+                        }
                         onChange={(e) => {
                           const next = notes.map((n) => (n.id === note.id ? { ...n, body: e.target.value } : n));
                           setNotes(next);
@@ -3640,7 +3735,7 @@ export function OsintWhiteboard({
                         className="h-full w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-200 outline-none placeholder:text-zinc-600 select-text"
                       />
                     ) : (
-                      renderAiReportMarkdown(note.body)
+                      renderAiReportMarkdown(note.body, toggleTaskLine)
                     )}
                   </div>
                 )}
@@ -3652,7 +3747,7 @@ export function OsintWhiteboard({
                     title="Потяните, чтобы изменить размер области"
                     className="group absolute bottom-0 right-0 z-20 flex h-5 w-5 cursor-nwse-resize items-end justify-end p-1"
                   >
-                    <svg viewBox="0 0 10 10" className="h-2.5 w-2.5 text-zinc-600 transition group-hover:text-[#8cb0f8]" fill="none" stroke="currentColor" strokeWidth="1.4">
+                    <svg viewBox="0 0 10 10" className={`h-2.5 w-2.5 text-zinc-600 transition ${isAnalystPad ? 'group-hover:text-emerald-300' : 'group-hover:text-[#8cb0f8]'}`} fill="none" stroke="currentColor" strokeWidth="1.4">
                       <path d="M9 1L1 9M9 5L5 9" strokeLinecap="round" />
                     </svg>
                   </div>
@@ -4705,6 +4800,88 @@ export function OsintWhiteboard({
             <Sparkles className="h-[17px] w-[17px]" strokeWidth={1.75} />
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            const existingPad = notes.find((n) => n.kind === 'analyst-pad');
+            if (existingPad) {
+              const p = resolvedPositions[existingPad.id] ?? { x: existingPad.x, y: existingPad.y };
+              const w = existingPad.w ?? 520;
+              const h = existingPad.h ?? 420;
+              if (existingPad.collapsed) {
+                const nextNotes = notes.map((n) => (n.id === existingPad.id ? { ...n, collapsed: false } : n));
+                setNotes(nextNotes);
+                scheduleSave({ notes: nextNotes });
+              }
+              const rect = containerRef.current?.getBoundingClientRect();
+              if (rect) {
+                const targetZoom = Math.max(0.75, Math.min(1, zoom));
+                setZoom(targetZoom);
+                setPan({
+                  x: Math.round(rect.width / 2 - (p.x + w / 2) * targetZoom),
+                  y: Math.round(rect.height / 2 - (p.y + h / 2) * targetZoom),
+                });
+              }
+              setSelectedIds([existingPad.id]);
+              return;
+            }
+            const id = `pad-${Date.now()}`;
+            const aiFrame = notes.find((n) => n.kind === 'ai-report' || aiCreatedSet.has(n.id));
+            const entityGeoms = graph.nodes
+              .filter((n) => !hiddenIds.includes(n.id))
+              .map((n) => geometries[n.id])
+              .filter((g): g is CardGeometry => Boolean(g));
+            let spotX = Math.round((-pan.x + 280) / zoom);
+            let spotY = Math.round((-pan.y + 160) / zoom);
+            if (aiFrame) {
+              const ap = resolvedPositions[aiFrame.id] ?? { x: aiFrame.x, y: aiFrame.y };
+              spotX = Math.round(ap.x);
+              spotY = Math.round(ap.y + (aiFrame.collapsed ? 44 : (aiFrame.h ?? 420)) + 36);
+            } else if (entityGeoms.length > 0) {
+              spotX = Math.round(Math.max(...entityGeoms.map((g) => g.x + g.w)) + 120);
+              spotY = Math.round(Math.min(...entityGeoms.map((g) => g.y)));
+            }
+            const now = new Date();
+            const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+            const newPad: BoardNote = {
+              id,
+              title: 'Блокнот аналитика',
+              body: `### ${stamp} · Рабочие заметки\n- [ ] Проверить ключевые связи\n- [ ] Зафиксировать выводы по объекту\n`,
+              x: spotX,
+              y: spotY,
+              w: 520,
+              h: 400,
+              kind: 'analyst-pad',
+              color: '#34d399',
+            };
+            const nextNotes = [...notes, newPad];
+            const nextPositions = { ...positions, [id]: { x: spotX, y: spotY } };
+            setNotes(nextNotes);
+            setPositions(nextPositions);
+            setEditingNoteIds((prev) => [...prev, id]);
+            setSelectedIds([id]);
+            saveImmediately({ notes: nextNotes, positions: nextPositions });
+            const rect = containerRef.current?.getBoundingClientRect();
+            if (rect) {
+              const targetZoom = Math.max(0.75, Math.min(1, zoom));
+              setZoom(targetZoom);
+              setPan({
+                x: Math.round(rect.width / 2 - (spotX + 260) * targetZoom),
+                y: Math.round(rect.height / 2 - (spotY + 200) * targetZoom),
+              });
+            }
+            showToast('Открыто личное пространство аналитика (ИИ сюда не пишет)', 'success');
+          }}
+          title={notes.some((n) => n.kind === 'analyst-pad') ? 'Перейти к моим заметкам' : 'Создать личное пространство аналитика'}
+          className={`liquid-glass-pill group flex h-12 w-12 items-center justify-center rounded-full transition-all duration-300 ease-out active:scale-95 ${
+            notes.some((n) => n.kind === 'analyst-pad')
+              ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/45 hover:bg-emerald-500/30 hover:text-emerald-200'
+              : 'text-emerald-300/80 hover:scale-105 hover:bg-emerald-500/15 hover:text-emerald-200'
+          }`}
+        >
+          <Pencil className="h-[18px] w-[18px]" strokeWidth={1.8} />
+        </button>
 
         <button
           type="button"
