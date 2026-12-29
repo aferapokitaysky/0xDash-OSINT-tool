@@ -4063,10 +4063,10 @@ export function OsintWhiteboard({
                     <button
                       type="button"
                       onClick={() => { void triggerEnrich([targetNode.id], ['breach-databases-all']); setContextMenu(null); }}
-                      title="Проверить сразу по всем бесплатным базам утечек (XposedOrNot + LeakCheck + Hudson Rock + COMB)"
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25 hover:text-white"
+                      title="Проверить сразу по 6 бесплатным базам утечек (XposedOrNot, LeakCheck, Hudson Rock, COMB, EmailRep, Psbdmp)"
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#1c1c22] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-[#27272f] hover:text-white"
                     >
-                      <ShieldAlert className="h-3.5 w-3.5" /> База утечек (6 баз · 1 клик)
+                      <ShieldAlert className="h-3.5 w-3.5 text-[#98aee2]" /> База утечек (6 баз)
                     </button>
                   </div>
                 )}
@@ -4246,6 +4246,7 @@ export function OsintWhiteboard({
                 {/* Сделать кластер */}
                 <button
                   type="button"
+                  title="Объединить выбранные карточки в визуальный цветной кластер"
                   onClick={() => setCtxClusterOpen((v) => !v)}
                   className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition hover:bg-[#27272c]"
                 >
@@ -4286,143 +4287,13 @@ export function OsintWhiteboard({
                   </div>
                 )}
 
-                {/* Найти по этим данным — targeted per-provider menu */}
-                {targetNode && (targetNode.kind === 'CRYPTO_WALLET' || /\.eth$/i.test(targetNode.label)) && (
-                  <div className="mt-1.5 flex gap-1">
-                    <button
-                      type="button"
-                      onClick={() => { setCryptoTraceEntity(targetNode); setContextMenu(null); }}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25 hover:text-white"
-                    >
-                      <Radar className="h-3.5 w-3.5" /> Трек и переводы…
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { void quickBranchWallet(targetNode); setContextMenu(null); }}
-                      title="Развернуть исходящие переводы (+1 хоп)"
-                      className="flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/25 hover:text-white"
-                    >
-                      <GitBranch className="h-3.5 w-3.5" /> +1 хоп
-                    </button>
-                  </div>
-                )}
-
-                {/* 1-click Breach Databases Aggregator for Email / Username / Domain / Phone */}
-                {targetNode && (targetNode.kind === 'EMAIL' || targetNode.kind === 'USERNAME' || targetNode.kind === 'DOMAIN' || targetNode.kind === 'PHONE') && (
-                  <div className="mt-1.5 flex gap-1">
-                    <button
-                      type="button"
-                      onClick={() => { void triggerEnrich([targetNode.id], ['breach-databases-all']); setContextMenu(null); }}
-                      title="Проверить сразу по всем бесплатным базам утечек (XposedOrNot + LeakCheck + Hudson Rock + COMB)"
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25 hover:text-white"
-                    >
-                      <ShieldAlert className="h-3.5 w-3.5" /> База утечек (6 баз · 1 клик)
-                    </button>
-                  </div>
-                )}
-
-                {targetNode && compatibleProviders.length > 0 && (() => {
-                  const providerBlocks = groupProvidersIntoBlocks(compatibleProviders);
-                  const kindLabel = ENTITY_KIND_LABELS[targetNode.kind] ?? targetNode.kind;
-                  return (
-                    <>
-                      <div className="my-1.5 h-px bg-white/[0.08]" />
-                      <div className="flex items-center justify-between px-2 py-1">
-                        <p className="text-[10.5px] font-medium text-zinc-400">
-                          Инструменты · {kindLabel}
-                        </p>
-                        <span className="font-mono text-[10px] text-zinc-500">
-                          {compatibleProviders.filter((p) => p.enabled).length}/{compatibleProviders.length}
-                        </span>
-                      </div>
-                      <div className="space-y-1.5">
-                        {providerBlocks.map((block) => {
-                          const blockKey = `${targetNode.kind}:${block.meta.id}`;
-                          const isCollapsed = Boolean(ctxCollapsedBlocks[blockKey]);
-                          const enabledNames = block.providers.filter((p) => p.enabled).map((p) => p.name);
-                          return (
-                            <div
-                              key={block.meta.id}
-                              className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-1"
-                            >
-                              <div className="flex items-center justify-between gap-1.5 px-1.5 py-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCtxCollapsedBlocks((prev) => ({
-                                      ...prev,
-                                      [blockKey]: !prev[blockKey],
-                                    }))
-                                  }
-                                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[10.5px] font-semibold text-zinc-200 transition hover:text-white"
-                                >
-                                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${block.meta.dotClass}`} />
-                                  <span className="truncate">{block.meta.title}</span>
-                                  <span className="shrink-0 font-mono text-[9.5px] font-normal text-zinc-500">
-                                    {block.providers.length}
-                                  </span>
-                                  <ChevronDown
-                                    className={`ml-auto h-3 w-3 shrink-0 text-zinc-500 transition-transform ${
-                                      isCollapsed ? '-rotate-90' : ''
-                                    }`}
-                                  />
-                                </button>
-                                {enabledNames.length > 1 && (
-                                  <button
-                                    type="button"
-                                    title={`Запустить весь блок «${block.meta.title}» (${enabledNames.length} шт.)`}
-                                    onClick={() => {
-                                      void triggerEnrich([targetNode.id], enabledNames);
-                                      setContextMenu(null);
-                                    }}
-                                    className="shrink-0 rounded-md border border-[#6c8cd5]/30 bg-[#6c8cd5]/15 px-1.5 py-0.5 text-[9.5px] font-medium text-[#b8cdf8] transition hover:bg-[#6c8cd5]/30 hover:text-white"
-                                  >
-                                    Блок ({enabledNames.length})
-                                  </button>
-                                )}
-                              </div>
-
-                              {!isCollapsed && (
-                                <div className="mt-0.5 space-y-0.5">
-                                  {block.providers.map((prov) => (
-                                    <button
-                                      key={prov.name}
-                                      type="button"
-                                      disabled={!prov.enabled}
-                                      title={prov.description ? `${prov.displayName} — ${prov.description}` : prov.displayName}
-                                      onClick={() => {
-                                        void triggerEnrich([targetNode.id], [prov.name]);
-                                        setContextMenu(null);
-                                      }}
-                                      className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] transition hover:bg-[#27272c] disabled:cursor-not-allowed disabled:opacity-45"
-                                    >
-                                      <span className="flex min-w-0 flex-1 items-center gap-1.5 text-zinc-200">
-                                        <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500" />
-                                        <span className="truncate">{prov.displayName}</span>
-                                      </span>
-                                      {!prov.enabled && (
-                                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-300">
-                                          ключ
-                                        </span>
-                                      )}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </>
-                  );
-                })()}
-
                 {/* OSINT-запросы (Query Builder) */}
                 {targetNode && (
                   <>
                     <div className="my-1.5 h-px bg-white/[0.08]" />
                     <button
                       type="button"
+                      title="Готовые Google Dorks и быстрые поисковые ссылки по этому индикатору"
                       onClick={() => setCtxQueriesOpen((v) => !v)}
                       className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition hover:bg-[#27272c]"
                     >
