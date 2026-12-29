@@ -675,6 +675,30 @@ def extract_text_and_iocs_from_html(raw_html: str, max_chars: int = 3500) -> dic
     }
 
 
+def parse_bing_rss_results(raw_xml: str, max_results: int = 6) -> list[dict[str, str]]:
+    """Parse search results from Bing RSS feed without XML parser XXE risks."""
+    results: list[dict[str, str]] = []
+    item_re = re.compile(r"<item>(.*?)</item>", re.IGNORECASE | re.DOTALL)
+    title_re = re.compile(r"<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>", re.IGNORECASE | re.DOTALL)
+    link_re = re.compile(r"<link>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</link>", re.IGNORECASE | re.DOTALL)
+    desc_re = re.compile(r"<description>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</description>", re.IGNORECASE | re.DOTALL)
+
+    for m in item_re.finditer(raw_xml):
+        block = m.group(1)
+        tm = title_re.search(block)
+        lm = link_re.search(block)
+        dm = desc_re.search(block)
+        title = html_lib.unescape(re.sub(r"<[^>]+>", "", tm.group(1))).strip() if tm else ""
+        href = html_lib.unescape(lm.group(1)).strip() if lm else ""
+        snippet = html_lib.unescape(re.sub(r"<[^>]+>", "", dm.group(1))).strip() if dm else ""
+        if not title or not href.startswith(("http://", "https://")):
+            continue
+        results.append({"title": title[:200], "url": href[:500], "snippet": snippet[:360]})
+        if len(results) >= max_results:
+            break
+    return results
+
+
 def parse_duckduckgo_html_results(raw_html: str, max_results: int = 6) -> list[dict[str, str]]:
     """Parse search results from DuckDuckGo HTML endpoint."""
     results: list[dict[str, str]] = []
@@ -1431,8 +1455,22 @@ class OxDashToolkit:
                 )
                 if resp.status_code == 200:
                     results = parse_duckduckgo_html_results(resp.text, max_results=limit)
+                else:
+                    logger.info("DuckDuckGo HTML returned HTTP %d; falling back to Bing RSS", resp.status_code)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("DuckDuckGo HTML search failed: %s", exc)
+
+            if not results:
+                try:
+                    bing = await web_client.get(
+                        "https://www.bing.com/search",
+                        params={"q": clean_q, "format": "rss", "count": str(limit)},
+                        headers={"User-Agent": "Mozilla/5.0 (compatible; 0xDash-OSINT/1.0)"},
+                    )
+                    if bing.status_code == 200:
+                        results = parse_bing_rss_results(bing.text, max_results=limit)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Bing RSS fallback search failed: %s", exc)
 
             if not results:
                 try:

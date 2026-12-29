@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
-import { AiService, AnalyzeInvestigationDto } from './ai.service';
+import { AiService, AnalyzeInvestigationDto, StoredAiChatMessage } from './ai.service';
 
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._:/-]{1,80}$/;
 
@@ -40,6 +40,23 @@ const aiConfigSchema = z.object({
   geminiModel: z.string().regex(SAFE_MODEL_RE).optional(),
   ollamaUrl: z.string().max(512).optional(),
   ollamaModel: z.string().regex(SAFE_MODEL_RE).optional(),
+});
+
+const chatHistorySaveSchema = z.object({
+  messages: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(120),
+        role: z.enum(['user', 'assistant']),
+        text: z.string().max(100_000),
+        pinned: z.array(z.record(z.unknown())).max(50).optional(),
+        result: z.record(z.unknown()).optional(),
+        createdAt: z.string().max(64),
+        error: z.string().max(4000).optional(),
+      }),
+    )
+    .max(100),
+  interactionId: z.string().max(200).nullable().optional(),
 });
 
 @ApiTags('AI')
@@ -141,5 +158,31 @@ export class AiController {
       req.user as SessionUser,
       req.headers.authorization,
     );
+  }
+
+  @Get('investigations/:id/chat')
+  @Roles(Role.ADMIN, Role.ANALYST, Role.VIEWER)
+  @ApiOperation({ summary: 'Load persisted AI chat history for an investigation' })
+  getChatHistory(@Param('id') id: string, @Req() req: Request) {
+    return this.aiService.getChatHistory(id, req.user as SessionUser);
+  }
+
+  @Put('investigations/:id/chat')
+  @Roles(Role.ADMIN, Role.ANALYST)
+  @ApiOperation({ summary: 'Persist AI chat history for an investigation in PostgreSQL' })
+  saveChatHistory(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(chatHistorySaveSchema))
+    dto: { messages: StoredAiChatMessage[]; interactionId?: string | null },
+    @Req() req: Request,
+  ) {
+    return this.aiService.saveChatHistory(id, dto, req.user as SessionUser);
+  }
+
+  @Delete('investigations/:id/chat')
+  @Roles(Role.ADMIN, Role.ANALYST)
+  @ApiOperation({ summary: 'Clear persisted AI chat history for an investigation' })
+  clearChatHistory(@Param('id') id: string, @Req() req: Request) {
+    return this.aiService.clearChatHistory(id, req.user as SessionUser);
   }
 }

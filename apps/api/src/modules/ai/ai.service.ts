@@ -1,6 +1,8 @@
 import {
   BadRequestException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
@@ -69,6 +71,29 @@ export interface AiModelsResponse {
   fetchedAt: string;
   models: AiModelOption[];
 }
+
+export interface StoredAiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  pinned?: Array<Record<string, unknown>>;
+  result?: Record<string, unknown>;
+  createdAt: string;
+  error?: string;
+}
+
+export interface AiChatHistoryResponse {
+  messages: StoredAiChatMessage[];
+  interactionId: string | null;
+  updatedAt: string | null;
+}
+
+const GEMINI_FALLBACK_CHAIN = [
+  'gemini-2.5-flash',
+  'gemini-flash-latest',
+  'gemini-2.0-flash',
+  'gemini-flash-lite-latest',
+];
 
 const FALLBACK_GEMINI_MODELS: AiModelOption[] = [
   {
@@ -496,13 +521,84 @@ export class AiService implements OnModuleInit {
         }).catch(() => {});
         return { ...data, viaPythonAgent: true };
       }
+      if (res.status === 429) {
+        let detail =
+          'Лимит запросов Google Gemini API (HTTP 429) временно исчерпан для всех резервных моделей. Подождите 30–60 секунд, выберите другую модель или подключите локальную Ollama в Настройках.';
+        try {
+          const errJson = (await res.json()) as { detail?: string; message?: string };
+          if (typeof errJson?.detail === 'string' && errJson.detail.trim()) {
+            detail = errJson.detail.trim();
+          } else if (typeof errJson?.message === 'string' && errJson.message.trim()) {
+            detail = errJson.message.trim();
+          }
+        } catch {
+          // ignore
+        }
+        throw new HttpException(detail, HttpStatus.TOO_MANY_REQUESTS);
+      }
       this.logger.warn(`Python ai-agent returned HTTP ${res.status}, falling back to built-in analyzer`);
     } catch (err) {
+      if (err instanceof HttpException) throw err;
       this.logger.warn(`Python ai-agent unreachable (${(err as Error).message}), falling back to built-in analyzer`);
     }
 
     const fallback = await this.analyzeInvestigation(investigationId, dto, user);
     return { ...fallback, actions: [], boardMutated: false, viaPythonAgent: false };
+  }
+
+  private chatStorageKey(investigationId: string): string {
+    return `ai.chat.${investigationId}`;
+  }
+
+  async getChatHistory(
+    investigationId: string,
+    user: SessionUser,
+  ): Promise<AiChatHistoryResponse> {
+    const allowed = await this.accessControl.canAccessInvestigation(user, investigationId);
+    if (!allowed) {
+      throw new ForbiddenException('Access denied to this investigation');
+    }
+    const stored = await this.systemSettings.getJson<AiChatHistoryResponse>(
+      this.chatStorageKey(investigationId),
+    );
+    if (!stored || !Array.isArray(stored.messages)) {
+      return { messages: [], interactionId: null, updatedAt: null };
+    }
+    return {
+      messages: stored.messages.slice(-100),
+      interactionId: typeof stored.interactionId === 'string' ? stored.interactionId : null,
+      updatedAt: typeof stored.updatedAt === 'string' ? stored.updatedAt : null,
+    };
+  }
+
+  async saveChatHistory(
+    investigationId: string,
+    dto: { messages: StoredAiChatMessage[]; interactionId?: string | null },
+    user: SessionUser,
+  ): Promise<AiChatHistoryResponse> {
+    const allowed = await this.accessControl.canAccessInvestigation(user, investigationId);
+    if (!allowed) {
+      throw new ForbiddenException('Access denied to this investigation');
+    }
+    const payload: AiChatHistoryResponse = {
+      messages: (dto.messages ?? []).slice(-100),
+      interactionId: dto.interactionId?.trim() || null,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.systemSettings.setJson(this.chatStorageKey(investigationId), payload);
+    return payload;
+  }
+
+  async clearChatHistory(
+    investigationId: string,
+    user: SessionUser,
+  ): Promise<{ cleared: boolean }> {
+    const allowed = await this.accessControl.canAccessInvestigation(user, investigationId);
+    if (!allowed) {
+      throw new ForbiddenException('Access denied to this investigation');
+    }
+    await this.systemSettings.delete(this.chatStorageKey(investigationId));
+    return { cleared: true };
   }
 
   async analyzeInvestigation(
@@ -859,47 +955,93 @@ export class AiService implements OnModuleInit {
       throw new BadRequestException('GEMINI_API_KEY is not configured');
     }
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model,
-    )}:generateContent`;
+    const candidates = Array.from(
+      new Set([model.trim(), ...GEMINI_FALLBACK_CHAIN].filter(Boolean)),
+    );
 
+    let lastStatus = 503;
+    let lastBody = '';
+    let sawRateLimit = false;
     let res: Response | null = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemPrompt }],
+
+    for (const candidateModel of candidates) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        candidateModel,
+      )}:generateContent`;
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
           },
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: userPrompt }],
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: systemPrompt }],
             },
-          ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.2,
-          },
-        }),
-      });
-      if (res.ok || (res.status !== 503 && res.status !== 429) || attempt === 2) break;
-      await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+            contents: [
+              {
+                role: 'user',
+                parts: [{ text: userPrompt }],
+              },
+            ],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.2,
+            },
+          }),
+        });
+
+        if (res.ok) break;
+        lastStatus = res.status;
+        lastBody = await res.text().catch(() => '');
+
+        if (res.status === 429) {
+          sawRateLimit = true;
+          if (attempt === 0) {
+            this.logger.warn(`Gemini model '${candidateModel}' hit HTTP 429; retrying in 2s`);
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
+          }
+          this.logger.warn(`Gemini model '${candidateModel}' exhausted (429); trying next fallback model`);
+          break;
+        }
+        if (res.status === 503 || res.status === 500 || res.status === 504) {
+          if (attempt === 0) {
+            this.logger.warn(`Gemini model '${candidateModel}' returned HTTP ${res.status}; retrying in 1.5s`);
+            await new Promise((r) => setTimeout(r, 1500));
+            continue;
+          }
+          this.logger.warn(`Gemini model '${candidateModel}' unavailable (${res.status}); trying next fallback model`);
+          break;
+        }
+        if (res.status === 404) {
+          this.logger.warn(`Gemini model '${candidateModel}' not found (404); trying next fallback model`);
+          break;
+        }
+        break;
+      }
+
+      if (res?.ok) break;
+      if (lastStatus !== 429 && lastStatus !== 503 && lastStatus !== 500 && lastStatus !== 504 && lastStatus !== 404) {
+        break;
+      }
     }
 
     if (!res || !res.ok) {
-      const status = res?.status ?? 503;
-      const errBody = res ? await res.text().catch(() => '') : '';
       this.logger.error(
-        `Gemini API error (${status}): ${errBody.slice(0, 400)}`,
+        `Gemini API error (${lastStatus}): ${lastBody.slice(0, 400)}`,
       );
+      if (sawRateLimit || lastStatus === 429) {
+        throw new HttpException(
+          'Лимит запросов Google Gemini API (HTTP 429) временно исчерпан для всех резервных моделей. Подождите 30–60 секунд, выберите другую модель или подключите локальную Ollama в Настройках.',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
       throw new ServiceUnavailableException(
-        `Gemini API request failed with HTTP ${status}`,
+        `Gemini API request failed with HTTP ${lastStatus}`,
       );
     }
 
