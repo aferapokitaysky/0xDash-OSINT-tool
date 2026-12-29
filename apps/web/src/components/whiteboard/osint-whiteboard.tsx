@@ -3094,7 +3094,7 @@ export function OsintWhiteboard({
                         onClick={() => triggerEnrich([node.id])}
                         disabled={isEnriching}
                         title="Запустить все подходящие OSINT-провайдеры по карточке"
-                        className="flex items-center gap-1.5 rounded-full bg-[#6c8cd5]/25 px-2.5 py-1 text-[11px] font-medium text-[#c5d6ff] transition hover:bg-[#6c8cd5]/40 hover:text-white"
+                        className="flex items-center gap-1.5 rounded-full border border-[#6c8cd5]/40 bg-[#6c8cd5]/25 px-2.5 py-1 text-[11px] font-semibold text-[#d2e2ff] transition hover:bg-[#6c8cd5]/40 hover:text-white"
                       >
                         {isEnriching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
                         <span>Проверить</span>
@@ -3104,9 +3104,9 @@ export function OsintWhiteboard({
                           onClick={() => triggerEnrich([node.id], ['breach-databases-all'])}
                           disabled={isEnriching}
                           title="Проверить по 6 бесплатным базам утечек (XposedOrNot, LeakCheck, Hudson Rock, COMB, EmailRep, Psbdmp)"
-                          className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-white/10 hover:text-white"
+                          className="flex items-center gap-1 rounded-full border border-rose-400/30 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-300 transition hover:bg-rose-500/28 hover:text-rose-100"
                         >
-                          <ShieldAlert className="h-3.5 w-3.5 text-[#98aee2]" />
+                          <ShieldAlert className="h-3.5 w-3.5" />
                           <span>Утечки</span>
                         </button>
                       )}
@@ -3115,21 +3115,21 @@ export function OsintWhiteboard({
                           <button
                             onClick={() => setCryptoTraceEntity(node)}
                             title="Трассировка переводов (1–3 хопа), поиск бирж/миксеров и постановка кошелька на трекинг"
-                            className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-white/10 hover:text-white"
+                            className="flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/28 hover:text-emerald-100"
                           >
-                            <Radar className="h-3.5 w-3.5 text-[#98aee2]" />
+                            <Radar className="h-3.5 w-3.5" />
                             <span>Потоки</span>
                           </button>
                           <button
                             onClick={() => void quickBranchWallet(node)}
                             disabled={quickTracingId === node.id}
                             title="Быстро найти прямых контрагентов кошелька (+1 хоп) и вынести стрелками на граф"
-                            className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-white/10 hover:text-white"
+                            className="flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/28 hover:text-amber-100"
                           >
                             {quickTracingId === node.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#98aee2]" />
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
-                              <GitBranch className="h-3.5 w-3.5 text-[#98aee2]" />
+                              <GitBranch className="h-3.5 w-3.5" />
                             )}
                             <span>+1 хоп</span>
                           </button>
@@ -3145,15 +3145,15 @@ export function OsintWhiteboard({
                             ? 'Открыть ленту соцсетей и упоминаний в поиске (2×клик)'
                             : 'Открыть полное досье и данные карточки (2×клик)'
                         }
-                        className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-white/10 hover:text-white"
+                        className="flex items-center gap-1 rounded-full border border-sky-400/25 bg-sky-500/12 px-2.5 py-1 text-[11px] font-medium text-sky-200 transition hover:bg-sky-500/24 hover:text-white"
                       >
-                        <FileText className="h-3.5 w-3.5 text-[#98aee2]" />
+                        <FileText className="h-3.5 w-3.5" />
                         <span>{node.kind === 'USERNAME' || node.kind === 'SOCIAL_PROFILE' ? 'Лента' : 'Инфо'}</span>
                       </button>
                       <button
                         onClick={() => pinToAiChat([{ kind: 'entity', id: node.id, label: node.label, entityKind: node.kind }])}
                         title="Прикрепить карточку в чат Gemini AI для анализа и авто-расследования"
-                        className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-white/10 hover:text-white"
+                        className="flex items-center gap-1 rounded-full border border-[#6c8cd5]/35 bg-gradient-to-r from-[#4285F4]/20 via-[#9b72cb]/20 to-[#d96570]/15 px-2.5 py-1 text-[11px] font-medium text-[#d6e2ff] transition hover:from-[#4285F4]/35 hover:via-[#9b72cb]/35 hover:text-white"
                       >
                         <GeminiStarIcon className="h-3.5 w-3.5" />
                         <span>В AI</span>
@@ -4028,9 +4028,9 @@ export function OsintWhiteboard({
                         type="button"
                         onClick={() => { setPlaybookEntity(targetNode); setContextMenu(null); }}
                         title="Запустить многошаговый OSINT-плейбук по карточке"
-                        className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#1c1c22] px-2.5 py-2 text-[11px] font-medium text-zinc-200 transition hover:bg-[#27272f] hover:text-white"
+                        className="flex items-center gap-1 rounded-lg border border-violet-400/30 bg-violet-500/15 px-2.5 py-2 text-[11px] font-medium text-violet-300 transition hover:bg-violet-500/28 hover:text-violet-100"
                       >
-                        <GitBranch className="h-3.5 w-3.5 text-[#98aee2]" /> Плейбук
+                        <GitBranch className="h-3.5 w-3.5" /> Плейбук
                       </button>
                     )}
                   </div>
@@ -4042,17 +4042,17 @@ export function OsintWhiteboard({
                       type="button"
                       title="Открыть трассировку переводов (1–3 хопа), поиск бирж/миксеров и трекинг"
                       onClick={() => { setCryptoTraceEntity(targetNode); setContextMenu(null); }}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#1c1c22] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-[#27272f] hover:text-white"
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/28 hover:text-emerald-100"
                     >
-                      <Radar className="h-3.5 w-3.5 text-[#98aee2]" /> Трек и переводы…
+                      <Radar className="h-3.5 w-3.5" /> Трек и переводы…
                     </button>
                     <button
                       type="button"
                       onClick={() => { void quickBranchWallet(targetNode); setContextMenu(null); }}
                       title="Быстро развернуть прямых контрагентов (+1 хоп) прямо на граф"
-                      className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#1c1c22] px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-[#27272f] hover:text-white"
+                      className="flex items-center gap-1 rounded-lg border border-amber-400/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/28 hover:text-amber-100"
                     >
-                      <GitBranch className="h-3.5 w-3.5 text-[#98aee2]" /> +1 хоп
+                      <GitBranch className="h-3.5 w-3.5" /> +1 хоп
                     </button>
                   </div>
                 )}
@@ -4064,9 +4064,9 @@ export function OsintWhiteboard({
                       type="button"
                       onClick={() => { void triggerEnrich([targetNode.id], ['breach-databases-all']); setContextMenu(null); }}
                       title="Проверить сразу по 6 бесплатным базам утечек (XposedOrNot, LeakCheck, Hudson Rock, COMB, EmailRep, Psbdmp)"
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#1c1c22] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-[#27272f] hover:text-white"
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-400/30 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-medium text-rose-300 transition hover:bg-rose-500/28 hover:text-rose-100"
                     >
-                      <ShieldAlert className="h-3.5 w-3.5 text-[#98aee2]" /> База утечек (6 баз)
+                      <ShieldAlert className="h-3.5 w-3.5" /> База утечек (6 баз)
                     </button>
                   </div>
                 )}
