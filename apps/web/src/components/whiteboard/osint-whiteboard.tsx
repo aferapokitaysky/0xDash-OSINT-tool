@@ -294,7 +294,7 @@ export function OsintWhiteboard({
   const [highlightedPath, setHighlightedPath] = useState<{ nodeIds: string[]; edgeIds: string[] } | null>(null);
   const [pivotBusyId, setPivotBusyId] = useState<string | null>(null);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
-  const [activeLayoutMode, setActiveLayoutMode] = useState<'cascade' | 'tidy' | 'radial' | 'cluster'>('cascade');
+  const [activeLayoutMode, setActiveLayoutMode] = useState<'tree-down' | 'cascade' | 'tidy' | 'radial' | 'cluster'>('tree-down');
   const [view3DOpen, setView3DOpen] = useState(false);
   const [globalMapOpen, setGlobalMapOpen] = useState(false);
   const [seenMapKeys, setSeenMapKeys] = useState<string[]>(() => {
@@ -818,7 +818,8 @@ export function OsintWhiteboard({
     return list;
   }, [graph.edges, resultCards, allMaps, manualEdges, geometries]);
 
-  const edgeRoutes = useMemo(() => routeBoardEdges(allEdges, geometries), [allEdges, geometries]);
+  const edgeFlow = activeLayoutMode === 'tree-down' ? 'vertical' : activeLayoutMode === 'cascade' ? 'horizontal' : 'auto';
+  const edgeRoutes = useMemo(() => routeBoardEdges(allEdges, geometries, edgeFlow), [allEdges, geometries, edgeFlow]);
 
   // Mutations
   const addEntityMut = useMutation({
@@ -2026,7 +2027,7 @@ export function OsintWhiteboard({
     pushNotification(`Доска приведена в порядок: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}${details}`, 'success', 4200);
   }
 
-  function applyCascadeLayout() {
+  function applyCascadeLayout(orientation: 'horizontal' | 'vertical' = 'vertical') {
     pushHistory();
     const rootEntityId =
       primarySelectedId && graph.nodes.some((n) => n.id === primarySelectedId)
@@ -2046,6 +2047,7 @@ export function OsintWhiteboard({
       notes,
       hiddenIds,
       rootId: rootEntityId,
+      orientation,
       fixedPositions: Object.fromEntries([
         ...notes.map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
         ...pinnedIds.filter((id) => resolvedPositions[id]).map((id) => [id, resolvedPositions[id]] as const),
@@ -2055,15 +2057,19 @@ export function OsintWhiteboard({
     const mergedPositions = { ...positions, ...nextPos };
     setPositions(mergedPositions);
     const rect = containerRef.current?.getBoundingClientRect();
-    const arranged = Object.entries(nextPos)
-      .map(([id, position]) => ({ ...geometries[id], ...position, ...(dimensions[id] ?? {}) }))
+    const entityIds = new Set(graph.nodes.map((n) => n.id));
+    const allArranged = Object.entries(nextPos)
+      .map(([id, position]) => ({ ...geometries[id], id, ...position, ...(dimensions[id] ?? {}) }))
       .filter((card) => card.w && card.h);
-    if (rect && arranged.length) {
-      const minX = Math.min(...arranged.map((card) => card.x));
-      const minY = Math.min(...arranged.map((card) => card.y));
-      const maxX = Math.max(...arranged.map((card) => card.x + card.w));
-      const maxY = Math.max(...arranged.map((card) => card.y + card.h));
-      const nextZoom = Math.max(0.25, Math.min(1.15, rect.width / (maxX - minX + 180), rect.height / (maxY - minY + 180)));
+    // Если открыто много отчётов (> 8), фокусируем камеру на основном дереве сущностей, чтобы оно было крупным и читаемым
+    const entityArranged = allArranged.filter((card) => entityIds.has(card.id));
+    const focusCards = allArranged.length > 10 && entityArranged.length > 0 ? entityArranged : allArranged;
+    if (rect && focusCards.length) {
+      const minX = Math.min(...focusCards.map((card) => card.x));
+      const minY = Math.min(...focusCards.map((card) => card.y));
+      const maxX = Math.max(...focusCards.map((card) => card.x + card.w));
+      const maxY = Math.max(...focusCards.map((card) => card.y + card.h));
+      const nextZoom = Math.max(0.32, Math.min(1.15, rect.width / (maxX - minX + 180), rect.height / (maxY - minY + 180)));
       const nextPan = {
         x: rect.width / 2 - ((minX + maxX) / 2) * nextZoom,
         y: rect.height / 2 - ((minY + maxY) / 2) * nextZoom,
@@ -2077,17 +2083,23 @@ export function OsintWhiteboard({
     const rootNode = rootEntityId ? graph.nodes.find((n) => n.id === rootEntityId) : undefined;
     const total = Object.keys(nextPos).length;
     const suffix = rootNode ? ` · корень: ${rootNode.label}` : '';
+    const modeLabel = orientation === 'vertical' ? 'Дерево сверху ↓ вниз' : 'Каскад слева → направо';
     pushNotification(
-      `Каскадная раскладка: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}${suffix}`,
+      `${modeLabel}: расставлено ${total} ${pluralRu(total, 'карточка', 'карточки', 'карточек')}${suffix}`,
       'success',
       3800,
     );
   }
 
-  function applyLayoutMode(mode: 'cascade' | 'radial' | 'cluster' | 'tidy') {
+  function applyLayoutMode(mode: 'tree-down' | 'cascade' | 'radial' | 'cluster' | 'tidy') {
     setActiveLayoutMode(mode);
+    if (mode === 'tree-down') {
+      applyCascadeLayout('vertical');
+      setLayoutMenuOpen(false);
+      return;
+    }
     if (mode === 'cascade') {
-      applyCascadeLayout();
+      applyCascadeLayout('horizontal');
       setLayoutMenuOpen(false);
       return;
     }
@@ -4023,11 +4035,39 @@ export function OsintWhiteboard({
               <Compass className="h-4 w-4" />
             </button>
             {layoutMenuOpen && (
-              <div className="liquid-glass-pill absolute right-12 top-0 z-40 w-[268px] rounded-2xl border border-white/12 p-2 text-xs text-zinc-200 shadow-2xl">
+              <div className="liquid-glass-pill absolute bottom-0 right-12 z-50 w-[272px] rounded-2xl border border-white/12 p-2 text-xs text-zinc-200 shadow-2xl">
                 <div className="px-2 pb-1.5 pt-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
                   Режим расстановки
                 </div>
                 <div className="space-y-1">
+                  <button
+                    onClick={() => applyLayoutMode('tree-down')}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${
+                      activeLayoutMode === 'tree-down'
+                        ? 'border border-[#6c8cd5]/45 bg-[#6c8cd5]/15 text-white'
+                        : 'border border-transparent hover:bg-white/[0.07] text-zinc-200'
+                    }`}
+                  >
+                    <svg viewBox="0 0 28 24" className="h-6 w-7 shrink-0 text-[#7ea1ee]" fill="none" stroke="currentColor" strokeWidth="1.5">
+                      <rect x="10.5" y="1.5" width="7" height="5" rx="1.3" fill="currentColor" fillOpacity="0.25" />
+                      <rect x="2" y="10" width="6.5" height="4.8" rx="1.2" />
+                      <rect x="10.75" y="10" width="6.5" height="4.8" rx="1.2" />
+                      <rect x="19.5" y="10" width="6.5" height="4.8" rx="1.2" />
+                      <rect x="2" y="18" width="6.5" height="4.5" rx="1.2" />
+                      <rect x="10.75" y="18" width="6.5" height="4.5" rx="1.2" />
+                      <path d="M14 6.5V8.2M5.25 8.2H22.75M5.25 8.2V10M14 8.2V10M22.75 8.2V10M5.25 14.8V18M14 14.8V18" strokeLinecap="round" />
+                    </svg>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-medium text-white">Дерево сверху ↓ вниз</span>
+                        {activeLayoutMode === 'tree-down' && (
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#7ea1ee]" />
+                        )}
+                      </div>
+                      <div className="text-[10px] text-zinc-400">Главный блок сверху, ветки рядами</div>
+                    </div>
+                  </button>
+
                   <button
                     onClick={() => applyLayoutMode('cascade')}
                     className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${
@@ -4047,7 +4087,7 @@ export function OsintWhiteboard({
                     </svg>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1.5">
-                        <span className="font-medium text-white">Каскад слева → направо</span>
+                        <span className="font-medium">Каскад слева → направо</span>
                         {activeLayoutMode === 'cascade' && (
                           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#7ea1ee]" />
                         )}
@@ -4139,7 +4179,7 @@ export function OsintWhiteboard({
                 <div className="mt-2 border-t border-white/10 px-2 pt-1.5 text-[10px] text-zinc-500">
                   {primarySelectedId && graph.nodes.some((n) => n.id === primarySelectedId)
                     ? `Корень: ${graph.nodes.find((n) => n.id === primarySelectedId)?.label ?? ''}`
-                    : 'Выделите блок, чтобы сделать его главным слева'}
+                    : 'Выделите блок, чтобы сделать его главным'}
                 </div>
               </div>
             )}
@@ -4594,6 +4634,7 @@ export function OsintWhiteboard({
               <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">Быстрые команды</div>
               <button onClick={() => { setSearchOpen(false); setIocModalOpen(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Database className="h-3.5 w-3.5 text-[#6c8cd5]" /> Извлечь IOC из текста</button>
               <button onClick={() => { setSearchOpen(false); fileIntelInputRef.current?.click(); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><FileText className="h-3.5 w-3.5 text-[#6c8cd5]" /> Метаданные файла (EXIF/PDF)</button>
+              <button onClick={() => { setSearchOpen(false); applyLayoutMode('tree-down'); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Compass className="h-3.5 w-3.5 text-[#6c8cd5]" /> Дерево сверху ↓ вниз</button>
               <button onClick={() => { setSearchOpen(false); applyLayoutMode('cascade'); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Compass className="h-3.5 w-3.5 text-[#6c8cd5]" /> Каскад слева → направо</button>
               <button onClick={() => { setSearchOpen(false); applyLayoutMode('radial'); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Compass className="h-3.5 w-3.5 text-[#6c8cd5]" /> Радиальная раскладка</button>
               <button onClick={() => { setSearchOpen(false); setHubMode((v) => !v); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-zinc-300 hover:bg-white/10 hover:text-white"><Network className="h-3.5 w-3.5 text-[#6c8cd5]" /> Подсветка хабов центральности</button>

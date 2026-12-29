@@ -505,10 +505,10 @@ export function estimateTravelTimes(km: number): { flightHours: number; driveHou
 }
 
 /**
- * Иерархическая каскадная раскладка слева направо:
- * — Главный (или выбранный) блок идёт первым слева и центрируется по вертикали относительно своих веток.
- * — Справа от него вертикальным столбцом («друг под другом») располагаются дочерние блоки, сгруппированные по типу.
- * — Далее справа от каждого дочернего блока так же столбцом располагаются его собственные ветки — без наложений поддеревьев.
+ * Иерархическая древовидная раскладка (сверху вниз или слева направо):
+ * — orientation='vertical' (сверху ↓ вниз): главный блок сверху по центру, ниже рядом его ветки, ещё ниже — их ветки.
+ * — orientation='horizontal' (слева → направо): главный блок слева по центру, справа столбцом его ветки, ещё правее — их ветки.
+ * — Видимые карточки отчётов и карт собираются в компактную многострочную сетку под деревом (не в бесконечную линию).
  */
 export function computeCascadeTreeLayout(params: {
   nodes: Array<{ id: string; kind: string }>;
@@ -518,9 +518,11 @@ export function computeCascadeTreeLayout(params: {
   notes: Array<{ id: string }>;
   hiddenIds: string[];
   rootId?: string;
+  orientation?: 'horizontal' | 'vertical';
   fixedPositions?: Record<string, { x: number; y: number }>;
   dimensions?: Record<string, { w: number; h: number }>;
 }): Record<string, { x: number; y: number }> {
+  const orientation = params.orientation ?? 'horizontal';
   const hidden = new Set(params.hiddenIds);
   const nodes = params.nodes.filter((node) => !hidden.has(node.id));
   const byId = new Map(nodes.map((node) => [node.id, node]));
@@ -584,8 +586,10 @@ export function computeCascadeTreeLayout(params: {
   }
 
   const NODE_GAP_Y = 26;
+  const NODE_GAP_X = 28;
   const COL_GAP_X = 148;
-  const COMPONENT_GAP_Y = 96;
+  const ROW_GAP_Y = 128;
+  const COMPONENT_GAP_Y = 104;
   const START_X = 80;
 
   // Разбиваем сущности на связные компоненты; компонент с rootId (или самый крупный) идёт первым сверху
@@ -704,7 +708,6 @@ export function computeCascadeTreeLayout(params: {
       kids.sort((a, b) => {
         const sa = subtreeCount.get(a) ?? 1;
         const sb = subtreeCount.get(b) ?? 1;
-        // Ветвящиеся узлы и листья группируем аккуратно: сначала с детьми, затем листья по типу
         const aHasKids = sa > 1 ? 0 : 1;
         const bHasKids = sb > 1 ? 0 : 1;
         if (aHasKids !== bHasKids) return aHasKids - bHasKids;
@@ -715,81 +718,134 @@ export function computeCascadeTreeLayout(params: {
       });
     }
 
-    // 4. Считаем ширину каждого столбца (по глубине) и высоту каждого поддерева снизу вверх
-    const colMaxW = new Map<number, number>();
-    for (const id of component) {
-      const d = depth.get(id) ?? 0;
-      const w = sizeOf(id, 'entity').w;
-      colMaxW.set(d, Math.max(colMaxW.get(d) ?? CARD_DIMS.entity.w, w));
-    }
     const maxDepth = Math.max(0, ...Array.from(depth.values()));
-    const colX = new Map<number, number>();
-    let runX = START_X;
-    for (let d = 0; d <= maxDepth; d++) {
-      colX.set(d, runX);
-      runX += (colMaxW.get(d) ?? CARD_DIMS.entity.w) + COL_GAP_X;
+    let compBottom = cursorY;
+
+    if (orientation === 'vertical') {
+      // Сверху ↓ вниз: главный блок сверху по центру, ниже в ряд его ветки, ещё ниже — их ветки
+      const rowMaxH = new Map<number, number>();
+      for (const id of component) {
+        const d = depth.get(id) ?? 0;
+        const h = sizeOf(id, 'entity').h;
+        rowMaxH.set(d, Math.max(rowMaxH.get(d) ?? CARD_DIMS.entity.h, h));
+      }
+      const rowY = new Map<number, number>();
+      let runY = cursorY;
+      for (let d = 0; d <= maxDepth; d++) {
+        rowY.set(d, runY);
+        runY += (rowMaxH.get(d) ?? CARD_DIMS.entity.h) + ROW_GAP_Y;
+      }
+
+      const subtreeWidth = new Map<string, number>();
+      const measureWidth = (id: string): number => {
+        const ownW = sizeOf(id, 'entity').w;
+        const kids = children.get(id) ?? [];
+        if (kids.length === 0) {
+          subtreeWidth.set(id, ownW);
+          return ownW;
+        }
+        const kidsTotal = kids.reduce((acc, k, idx) => acc + measureWidth(k) + (idx > 0 ? NODE_GAP_X : 0), 0);
+        const total = Math.max(ownW, kidsTotal);
+        subtreeWidth.set(id, total);
+        return total;
+      };
+      measureWidth(root);
+
+      const placeVertical = (id: string, leftX: number) => {
+        const d = depth.get(id) ?? 0;
+        const ownW = sizeOf(id, 'entity').w;
+        const bandW = subtreeWidth.get(id) ?? ownW;
+        const nodeX = leftX + (bandW - ownW) / 2;
+        commit(id, nodeX, rowY.get(d) ?? cursorY);
+
+        const kids = children.get(id) ?? [];
+        if (kids.length === 0) return;
+        const kidsTotal = kids.reduce((acc, k, idx) => acc + (subtreeWidth.get(k) ?? sizeOf(k, 'entity').w) + (idx > 0 ? NODE_GAP_X : 0), 0);
+        let childLeft = leftX + (bandW - kidsTotal) / 2;
+        for (const k of kids) {
+          const kw = subtreeWidth.get(k) ?? sizeOf(k, 'entity').w;
+          placeVertical(k, childLeft);
+          childLeft += kw + NODE_GAP_X;
+        }
+      };
+      placeVertical(root, START_X);
+    } else {
+      // Слева → направо: главный блок слева по центру, справа столбцом его ветки, ещё правее — их ветки
+      const colMaxW = new Map<number, number>();
+      for (const id of component) {
+        const d = depth.get(id) ?? 0;
+        const w = sizeOf(id, 'entity').w;
+        colMaxW.set(d, Math.max(colMaxW.get(d) ?? CARD_DIMS.entity.w, w));
+      }
+      const colX = new Map<number, number>();
+      let runX = START_X;
+      for (let d = 0; d <= maxDepth; d++) {
+        colX.set(d, runX);
+        runX += (colMaxW.get(d) ?? CARD_DIMS.entity.w) + COL_GAP_X;
+      }
+
+      const subtreeHeight = new Map<string, number>();
+      const measureHeight = (id: string): number => {
+        const ownH = sizeOf(id, 'entity').h;
+        const kids = children.get(id) ?? [];
+        if (kids.length === 0) {
+          subtreeHeight.set(id, ownH);
+          return ownH;
+        }
+        const kidsTotal = kids.reduce((acc, k, idx) => acc + measureHeight(k) + (idx > 0 ? NODE_GAP_Y : 0), 0);
+        const total = Math.max(ownH, kidsTotal);
+        subtreeHeight.set(id, total);
+        return total;
+      };
+      const totalCompH = measureHeight(root);
+
+      const placeHorizontal = (id: string, topY: number) => {
+        const d = depth.get(id) ?? 0;
+        const ownH = sizeOf(id, 'entity').h;
+        const bandH = subtreeHeight.get(id) ?? ownH;
+        const nodeY = topY + (bandH - ownH) / 2;
+        commit(id, colX.get(d) ?? START_X, nodeY);
+
+        const kids = children.get(id) ?? [];
+        if (kids.length === 0) return;
+        const kidsTotal = kids.reduce((acc, k, idx) => acc + (subtreeHeight.get(k) ?? sizeOf(k, 'entity').h) + (idx > 0 ? NODE_GAP_Y : 0), 0);
+        let childTop = topY + (bandH - kidsTotal) / 2;
+        for (const k of kids) {
+          const kh = subtreeHeight.get(k) ?? sizeOf(k, 'entity').h;
+          placeHorizontal(k, childTop);
+          childTop += kh + NODE_GAP_Y;
+        }
+      };
+      placeHorizontal(root, cursorY);
+      compBottom = Math.max(compBottom, cursorY + totalCompH);
     }
 
-    const subtreeHeight = new Map<string, number>();
-    const measureHeight = (id: string): number => {
-      const ownH = sizeOf(id, 'entity').h;
-      const kids = children.get(id) ?? [];
-      if (kids.length === 0) {
-        subtreeHeight.set(id, ownH);
-        return ownH;
-      }
-      const kidsTotal = kids.reduce((acc, k, idx) => acc + measureHeight(k) + (idx > 0 ? NODE_GAP_Y : 0), 0);
-      const total = Math.max(ownH, kidsTotal);
-      subtreeHeight.set(id, total);
-      return total;
-    };
-    const totalCompH = measureHeight(root);
-
-    // 5. Расставляем дерево сверху вниз: родитель по центру своих детей, дети столбцом справа
-    const placeTree = (id: string, topY: number) => {
-      const d = depth.get(id) ?? 0;
-      const ownH = sizeOf(id, 'entity').h;
-      const bandH = subtreeHeight.get(id) ?? ownH;
-      const nodeY = topY + (bandH - ownH) / 2;
-      commit(id, colX.get(d) ?? START_X, nodeY);
-
-      const kids = children.get(id) ?? [];
-      if (kids.length === 0) return;
-      const kidsTotal = kids.reduce((acc, k, idx) => acc + (subtreeHeight.get(k) ?? sizeOf(k, 'entity').h) + (idx > 0 ? NODE_GAP_Y : 0), 0);
-      let childTop = topY + (bandH - kidsTotal) / 2;
-      for (const k of kids) {
-        const kh = subtreeHeight.get(k) ?? sizeOf(k, 'entity').h;
-        placeTree(k, childTop);
-        childTop += kh + NODE_GAP_Y;
-      }
-    };
-    placeTree(root, cursorY);
-
-    let compBottom = cursorY + totalCompH;
     for (const id of component) {
       if (output[id]) compBottom = Math.max(compBottom, output[id].y + sizeOf(id, 'entity').h);
     }
 
-    // 6. Видимые карточки отчётов и карт компонента — аккуратной полкой под деревом
-    const detailItems: Array<{ id: string; kind: 'result' | 'map'; ownerX: number }> = [];
+    // 6. Видимые карточки отчётов и карт компонента — компактной многострочной сеткой под деревом (не в одну линию!)
+    const detailItems: Array<{ id: string; kind: 'result' | 'map'; ownerX: number; ownerId: string }> = [];
     for (const id of component) {
       const ox = output[id]?.x ?? START_X;
-      for (const card of results.get(id) ?? []) detailItems.push({ id: card.id, kind: 'result', ownerX: ox });
-      for (const map of maps.get(id) ?? []) detailItems.push({ id: map.id, kind: 'map', ownerX: ox });
+      for (const card of results.get(id) ?? []) detailItems.push({ id: card.id, kind: 'result', ownerX: ox, ownerId: id });
+      for (const map of maps.get(id) ?? []) detailItems.push({ id: map.id, kind: 'map', ownerX: ox, ownerId: id });
     }
     if (detailItems.length > 0) {
-      detailItems.sort((a, b) => a.ownerX - b.ownerX);
-      const shelfY = compBottom + 52;
-      let shelfX = START_X;
-      for (const item of detailItems) {
-        const sz = sizeOf(item.id, item.kind);
-        commit(item.id, Math.max(shelfX, item.ownerX), shelfY);
+      detailItems.sort((a, b) => a.ownerX - b.ownerX || a.ownerId.localeCompare(b.ownerId));
+      const gridCols = Math.min(6, Math.max(3, Math.ceil(Math.sqrt(detailItems.length * 1.35))));
+      const cellW = Math.max(...detailItems.map((it) => sizeOf(it.id, it.kind).w)) + 28;
+      const cellH = Math.max(...detailItems.map((it) => sizeOf(it.id, it.kind).h)) + 28;
+      const shelfTopY = compBottom + 64;
+      detailItems.forEach((item, idx) => {
+        const col = idx % gridCols;
+        const row = Math.floor(idx / gridCols);
+        commit(item.id, START_X + col * cellW, shelfTopY + row * cellH);
         const placed = output[item.id];
         if (placed) {
-          shelfX = placed.x + sz.w + 32;
-          compBottom = Math.max(compBottom, placed.y + sz.h);
+          compBottom = Math.max(compBottom, placed.y + sizeOf(item.id, item.kind).h);
         }
-      }
+      });
     }
 
     cursorY = compBottom + COMPONENT_GAP_Y;

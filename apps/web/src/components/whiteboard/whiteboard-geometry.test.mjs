@@ -491,3 +491,45 @@ test('computeCascadeTreeLayout уважает выбранный rootId и за�
   assert.ok(pos.c.x < pos.b.x && pos.b.x < pos.a.x, 'explicit rootId=c should place c -> b -> a left-to-right');
   assert.deepEqual(pos['note-1'], { x: 900, y: 50 });
 });
+
+test('computeCascadeTreeLayout в режиме vertical ставит корень сверху, ветки рядами вниз и отчёты сеткой (не в линию)', () => {
+  const nodes = [
+    { id: 'root', kind: 'IP' },
+    { id: 'c1', kind: 'DOMAIN' },
+    { id: 'c2', kind: 'DOMAIN' },
+    { id: 'c3', kind: 'ASN' },
+    { id: 'g1', kind: 'EMAIL' },
+  ];
+  const edges = [
+    { source: 'root', target: 'c1' },
+    { source: 'root', target: 'c2' },
+    { source: 'root', target: 'c3' },
+    { source: 'c1', target: 'g1' },
+  ];
+  const resultCards = Array.from({ length: 12 }, (_, i) => ({ id: `res-${i}`, entityId: 'root' }));
+  const pos = computeCascadeTreeLayout({
+    nodes,
+    edges,
+    resultCards,
+    allMaps: [],
+    notes: [],
+    hiddenIds: [],
+    rootId: 'root',
+    orientation: 'vertical',
+  });
+
+  // Корень сверху, дети на одном Y ниже, внуки ещё ниже
+  assert.ok(pos.root.y < pos.c1.y);
+  assert.equal(pos.c1.y, pos.c2.y);
+  assert.equal(pos.c2.y, pos.c3.y);
+  assert.ok(pos.c1.y < pos.g1.y);
+  // Корень по центру детей по X
+  const minX = Math.min(pos.c1.x, pos.c2.x, pos.c3.x);
+  const maxX = Math.max(pos.c1.x, pos.c2.x, pos.c3.x);
+  assert.ok(pos.root.x >= minX && pos.root.x <= maxX);
+  // 12 отчётов разложены сеткой (несколько строк и несколько колонок), а не в 1 линию
+  const resXs = new Set(resultCards.map((r) => pos[r.id].x));
+  const resYs = new Set(resultCards.map((r) => pos[r.id].y));
+  assert.ok(resXs.size >= 3 && resXs.size <= 6, `expected 3..6 columns, got ${resXs.size}`);
+  assert.ok(resYs.size >= 2, `expected multi-row grid, got ${resYs.size} rows`);
+});

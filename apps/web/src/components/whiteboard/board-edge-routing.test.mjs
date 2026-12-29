@@ -45,8 +45,19 @@ test('каскадное дерево соединяет правый край �
     root: { id: 'root', x: 80, y: 400, w: 244, h: 72 },
     topChild: { id: 'topChild', x: 472, y: 40, w: 244, h: 72 },
   };
-  const route = routeBoardEdges([{ id: 'r1', source: 'root', target: 'topChild' }], cards).r1;
+  const route = routeBoardEdges([{ id: 'r1', source: 'root', target: 'topChild' }], cards, 'horizontal').r1;
   assert.ok(route);
   assert.equal(route.points[0].x, cards.root.x + cards.root.w + 3);
   assert.equal(route.points.at(-1).x, cards.topChild.x - 3);
+});
+
+test('вертикальное дерево соединяет нижний край корня с верхним краем широкого ряда детей', () => {
+  const cards = {
+    root: { id: 'root', x: 500, y: 80, w: 244, h: 72 },
+    farChild: { id: 'farChild', x: 1100, y: 280, w: 244, h: 72 },
+  };
+  const route = routeBoardEdges([{ id: 'v1', source: 'root', target: 'farChild' }], cards, 'vertical').v1;
+  assert.ok(route);
+  assert.equal(route.points[0].y, cards.root.y + cards.root.h + 3);
+  assert.equal(route.points.at(-1).y, cards.farChild.y - 3);
 });

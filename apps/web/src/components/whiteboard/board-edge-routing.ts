@@ -10,11 +10,29 @@ const CLEARANCE = 14;
 const PORT_LENGTH = 24;
 const TURN_COST = 28;
 
-function sideFor(a: CardGeometry, b: CardGeometry): HandleSide {
-  // Если карточки стоят в разных колонках (явный горизонтальный зазор >= 48px),
-  // всегда соединяем правый край левой с левым краем правой — идеально для каскадного дерева.
-  if (b.x >= a.x + a.w + 48) return 'right';
-  if (a.x >= b.x + b.w + 48) return 'left';
+export type BoardEdgeFlow = 'auto' | 'horizontal' | 'vertical';
+
+function sideFor(a: CardGeometry, b: CardGeometry, flow: BoardEdgeFlow = 'auto'): HandleSide {
+  const horizRight = b.x >= a.x + a.w + 48;
+  const horizLeft = a.x >= b.x + b.w + 48;
+  const vertDown = b.y >= a.y + a.h + 48;
+  const vertUp = a.y >= b.y + b.h + 48;
+
+  if (flow === 'vertical') {
+    if (vertDown) return 'bottom';
+    if (vertUp) return 'top';
+  }
+  if (flow === 'horizontal') {
+    if (horizRight) return 'right';
+    if (horizLeft) return 'left';
+  }
+  if (horizRight && !vertDown && !vertUp) return 'right';
+  if (horizLeft && !vertDown && !vertUp) return 'left';
+  if (vertDown && !horizRight && !horizLeft) return 'bottom';
+  if (vertUp && !horizRight && !horizLeft) return 'top';
+  if (horizRight) return 'right';
+  if (horizLeft) return 'left';
+
   const dx = b.x + b.w / 2 - a.x - a.w / 2;
   const dy = b.y + b.h / 2 - a.y - a.h / 2;
   if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? 'right' : 'left';
@@ -165,12 +183,16 @@ function makePath(points: Point[]): string {
 }
 
 /** Маршруты проходят вокруг карточек; соседние связи получают отдельные точки входа. */
-export function routeBoardEdges(edges: Edge[], geometries: Record<string, CardGeometry>): Record<string, BoardEdgeRoute> {
+export function routeBoardEdges(
+  edges: Edge[],
+  geometries: Record<string, CardGeometry>,
+  flow: BoardEdgeFlow = 'auto',
+): Record<string, BoardEdgeRoute> {
   const valid = edges.filter((edge) => geometries[edge.source] && geometries[edge.target] && edge.source !== edge.target);
   const slots = new Map<string, string[]>();
   for (const edge of valid) {
     for (const [from, to, suffix] of [[edge.source, edge.target, 's'], [edge.target, edge.source, 't']] as const) {
-      const key = `${from}:${sideFor(geometries[from], geometries[to])}`;
+      const key = `${from}:${sideFor(geometries[from], geometries[to], flow)}`;
       slots.set(key, [...(slots.get(key) ?? []), `${edge.id}:${suffix}`]);
     }
   }
@@ -181,7 +203,7 @@ export function routeBoardEdges(edges: Edge[], geometries: Record<string, CardGe
   const routes: Record<string, BoardEdgeRoute> = {};
   for (const edge of valid.slice().sort((a, b) => a.id.localeCompare(b.id))) {
     const source = geometries[edge.source], target = geometries[edge.target];
-    const sourceSide = sideFor(source, target), targetSide = sideFor(target, source);
+    const sourceSide = sideFor(source, target, flow), targetSide = sideFor(target, source, flow);
     const sourceSlots = slots.get(`${edge.source}:${sourceSide}`)!, targetSlots = slots.get(`${edge.target}:${targetSide}`)!;
     let from = port(source, sourceSide, sourceSlots.indexOf(`${edge.id}:s`), sourceSlots.length);
     let to = port(target, targetSide, targetSlots.indexOf(`${edge.id}:t`), targetSlots.length);
