@@ -63,7 +63,6 @@ MUTATING_TOOLS = {
     "trace_crypto_wallet",
     "run_osint_playbook",
     "run_pivot_scan",
-    "cleanup_board",
 }
 
 VALID_CARD_COLORS = {"none", "red", "amber", "emerald", "blue", "violet"}
@@ -539,6 +538,15 @@ def compute_free_note_position(
                 ny = note.get("y")
                 if isinstance(nx, (int, float)) and isinstance(ny, (int, float)):
                     occupied.append((float(nx), float(ny)))
+
+    maps = graph_state.get("maps")
+    if isinstance(maps, list):
+        for m in maps:
+            if isinstance(m, dict):
+                mx = m.get("x")
+                my = m.get("y")
+                if isinstance(mx, (int, float)) and isinstance(my, (int, float)):
+                    occupied.append((float(mx), float(my)))
 
     if not occupied:
         return (120.0, 120.0)
@@ -1062,9 +1070,12 @@ class OxDashToolkit:
                 prev_body = str(target.get("body") or "").rstrip()
                 section = f"### {stamp} · {clean_title}\n\n{clean_body}"
                 merged_body = f"{prev_body}\n\n---\n\n{section}" if prev_body else section
-                # Ограничиваем разумный размер журнала (~24k символов), сохраняя свежие итерации
+                # Ограничиваем размер журнала (~24k символов), аккуратно отбрасывая самые старые секции '---'
                 if len(merged_body) > 24000:
-                    merged_body = "...\n\n" + merged_body[-23500:]
+                    sections = merged_body.split("\n\n---\n\n")
+                    while len(sections) > 1 and len("\n\n---\n\n".join(sections)) > 23500:
+                        sections.pop(0)
+                    merged_body = "\n\n---\n\n".join(sections)[-23500:]
                 target["body"] = merged_body
                 target["kind"] = "ai-report"
                 target["w"] = max(int(target.get("w") or 580), 580)
@@ -1099,11 +1110,9 @@ class OxDashToolkit:
         }
         notes.append(note_obj)
         positions[note_id] = {"x": x, "y": y}
-        card_colors[note_id] = clean_color
 
         persistable["notes"] = notes
         persistable["positions"] = positions
-        persistable["cardColors"] = card_colors
         await self._mark_ai_created([note_id], persistable)
 
         await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
@@ -1450,7 +1459,7 @@ class OxDashToolkit:
         }
 
     async def fetch_webpage_osint(self, url: str, max_chars: int = 3500) -> dict[str, Any]:
-        safe_url = validate_public_url(url)
+        safe_url = await asyncio.to_thread(validate_public_url, url)
         if httpx is None:
             raise RuntimeError("httpx is required for live fetch_webpage_osint")
 
@@ -1505,11 +1514,13 @@ class OxDashToolkit:
             # Safety boundary: AI agent never deletes global DB orphan entities
             "pruneOrphans": False,
         }
-        res = await self._request(
+        res = await self._request_json(
             "POST",
             f"/investigations/{self.investigation_id}/cleanup",
             json=payload,
         )
+        if not dry_run:
+            self.board_mutated = True
         return {"ok": True, "dryRun": bool(dry_run), "cleanup": res}
 
     # ------------------------------------------------------------------

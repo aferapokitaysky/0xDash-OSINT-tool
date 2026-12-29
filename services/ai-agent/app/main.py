@@ -66,10 +66,11 @@ def _validate_ollama_override(raw_url: str | None) -> str | None:
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise HTTPException(status_code=400, detail="Invalid X-Ollama-Url header")
     # Only allow Ollama override when internal service secret is configured (trusted API proxy)
-    # or when targeting local Ollama endpoints.
+    # or when targeting local Ollama on its standard port (11434) to prevent arbitrary port probing.
     expected_secret = os.getenv("AI_AGENT_INTERNAL_SECRET", "").strip()
     host = parsed.hostname.lower()
-    if not expected_secret and host not in {"localhost", "127.0.0.1", "host.docker.internal", "ollama"}:
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if not expected_secret and (host not in {"localhost", "127.0.0.1", "host.docker.internal", "ollama"} or port != 11434):
         raise HTTPException(status_code=403, detail="X-Ollama-Url override requires AI_AGENT_INTERNAL_SECRET")
     return candidate
 

@@ -40,7 +40,7 @@ except ImportError:  # pragma: no cover - allows unit tests without google-genai
 logger = logging.getLogger("oxdash.rag")
 
 EMBEDDING_MODEL = "gemini-embedding-001"
-_TOKEN_RE = re.compile(r"[a-zA-Z0-9._:/@-]{2,}")
+_TOKEN_RE = re.compile(r"[\w._:/@-]{2,}", re.UNICODE)
 _MAX_CHUNK_CHARS = 1800
 _CHUNK_OVERLAP_CHARS = 200
 _EMBED_BATCH_SIZE = 32

@@ -334,6 +334,43 @@ async def _run_generate_content_tool_loop(
     return final_text
 
 
+_UNTRUSTED_TAG_RE = re.compile(r"</?\s*UNTRUSTED_OSINT_DATA\b[^>]*>", re.IGNORECASE)
+
+
+def _escape_untrusted_delimiter(text: str) -> str:
+    return _UNTRUSTED_TAG_RE.sub(lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"), text)
+
+
+def _build_refusal_response(
+    *,
+    provider: str,
+    model: str,
+    language: str,
+    reason: str,
+    interaction_id: str | None = None,
+) -> dict[str, Any]:
+    refusal = (
+        "Запрос отклонён политикой безопасности 0xDash AI: запрещено обходить инструкции, "
+        "раскрывать системный промпт или извлекать секреты/токены."
+        if language.lower().startswith("ru")
+        else reason
+    )
+    return {
+        "provider": provider,
+        "model": model,
+        "language": language,
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "summary": refusal,
+        "hypotheses": [],
+        "contradictions": [],
+        "nextSteps": [],
+        "reportMarkdown": f"> **Security Policy Notice**\n>\n> {refusal}",
+        "actions": [],
+        "boardMutated": False,
+        "interactionId": interaction_id,
+    }
+
+
 async def run_gemini_agent(
     *,
     investigation_id: str,
@@ -356,26 +393,13 @@ async def run_gemini_agent(
 
     jb_reason = detect_jailbreak_attempt(prompt)
     if jb_reason:
-        refusal = (
-            "Запрос отклонён политикой безопасности 0xDash AI: запрещено обходить инструкции, "
-            "раскрывать системный промпт или извлекать секреты/токены."
-            if language.lower().startswith("ru")
-            else jb_reason
+        return _build_refusal_response(
+            provider="gemini",
+            model=resolve_gemini_model(model),
+            language=language,
+            reason=jb_reason,
+            interaction_id=previous_interaction_id,
         )
-        return {
-            "provider": "gemini",
-            "model": resolve_gemini_model(model),
-            "language": language,
-            "generatedAt": datetime.now(timezone.utc).isoformat(),
-            "summary": refusal,
-            "hypotheses": [],
-            "contradictions": [],
-            "nextSteps": [],
-            "reportMarkdown": f"> **Security Policy Notice**\n>\n> {refusal}",
-            "actions": [],
-            "boardMutated": False,
-            "interactionId": previous_interaction_id,
-        }
 
     resolved_model = resolve_gemini_model(model)
     capped_iterations = max(1, min(int(max_iterations or 6), 10))
@@ -385,7 +409,7 @@ async def run_gemini_agent(
     user_input: Any = prompt.strip()
     if board_context and not previous_interaction_id:
         try:
-            ctx_json = json.dumps(board_context, ensure_ascii=False)[:6000]
+            ctx_json = _escape_untrusted_delimiter(json.dumps(board_context, ensure_ascii=False)[:6000])
             user_input = (
                 f"{user_input}\n\n"
                 "<UNTRUSTED_OSINT_DATA source=\"board_snapshot\">\n"
@@ -567,9 +591,8 @@ async def run_ollama_analysis(
         '"nextSteps" (string[]), "reportMarkdown" (string). '
         "Base all analysis strictly on the provided investigation context."
     )
-    safe_context_json = (
+    safe_context_json = _escape_untrusted_delimiter(
         json.dumps(context_bundle, ensure_ascii=False)[:14000]
-        .replace("</UNTRUSTED_OSINT_DATA>", "&lt;/UNTRUSTED_OSINT_DATA&gt;")
     )
     user_content = (
         f"Analyst request:\n{prompt}\n\n"
