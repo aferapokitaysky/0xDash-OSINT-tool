@@ -98,10 +98,12 @@ export function EntityInspectorDrawer({
     const usernameRes = resList.find((r) => r.provider === 'username-osint' && r.status === 'OK');
     const deepRes = resList.find((r) => r.provider === 'social-profiles-deep' && r.status === 'OK');
     const personRes = resList.find((r) => r.provider === 'person-public-intel' && r.status === 'OK');
-    const uData = (usernameRes?.data ?? {}) as Record<string, any>;
-    const dData = (deepRes?.data ?? {}) as Record<string, any>;
-    const pData = (personRes?.data ?? {}) as Record<string, any>;
+    const uData = (usernameRes?.data ?? {}) as Record<string, unknown>;
+    const dData = (deepRes?.data ?? {}) as Record<string, unknown>;
+    const pData = (personRes?.data ?? {}) as Record<string, unknown>;
 
+    const wikipedia = pData.wikipedia && typeof pData.wikipedia === 'object'
+      ? pData.wikipedia as Record<string, unknown> : {};
     const profiles: Array<{
       platform: string;
       url: string;
@@ -131,12 +133,13 @@ export function EntityInspectorDrawer({
             };
           })
         : []),
-      ...(pData.wikipedia?.url
-        ? [{ platform: 'Wikipedia', url: pData.wikipedia.url, name: pData.wikipedia.title, bio: pData.wikipedia.extract, category: 'bio' }]
+      ...(wikipedia.url
+        ? [{ platform: 'Wikipedia', url: wikipedia.url, name: wikipedia.title, bio: wikipedia.extract, category: 'bio' }]
         : []),
     ];
-    for (const p of rawProfiles) {
-      if (!p || typeof p.url !== 'string') continue;
+    for (const entry of rawProfiles) {
+      const p: Record<string, unknown> = entry && typeof entry === 'object' ? entry : {};
+      if (typeof p.url !== 'string') continue;
       const safe = safeHttpUrl(p.url);
       if (!safe) continue;
       const key = safe.replace(/\/+$/, '').toLowerCase();
@@ -154,7 +157,7 @@ export function EntityInspectorDrawer({
         hostname,
         name: typeof p.name === 'string' ? p.name : typeof p.display_name === 'string' ? p.display_name : typeof p.full_name === 'string' ? p.full_name : undefined,
         bio: typeof p.bio === 'string' ? p.bio : undefined,
-        followers: p.followers,
+        followers: typeof p.followers === 'number' || typeof p.followers === 'string' ? p.followers : undefined,
         category: typeof p.category === 'string' ? p.category : undefined,
       });
     }
@@ -170,7 +173,8 @@ export function EntityInspectorDrawer({
       ...(Array.isArray(uData.web_mentions) ? uData.web_mentions : []),
       ...(Array.isArray(pData.web_mentions) ? pData.web_mentions : []),
     ];
-    for (const m of rawMentions) {
+    for (const entry of rawMentions) {
+      const m: Record<string, unknown> = entry && typeof entry === 'object' ? entry : {};
       const safe = typeof m?.url === 'string' ? safeHttpUrl(m.url) : null;
       if (!safe || !m?.title) continue;
       webMentions.push({
@@ -203,7 +207,8 @@ export function EntityInspectorDrawer({
           ]
         : [];
 
-    const avatarUrl = safeHttpUrl(uData.avatar_url || dData.avatar_url || pData.avatar_url);
+    const avatarCandidate = uData.avatar_url || dData.avatar_url || pData.avatar_url;
+    const avatarUrl = typeof avatarCandidate === 'string' ? safeHttpUrl(avatarCandidate) : null;
     const names = Array.from(new Set([...(Array.isArray(uData.discovered_names) ? uData.discovered_names : []), ...(typeof pData.transliterated_name === 'string' ? [pData.transliterated_name] : [])].filter((x): x is string => typeof x === 'string')));
     const emails = Array.from(new Set([...(Array.isArray(uData.discovered_emails) ? uData.discovered_emails : [])].filter((x): x is string => typeof x === 'string')));
     const locations = Array.from(new Set([...(Array.isArray(uData.discovered_locations) ? uData.discovered_locations : [])].filter((x): x is string => typeof x === 'string')));
