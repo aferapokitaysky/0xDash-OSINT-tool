@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { ChevronDown, ChevronUp, Copy, Database, EyeOff, Pin, Sparkles, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, Database, EyeOff, Layers, Pin, Sparkles, X } from 'lucide-react';
 import type { ProviderResult } from '@/lib/api';
 import type { EntityIntelSummary } from './osint-result-summary';
 import { shortProviderName } from './osint-result-summary';
@@ -43,6 +43,7 @@ interface UnifiedReportCardProps {
   onContextMenu: (e: React.MouseEvent, id: string) => void;
   onToggleCollapse: () => void;
   onFoldToEntity: () => void;
+  onSpawnFacts?: () => void;
   onRemoveIds: (ids: string[]) => void;
   onSelectTab: (tabId: string) => void;
   onSetRawJson: (resultId: string, raw: boolean) => void;
@@ -69,6 +70,7 @@ export function UnifiedReportCard({
   onContextMenu,
   onToggleCollapse,
   onFoldToEntity,
+  onSpawnFacts,
   onRemoveIds,
   onSelectTab,
   onSetRawJson,
@@ -118,6 +120,18 @@ export function UnifiedReportCard({
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-0.5" onPointerDown={(e) => e.stopPropagation()}>
+            {onSpawnFacts && rc.summary.okCount > 0 && (
+              <button
+                type="button"
+                onClick={onSpawnFacts}
+                title="Вынести уникальные факты (порты, стек, SSL, DNS, угрозы) отдельными INFO-блоками на граф"
+                aria-label="Вынести факты на граф"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium text-sky-300 transition hover:bg-sky-500/15 hover:text-white"
+              >
+                <Layers className="h-3 w-3" />
+                <span>На граф</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleCollapse}

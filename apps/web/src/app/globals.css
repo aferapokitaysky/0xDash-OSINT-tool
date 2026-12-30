@@ -435,5 +435,20 @@ html.wb-light .status-badge[data-status="MEDIUM"] { color: #92400e; border-color
 .board-notification-enter { animation: boardNotificationEnter 220ms cubic-bezier(.2, .8, .2, 1) both; }
 .board-notification-exit { pointer-events: none; animation: boardNotificationExit 160ms ease-in both; }
 
-.wb-collapse { max-height: 0; opacity: 0; overflow: hidden; visibility: hidden; transition: max-height 220ms ease, opacity 160ms ease, visibility 0s linear 220ms; }
-.wb-collapse.is-open { max-height: 400px; opacity: 1; visibility: visible; transition: max-height 220ms ease, opacity 160ms ease, visibility 0s; }
+.wb-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition: grid-template-rows 220ms ease, opacity 160ms ease, visibility 0s linear 220ms;
+}
+.wb-collapse > * {
+  min-height: 0;
+  overflow: hidden;
+}
+.wb-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition: grid-template-rows 220ms ease, opacity 160ms ease, visibility 0s;
+}

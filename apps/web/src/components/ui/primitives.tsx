@@ -68,6 +68,7 @@ export function GlassSelect({
 }) {
   const [open, setOpen] = useState(false);
   const [focusIdx, setFocusIdx] = useState<number>(-1);
+  const scrollByKeyboardRef = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const listId = useId();
 
@@ -81,7 +82,8 @@ export function GlassSelect({
   }, [open]);
 
   useEffect(() => {
-    if (open && focusIdx >= 0) {
+    if (open && focusIdx >= 0 && scrollByKeyboardRef.current) {
+      scrollByKeyboardRef.current = false;
       rootRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[focusIdx]?.scrollIntoView({ block: 'nearest' });
     }
   }, [focusIdx, open]);
@@ -97,11 +99,13 @@ export function GlassSelect({
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       event.stopPropagation();
+      scrollByKeyboardRef.current = true;
       const direction = event.key === 'ArrowDown' ? 1 : -1;
       setFocusIdx((index) => options.length ? (index + direction + options.length) % options.length : -1);
     } else if ((event.key === 'Home' || event.key === 'End') && options.length) {
       event.preventDefault();
       event.stopPropagation();
+      scrollByKeyboardRef.current = true;
       setFocusIdx(event.key === 'Home' ? 0 : options.length - 1);
     } else if ((event.key === 'Enter' || event.key === ' ') && focusIdx >= 0 && options[focusIdx]) {
       event.preventDefault();

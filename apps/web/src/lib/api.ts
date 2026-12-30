@@ -51,9 +51,15 @@ export interface BoardNote {
   y: number;
   w?: number;
   h?: number;
-  kind?: 'note' | 'ai-report' | 'analyst-pad' | 'text-block';
+  kind?: 'note' | 'ai-report' | 'analyst-pad' | 'text-block' | 'info-fact';
   category?: string;
   sourceUrl?: string;
+  factItems?: Array<{
+    label: string;
+    value: string;
+    tone?: 'neutral' | 'emerald' | 'amber' | 'rose' | 'blue' | 'violet';
+  }>;
+  sourceEntityId?: string;
   collapsed?: boolean;
   color?: string;
 }

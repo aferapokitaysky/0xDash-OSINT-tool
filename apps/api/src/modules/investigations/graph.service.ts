@@ -102,131 +102,151 @@ export class GraphService {
     const [links, saved] = await Promise.all([
       this.prisma.investigationEntity.findMany({
         where: { investigationId },
-        include: {
-          entity: {
-            include: {
-              findings: { orderBy: { createdAt: 'desc' }, take: 20 },
-              results: { orderBy: { fetchedAt: 'desc' }, take: 15 },
-              outRelations: {
-                ...(accessibleEntity ? { where: { to: accessibleEntity } } : {}),
-                include: {
-                  to: {
-                    include: {
-                      findings: { orderBy: { createdAt: 'desc' }, take: 10 },
-                      results: { orderBy: { fetchedAt: 'desc' }, take: 15 },
-                    },
-                  },
-                },
-              },
-              inRelations: {
-                ...(accessibleEntity ? { where: { from: accessibleEntity } } : {}),
-                include: {
-                  from: {
-                    include: {
-                      findings: { orderBy: { createdAt: 'desc' }, take: 10 },
-                      results: { orderBy: { fetchedAt: 'desc' }, take: 15 },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
+        select: { entityId: true, notes: true },
       }),
       this.prisma.graphState.findUnique({
         where: { investigationId },
       }),
     ]);
 
-    const nodeMap = new Map<string, {
-      id: string;
-      label: string;
-      kind: string;
-      riskScore: number;
-      notes?: string;
-      results?: Array<{ id: string; provider: string; status: string; data?: unknown; error?: string; durationMs: number; fetchedAt: string }>;
-      findings?: Array<{ id: string; source: string; severity: string; title: string; description: string; score: number }>;
-    }>();
-    const edgeMap = new Map<string, { id: string; source: string; target: string; relation: string; confidence: number; sourceName: string }>();
-
+    const seedNotes = new Map<string, string | undefined>();
+    const visited = new Set<string>();
     for (const link of links) {
-      const e = link.entity;
-      const formatEntityNode = (
-        ent: {
-          id: string;
-          value: string;
-          kind: string;
-          results: Array<{ id: string; provider: string; status: string; data: unknown; error: string | null; durationMs: number; fetchedAt: Date }>;
-          findings: Array<{ id: string; source: string; severity: string; title: string; description: string; score: number }>;
+      visited.add(link.entityId);
+      seedNotes.set(link.entityId, link.notes ?? undefined);
+    }
+
+    // Multi-hop BFS (up to 3 hops, capped at 120 nodes) so enriching discovered neighbors
+    // (e.g. IP -> Domain -> URL/Email/Company/Subdomains) automatically surfaces on the board.
+    const MAX_HOPS = 3;
+    const MAX_NODES = 120;
+    let frontier = Array.from(visited);
+    const edgeMap = new Map<
+      string,
+      { id: string; source: string; target: string; relation: string; confidence: number; sourceName: string }
+    >();
+    // Track undirected pairs to suppress redundant reciprocal edges (e.g. Domain -> IP when IP -> Domain already exists)
+    const pairDirection = new Map<string, { source: string; target: string }>();
+
+    for (let hop = 0; hop < MAX_HOPS && frontier.length > 0 && visited.size < MAX_NODES; hop++) {
+      const relations = await this.prisma.entityRelation.findMany({
+        where: {
+          OR: [{ fromId: { in: frontier } }, { toId: { in: frontier } }],
+          ...(accessibleEntity ? { from: accessibleEntity, to: accessibleEntity } : {}),
         },
-        notes?: string,
-      ) => {
-        const latestByProvider = new Map<string, (typeof ent.results)[number]>();
-        for (const r of ent.results) {
-          if (!latestByProvider.has(r.provider)) latestByProvider.set(r.provider, r);
-        }
-        return {
-          id: ent.id,
-          label: ent.value,
-          kind: ent.kind,
-          riskScore: ent.findings.reduce((sum, f) => sum + (f.score ?? 0), 0),
-          notes,
-          results: Array.from(latestByProvider.values()).map((r) => ({
-            id: r.id,
-            provider: r.provider,
-            status: r.status,
-            data: r.data,
-            error: r.error ?? undefined,
-            durationMs: r.durationMs,
-            fetchedAt: r.fetchedAt.toISOString(),
-          })),
-          findings: ent.findings.map((f) => ({
-            id: f.id,
-            source: f.source,
-            severity: f.severity,
-            title: f.title,
-            description: f.description,
-            score: f.score,
-          })),
-        };
-      };
+        orderBy: [{ confidence: 'desc' }, { id: 'asc' }],
+        take: 600,
+      });
 
-      nodeMap.set(e.id, formatEntityNode(e, link.notes ?? undefined));
+      const nextFrontier: string[] = [];
+      for (const rel of relations) {
+        if (rel.fromId === rel.toId) continue;
+        const fromIn = visited.has(rel.fromId);
+        const toIn = visited.has(rel.toId);
+        const pairKey = rel.fromId < rel.toId ? `${rel.fromId}|${rel.toId}` : `${rel.toId}|${rel.fromId}`;
 
-      for (const rel of e.outRelations) {
-        if (rel.to && !nodeMap.has(rel.to.id)) {
-          nodeMap.set(rel.to.id, formatEntityNode(rel.to));
+        // Add newly discovered neighbor if under cap
+        if (!toIn && visited.size < MAX_NODES) {
+          visited.add(rel.toId);
+          nextFrontier.push(rel.toId);
         }
-        edgeMap.set(rel.id, {
-          id: rel.id,
-          source: rel.fromId,
-          target: rel.toId,
-          relation: rel.relation,
-          confidence: rel.confidence,
-          sourceName: rel.source,
-        });
+        if (!fromIn && visited.size < MAX_NODES) {
+          visited.add(rel.fromId);
+          nextFrontier.push(rel.fromId);
+        }
+        if (!visited.has(rel.fromId) || !visited.has(rel.toId)) continue;
+
+        const existingDir = pairDirection.get(pairKey);
+        if (existingDir && existingDir.source === rel.toId && existingDir.target === rel.fromId) {
+          // Reciprocal edge (e.g. Domain -> IP when IP -> Domain is already present) — skip duplicate reverse arrow
+          continue;
+        }
+        if (!existingDir) {
+          // Prefer direction going outward from already-known (earlier-hop) node
+          const src = fromIn || !toIn ? rel.fromId : rel.toId;
+          const tgt = src === rel.fromId ? rel.toId : rel.fromId;
+          pairDirection.set(pairKey, { source: src, target: tgt });
+          edgeMap.set(rel.id, {
+            id: rel.id,
+            source: src,
+            target: tgt,
+            relation: rel.relation,
+            confidence: rel.confidence,
+            sourceName: rel.source,
+          });
+        } else {
+          edgeMap.set(rel.id, {
+            id: rel.id,
+            source: existingDir.source,
+            target: existingDir.target,
+            relation: rel.relation,
+            confidence: rel.confidence,
+            sourceName: rel.source,
+          });
+        }
       }
+      frontier = nextFrontier;
+    }
 
-      for (const rel of e.inRelations) {
-        if (rel.from && !nodeMap.has(rel.from.id)) {
-          nodeMap.set(rel.from.id, formatEntityNode(rel.from));
-        }
-        edgeMap.set(rel.id, {
-          id: rel.id,
-          source: rel.fromId,
-          target: rel.toId,
-          relation: rel.relation,
-          confidence: rel.confidence,
-          sourceName: rel.source,
-        });
+    const entities = visited.size
+      ? await this.prisma.entity.findMany({
+          where: { id: { in: Array.from(visited) }, ...(accessibleEntity ?? {}) },
+          include: {
+            findings: { orderBy: { createdAt: 'desc' }, take: 20 },
+            results: { orderBy: { fetchedAt: 'desc' }, take: 40 },
+          },
+        })
+      : [];
+
+    const nodeMap = new Map<
+      string,
+      {
+        id: string;
+        label: string;
+        kind: string;
+        riskScore: number;
+        notes?: string;
+        results?: Array<{ id: string; provider: string; status: string; data?: unknown; error?: string; durationMs: number; fetchedAt: string }>;
+        findings?: Array<{ id: string; source: string; severity: string; title: string; description: string; score: number }>;
       }
+    >();
+
+    for (const ent of entities) {
+      const latestByProvider = new Map<string, (typeof ent.results)[number]>();
+      for (const r of ent.results) {
+        if (!latestByProvider.has(r.provider)) latestByProvider.set(r.provider, r);
+      }
+      nodeMap.set(ent.id, {
+        id: ent.id,
+        label: ent.value,
+        kind: ent.kind,
+        riskScore: ent.findings.reduce((sum, f) => sum + (f.score ?? 0), 0),
+        notes: seedNotes.get(ent.id),
+        results: Array.from(latestByProvider.values()).map((r) => ({
+          id: r.id,
+          provider: r.provider,
+          status: r.status,
+          data: r.data,
+          error: r.error ?? undefined,
+          durationMs: r.durationMs,
+          fetchedAt: r.fetchedAt.toISOString(),
+        })),
+        findings: ent.findings.map((f) => ({
+          id: f.id,
+          source: f.source,
+          severity: f.severity,
+          title: f.title,
+          description: f.description,
+          score: f.score,
+        })),
+      });
     }
 
     const savedData = (saved?.data && typeof saved.data === 'object' ? saved.data : {}) as Record<string, unknown>;
     return {
       ...savedData,
       nodes: Array.from(nodeMap.values()),
-      edges: Array.from(edgeMap.values()),
+      edges: Array.from(edgeMap.values()).filter((e) => nodeMap.has(e.source) && nodeMap.has(e.target)),
     };
   }
 

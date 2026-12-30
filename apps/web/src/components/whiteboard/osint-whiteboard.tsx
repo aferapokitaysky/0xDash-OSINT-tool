@@ -52,6 +52,7 @@ import {
   Layers,
   Eraser,
   ChevronDown,
+  ChevronUp,
   ChevronRight,
   EyeOff,
   MessageSquare,
@@ -136,6 +137,7 @@ import {
   shortProviderName,
   type EntityIntelSummary,
 } from './osint-result-summary';
+import { extractEntityFactBlocks } from './osint-fact-blocks';
 import { intelChipClasses, renderAiReportMarkdown } from './whiteboard-markdown';
 import { UnifiedReportCard } from './unified-report-card';
 
@@ -493,6 +495,8 @@ export function OsintWhiteboard({
     };
   }, []);
   const [isMoving, setIsMoving] = useState<boolean>(false);
+  const [draggingCardIds, setDraggingCardIds] = useState<string[]>([]);
+  const lastEdgeRoutesRef = useRef<ReturnType<typeof routeBoardEdges>>({});
   const [rawJsonCards, setRawJsonCards] = useState<Record<string, boolean>>({});
   const [showMinimap, setShowMinimap] = useState<boolean>(true);
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
@@ -541,7 +545,7 @@ export function OsintWhiteboard({
   const pushNotification = useCallback(
     (text: string, tone: 'info' | 'loading' | 'success' | 'error' = 'info', durationMs = 3200): string => {
       const id = `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setNotifications((prev) => [...prev.slice(-3), { id, text, tone }]);
+      setNotifications((prev) => [...prev.slice(-2), { id, text, tone }]);
       if (tone !== 'loading' && durationMs > 0) {
         const timer = setTimeout(() => {
           notificationTimers.current.delete(id);
@@ -958,18 +962,20 @@ export function OsintWhiteboard({
     for (const n of notes) {
       if (hiddenIds.includes(n.id)) continue;
       const p = resolvedPositions[n.id] ?? { x: n.x, y: n.y };
+      const isInfoFact = n.kind === 'info-fact';
       const isTextBlock = n.kind === 'text-block';
       const isWorkspace =
-        n.kind === 'ai-report' ||
-        n.kind === 'analyst-pad' ||
-        isTextBlock ||
-        aiCreatedSet.has(n.id) ||
-        (n.w ?? 0) >= 420 ||
-        n.body.length > 260;
-      const defaultW = isTextBlock ? 460 : n.kind === 'analyst-pad' ? 520 : 580;
-      const defaultH = isTextBlock ? 300 : 420;
-      const w = n.w ?? (isWorkspace ? defaultW : CARD_DIMS.note.w);
-      const h = n.collapsed ? 44 : (n.h ?? (isWorkspace ? defaultH : CARD_DIMS.note.h));
+        !isInfoFact &&
+        (n.kind === 'ai-report' ||
+          n.kind === 'analyst-pad' ||
+          isTextBlock ||
+          aiCreatedSet.has(n.id) ||
+          (n.w ?? 0) >= 420 ||
+          n.body.length > 260);
+      const defaultW = isInfoFact ? 256 : isTextBlock ? 460 : n.kind === 'analyst-pad' ? 520 : 580;
+      const defaultH = isInfoFact ? 150 : isTextBlock ? 300 : 420;
+      const w = n.w ?? (isWorkspace || isInfoFact ? defaultW : CARD_DIMS.note.w);
+      const h = n.collapsed ? 44 : (n.h ?? (isWorkspace || isInfoFact ? defaultH : CARD_DIMS.note.h));
       map[n.id] = { id: n.id, x: p.x, y: p.y, w, h };
     }
     return map;
@@ -1078,11 +1084,22 @@ export function OsintWhiteboard({
     return list;
   }, [graph.edges, resultCards, allMaps, manualEdges, geometries, appliedLayoutFlow]);
 
-  // Skip heavy A* orthogonal grid routing while actively dragging cards to keep 60fps smooth
-  const edgeRoutes = useMemo<ReturnType<typeof routeBoardEdges>>(
-    () => (isMoving ? {} : routeBoardEdges(allEdges, geometries, appliedLayoutFlow)),
-    [allEdges, geometries, appliedLayoutFlow, isMoving],
-  );
+  // Keep orthogonal A* routes rock-solid on clicks & panning; only bypass A* for edges attached to actively dragged cards
+  const edgeRoutes = useMemo<ReturnType<typeof routeBoardEdges>>(() => {
+    if (draggingCardIds.length > 0) {
+      const dragSet = new Set(draggingCardIds);
+      const kept: ReturnType<typeof routeBoardEdges> = {};
+      for (const edge of allEdges) {
+        if (!dragSet.has(edge.source) && !dragSet.has(edge.target) && lastEdgeRoutesRef.current[edge.id]) {
+          kept[edge.id] = lastEdgeRoutesRef.current[edge.id];
+        }
+      }
+      return kept;
+    }
+    const computed = routeBoardEdges(allEdges, geometries, appliedLayoutFlow);
+    lastEdgeRoutesRef.current = computed;
+    return computed;
+  }, [allEdges, geometries, appliedLayoutFlow, draggingCardIds]);
 
   // Mutations
   const addEntityMut = useMutation({
@@ -1368,6 +1385,105 @@ export function OsintWhiteboard({
     setSelectedIds([id]);
     scheduleSave({ notes: nextNotes, positions: nextPos, manualEdges: nextEdges });
   }, [pushHistory, geometries, resolvedPositions, pan, zoom, notes, manualEdges, scheduleSave]);
+
+  const spawnFactBlocksForEntity = useCallback((entityId: string) => {
+    const node = graph.nodes.find((n) => n.id === entityId);
+    if (!node) return;
+
+    // Collect normalized labels of all already-connected entities on the board to prevent duplicates
+    const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+    const connectedValues = new Set<string>();
+    const addNorm = (v?: string) => {
+      const clean = (v ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+      if (clean) connectedValues.add(clean);
+    };
+    addNorm(node.label);
+    for (const e of [...graph.edges, ...manualEdges]) {
+      if (e.source === entityId && nodeById.has(e.target)) {
+        addNorm(nodeById.get(e.target)!.label);
+      } else if (e.target === entityId && nodeById.has(e.source)) {
+        addNorm(nodeById.get(e.source)!.label);
+      }
+    }
+
+    const blocks = extractEntityFactBlocks(node, connectedValues);
+    if (blocks.length === 0) {
+      showToast('Уникальных фактов для вынесения не найдено — все связи уже на графе');
+      return;
+    }
+
+    pushHistory();
+    const baseGeom = geometries[entityId];
+    const basePos = resolvedPositions[entityId] ?? { x: baseGeom?.x ?? 200, y: baseGeom?.y ?? 200 };
+    const occupied = Object.values(geometries);
+    let nextNotes = [...notes];
+    let nextEdges = [...manualEdges];
+    const nextPositions = { ...resolvedPositions };
+    let createdCount = 0;
+    let updatedCount = 0;
+
+    blocks.forEach((blk, idx) => {
+      const factId = `note-fact-${entityId}-${blk.categoryKey}`;
+      const bodyText = blk.items.map((it) => `${it.label}: ${it.value}`).join('\n');
+      const cardW = 256;
+      const cardH = Math.min(240, Math.max(106, 54 + blk.items.length * 36));
+      const existingIdx = nextNotes.findIndex((n) => n.id === factId);
+
+      if (existingIdx >= 0) {
+        nextNotes[existingIdx] = {
+          ...nextNotes[existingIdx],
+          title: blk.title,
+          category: blk.category,
+          body: bodyText,
+          color: blk.color,
+          kind: 'info-fact',
+          factItems: blk.items,
+          sourceEntityId: entityId,
+          w: cardW,
+          h: cardH,
+          collapsed: false,
+        };
+        updatedCount++;
+      } else {
+        const desired = {
+          x: basePos.x + (baseGeom?.w ?? 244) + 72,
+          y: basePos.y + idx * (cardH + 18),
+        };
+        const spot = findFreeSpot(desired, cardW, cardH, occupied, 24, 6, 'vertical');
+        occupied.push({ id: factId, x: spot.x, y: spot.y, w: cardW, h: cardH });
+        nextNotes.push({
+          id: factId,
+          title: blk.title,
+          category: blk.category,
+          body: bodyText,
+          x: spot.x,
+          y: spot.y,
+          w: cardW,
+          h: cardH,
+          color: blk.color,
+          kind: 'info-fact',
+          factItems: blk.items,
+          sourceEntityId: entityId,
+          collapsed: false,
+        });
+        nextPositions[factId] = spot;
+        createdCount++;
+      }
+
+      nextEdges = addUniqueEdge(nextEdges, entityId, factId, blk.relation);
+    });
+
+    setNotes(nextNotes);
+    setManualEdges(nextEdges);
+    setPositions(nextPositions);
+    setHiddenIds((prev) => prev.filter((id) => !blocks.some((b) => `note-fact-${entityId}-${b.categoryKey}` === id)));
+    scheduleSave({ notes: nextNotes, manualEdges: nextEdges, positions: nextPositions });
+    showToast(
+      createdCount > 0
+        ? `Вынесено на граф: ${createdCount} инфо-блок(а)${updatedCount > 0 ? `, обновлено: ${updatedCount}` : ''}`
+        : `Обновлено инфо-блоков: ${updatedCount}`,
+    );
+  }, [graph.nodes, graph.edges, manualEdges, pushHistory, geometries, resolvedPositions, notes, scheduleSave, showToast]);
 
   const addMapCard = useCallback((nearId?: string, atPos?: { x: number; y: number }) => {
     pushHistory();
@@ -1946,10 +2062,12 @@ export function OsintWhiteboard({
       const { startX, startY, origins } = groupDragRef.current;
       const dx = (e.clientX - startX) / zoom;
       const dy = (e.clientY - startY) / zoom;
-      if (Math.hypot(dx, dy) > 2) {
+      if (Math.hypot(dx, dy) > 6) {
         groupDragRef.current.moved = true;
         if (!isMoving) setIsMoving(true);
+        if (draggingCardIds.length === 0) setDraggingCardIds(Object.keys(origins));
       }
+      if (!groupDragRef.current.moved) return;
       setPositions((prev) => {
         const next = { ...prev };
         for (const [id, orig] of Object.entries(origins)) {
@@ -1962,6 +2080,7 @@ export function OsintWhiteboard({
 
   function onCanvasPointerUp(e: React.PointerEvent<HTMLDivElement>) {
     if (isMoving) setIsMoving(false);
+    if (draggingCardIds.length > 0) setDraggingCardIds([]);
     if (dragConnect) {
       const { sourceId, hoverTargetId, worldX, worldY } = dragConnect;
       setDragConnect(null);
@@ -3368,6 +3487,16 @@ export function OsintWhiteboard({
                           </button>
                         </>
                       )}
+                      {(node.results?.some((r) => r.status === 'OK') ?? false) && (
+                        <button
+                          onClick={() => spawnFactBlocksForEntity(node.id)}
+                          title="Вынести уникальные OSINT-факты (порты, стек, SSL, DNS, угрозы) отдельными INFO-блоками на граф без дублей"
+                          className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-sky-300 transition hover:bg-sky-500/15 hover:text-white"
+                        >
+                          <Layers className="h-3.5 w-3.5 text-sky-400" />
+                          <span>Факты</span>
+                        </button>
+                      )}
                       <button
                         onClick={() => {
                           setDrawerTab('none');
@@ -3555,6 +3684,7 @@ export function OsintWhiteboard({
               key={rc.id}
               rc={rc}
               pos={resolvedPositions[rc.id] ?? { x: 400, y: 100 }}
+              onSpawnFacts={() => spawnFactBlocksForEntity(rc.entityId)}
               selected={selectedSet.has(rc.id)}
               dimmed={isCardDimmed(rc.id)}
               pinned={pinnedIds.includes(rc.id)}
@@ -3631,13 +3761,123 @@ export function OsintWhiteboard({
             .map((note) => {
             const pos = resolvedPositions[note.id] ?? { x: note.x, y: note.y };
             const selected = selectedSet.has(note.id);
+            const isInfoFact = note.kind === 'info-fact';
             const isAnalystPad = note.kind === 'analyst-pad';
             const isTextBlock = note.kind === 'text-block';
             const isAiReport =
+              !isInfoFact &&
               !isAnalystPad &&
               !isTextBlock &&
               (note.kind === 'ai-report' || (!note.kind && aiCreatedSet.has(note.id)));
             const isWorkspace = isAiReport || isAnalystPad || isTextBlock;
+
+            if (isInfoFact) {
+              const factItems = note.factItems ?? [];
+              const accentHex = note.color || '#38bdf8';
+              const isCollapsedFact = Boolean(note.collapsed);
+              return (
+                <div
+                  key={note.id}
+                  data-board-card-id={note.id}
+                  onPointerDown={(e) => startCardDrag(e, note.id)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (note.sourceEntityId) {
+                      setDrawerTab('none');
+                      setInspectEntityId(note.sourceEntityId);
+                    }
+                  }}
+                  onContextMenu={(e) => onCardContextMenu(e, note.id)}
+                  style={{
+                    left: pos.x,
+                    top: pos.y,
+                    width: note.w ?? 256,
+                    borderTopColor: accentHex,
+                    borderTopWidth: 2,
+                    ...clusterCardStyle(note.id),
+                  }}
+                  className={`pointer-events-auto absolute flex flex-col rounded-xl wb-card transition-opacity duration-200 ${
+                    isCardDimmed(note.id) ? 'opacity-15' : 'opacity-100'
+                  } ${accentBorder(note.id)} ${
+                    selected ? 'wb-card-selected z-20' : isDropHover(note.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
+                  }`}
+                >
+                  {selected && renderHandles(note.id)}
+                  <div className="flex cursor-move items-center justify-between gap-2 border-b border-white/[0.07] px-3 py-1.5">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider"
+                        style={{ backgroundColor: `${accentHex}22`, color: accentHex }}
+                      >
+                        {note.category || 'INFO'}
+                      </span>
+                      <span className="truncate text-[11px] font-semibold text-zinc-100">{note.title}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5" onPointerDown={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => copyText(note.body, note.id)}
+                        title="Копировать факты"
+                        aria-label="Копировать факты"
+                        className="rounded p-1 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-200"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = notes.map((n) => (n.id === note.id ? { ...n, collapsed: !isCollapsedFact } : n));
+                          setNotes(next);
+                          scheduleSave({ notes: next });
+                        }}
+                        title={isCollapsedFact ? 'Развернуть' : 'Свернуть'}
+                        aria-label={isCollapsedFact ? 'Развернуть инфо-блок' : 'Свернуть инфо-блок'}
+                        className="rounded p-1 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-200"
+                      >
+                        {isCollapsedFact ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => hideCardsOnBoard([note.id])}
+                        title="Убрать с доски"
+                        aria-label="Убрать инфо-блок с доски"
+                        className="rounded p-1 text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  {!isCollapsedFact && (
+                    <div className="space-y-1.5 px-3 py-2 text-[11px]">
+                      {factItems.length > 0 ? (
+                        factItems.map((it, i) => {
+                          const toneCls =
+                            it.tone === 'rose'
+                              ? 'text-rose-300'
+                              : it.tone === 'amber'
+                                ? 'text-amber-200'
+                                : it.tone === 'emerald'
+                                  ? 'text-emerald-300'
+                                  : it.tone === 'blue'
+                                    ? 'text-sky-300'
+                                    : it.tone === 'violet'
+                                      ? 'text-violet-300'
+                                      : 'text-zinc-200';
+                          return (
+                            <div key={`${it.label}-${i}`} className="leading-snug">
+                              <div className="text-[9.5px] uppercase tracking-wider text-zinc-500">{it.label}</div>
+                              <div className={`mt-0.5 break-words font-mono text-[10.5px] ${toneCls}`}>{it.value}</div>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <p className="whitespace-pre-wrap break-words font-mono text-[10.5px] text-zinc-300">{note.body}</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            }
             const frameW = note.w ?? (isAnalystPad ? 520 : isTextBlock ? 460 : isAiReport ? 580 : 256);
             const frameH = note.h ?? (isTextBlock ? 320 : isWorkspace ? 420 : 168);
             const isCollapsed = Boolean(note.collapsed);
@@ -5285,9 +5525,9 @@ export function OsintWhiteboard({
         )}
       </div>
 
-      {/* Harmonious Top-Right Push Notifications Stack (full text, zero overlap with toolbars) */}
+      {/* Harmonious Top-Right Push Notifications Stack (full text, safe on 375px mobile & zero overlap) */}
       {notifications.length > 0 && (
-        <div aria-live="polite" aria-relevant="additions text" className="pointer-events-none absolute right-[76px] top-16 z-50 flex w-[340px] max-w-[calc(100%-6rem)] flex-col gap-2">
+        <div aria-live="polite" aria-relevant="additions text" className="pointer-events-none absolute right-3 top-16 z-50 flex w-[340px] max-w-[calc(100vw-1.5rem)] flex-col gap-2 sm:right-[76px] sm:max-w-[calc(100%-6rem)]">
           {notifications.map((n) => {
             const accent =
               n.tone === 'success'
