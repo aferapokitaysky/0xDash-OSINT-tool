@@ -9,7 +9,7 @@ export interface FactItem {
 }
 
 export interface ExtractedFactBlock {
-  categoryKey: 'ports' | 'stack' | 'ssl' | 'dns' | 'threats' | 'archive';
+  categoryKey: 'ports' | 'stack' | 'ssl' | 'dns' | 'threats' | 'archive' | 'phone' | 'messengers' | 'socials';
   title: string;
   category: string;
   relation: string;
@@ -132,6 +132,12 @@ export function extractEntityFactBlocks(
   const dnsItems: FactItem[] = [];
   const threatItems: FactItem[] = [];
   const archiveItems: FactItem[] = [];
+  const phoneItems: FactItem[] = [];
+  const messengerItems: FactItem[] = [];
+  const socialItems: FactItem[] = [];
+  const platformSet = new Set<string>();
+  const discoveredUserSet = new Set<string>();
+  const discoveredEmailSet = new Set<string>();
 
   for (const res of okResults) {
     const d = asObj(res.data);
@@ -228,8 +234,8 @@ export function extractEntityFactBlocks(
     if (prefix && !isAlreadyOnGraph(prefix, normalizedConnected)) {
       pushUnique(dnsItems, 'Подсеть', prefix, 'blue');
     }
-    const country = str(d.country ?? d.country_name);
-    const city = str(d.city);
+    const country = res.provider === 'phone-intel' ? '' : str(d.country ?? d.country_name);
+    const city = res.provider === 'phone-intel' ? '' : str(d.city);
     if (country || city) {
       pushUnique(dnsItems, 'Локация', [city, country].filter(Boolean).join(', '), 'neutral');
     }
@@ -298,6 +304,98 @@ export function extractEntityFactBlocks(
     if (Number.isFinite(subCount) && subCount > 0) {
       pushUnique(archiveItems, 'Поддомены', `найдено ${subCount}`, 'blue');
     }
+
+    // 7. PHONE TELECOM, MESSENGERS & SOCMINT PROFILES
+    const isPhoneData = res.provider === 'phone-intel' || Boolean(d.e164 || d.dial_code || Array.isArray(d.messengers));
+    if (isPhoneData) {
+      const e164 = str(d.e164);
+      if (e164 && !isAlreadyOnGraph(e164, normalizedConnected)) {
+        pushUnique(phoneItems, 'E.164', e164, 'blue');
+      }
+      const pCountry = str(d.country);
+      const pIso = str(d.iso_code);
+      if (pCountry && pCountry !== 'Unknown') {
+        pushUnique(phoneItems, 'Страна', pIso && pIso !== 'N/A' ? `${pCountry} (${pIso})` : pCountry, 'neutral');
+      }
+      const pTz = str(d.timezone);
+      if (pTz && pTz !== 'Unknown') {
+        pushUnique(phoneItems, 'Часовой пояс', pTz, 'neutral');
+      }
+      const pCarrier = str(d.carrier);
+      if (pCarrier && pCarrier !== 'Unknown' && !isAlreadyOnGraph(pCarrier, normalizedConnected)) {
+        pushUnique(phoneItems, 'Оператор', pCarrier, 'blue');
+      }
+      const lineType = str(d.line_type);
+      if (lineType && lineType !== 'UNKNOWN') {
+        pushUnique(
+          phoneItems,
+          'Тип линии',
+          lineType === 'VOIP' ? 'VoIP / Вирт.' : lineType === 'MOBILE' ? 'Мобильный' : lineType,
+          lineType === 'VOIP' ? 'amber' : 'emerald',
+        );
+      }
+      if (d.is_disposable_sms === true) {
+        pushUnique(phoneItems, 'SMS-приёмник', 'Вирт. номер (публичный)', 'rose');
+      }
+      const orgName = str(d.organization_name);
+      if (orgName && !isAlreadyOnGraph(orgName, normalizedConnected)) {
+        pushUnique(phoneItems, 'Организация', orgName, 'emerald');
+      }
+      if (Array.isArray(d.enum_records) && d.enum_records.length > 0) {
+        pushUnique(phoneItems, 'ENUM SIP', str(d.enum_records[0]).slice(0, 60), 'blue');
+      }
+    }
+
+    if (Array.isArray(d.messengers)) {
+      for (const entry of d.messengers) {
+        const m = asObj(entry);
+        const plat = str(m.platform);
+        const st = str(m.status).toUpperCase();
+        const note = str(m.note);
+        if (!plat) continue;
+        const statusText =
+          st === 'FOUND'
+            ? note ? `Найден · ${note.slice(0, 38)}` : 'Найден'
+            : st === 'MENTIONED'
+              ? 'Упомянут в сети'
+              : 'Доступна прямая ссылка';
+        const tone: FactTone = st === 'FOUND' ? 'emerald' : st === 'MENTIONED' ? 'blue' : 'neutral';
+        pushUnique(messengerItems, plat, statusText, tone);
+      }
+    }
+
+    if (Array.isArray(d.found_platforms)) {
+      for (const p of d.found_platforms) {
+        const ps = str(p);
+        if (ps) platformSet.add(ps);
+      }
+    }
+    if (Array.isArray(d.profiles)) {
+      for (const entry of d.profiles) {
+        const po = asObj(entry);
+        const ps = str(po.platform);
+        if (ps) platformSet.add(ps);
+      }
+    }
+    if (Array.isArray(d.discovered_usernames)) {
+      for (const u of d.discovered_usernames) {
+        const us = str(u).replace(/^@/, '');
+        if (us && !isAlreadyOnGraph(us, normalizedConnected)) discoveredUserSet.add(`@${us}`);
+      }
+    }
+    if (Array.isArray(d.discovered_emails)) {
+      for (const em of d.discovered_emails) {
+        const es = str(em);
+        if (es && !isAlreadyOnGraph(es, normalizedConnected)) discoveredEmailSet.add(es);
+      }
+    }
+    if (Array.isArray(d.web_mentions) && d.web_mentions.length > 0) {
+      pushUnique(socialItems, 'Веб-упоминания', `найдено ${d.web_mentions.length}`, 'blue');
+    }
+    const callerHits = Number(d.caller_id_hits_count ?? 0);
+    if (Number.isFinite(callerHits) && callerHits > 0) {
+      pushUnique(socialItems, 'Caller ID / Отзывы', `найдено ${callerHits}`, 'amber');
+    }
   }
 
   // Emit merged array facts (deduplicated across all providers)
@@ -328,6 +426,15 @@ export function extractEntityFactBlocks(
   }
   if (endpointSet.size > 0) {
     pushUnique(archiveItems, 'JS-эндпоинты', Array.from(endpointSet).slice(0, 4).join(', '), 'violet');
+  }
+  if (platformSet.size > 0) {
+    pushUnique(socialItems, 'Площадки', Array.from(platformSet).slice(0, 8).join(', '), 'violet');
+  }
+  if (discoveredUserSet.size > 0) {
+    pushUnique(socialItems, 'Связанные ники', Array.from(discoveredUserSet).slice(0, 5).join(', '), 'blue');
+  }
+  if (discoveredEmailSet.size > 0) {
+    pushUnique(socialItems, 'Связанные email', Array.from(discoveredEmailSet).slice(0, 4).join(', '), 'emerald');
   }
 
   const blocks: ExtractedFactBlock[] = [];
@@ -395,6 +502,39 @@ export function extractEntityFactBlocks(
       relation: 'reputation',
       color: '#f43f5e',
       items: threatItems.slice(0, 5),
+    });
+  }
+
+  if (phoneItems.length > 0) {
+    blocks.push({
+      categoryKey: 'phone',
+      title: 'Телеком и номер',
+      category: 'INFO · Телефон',
+      relation: 'telecom_info',
+      color: '#38bdf8',
+      items: phoneItems.slice(0, 6),
+    });
+  }
+
+  if (messengerItems.length > 0) {
+    blocks.push({
+      categoryKey: 'messengers',
+      title: 'Мессенджеры',
+      category: 'INFO · Мессенджеры',
+      relation: 'messengers',
+      color: '#a78bfa',
+      items: messengerItems.slice(0, 6),
+    });
+  }
+
+  if (socialItems.length > 0) {
+    blocks.push({
+      categoryKey: 'socials',
+      title: 'Соцсети и упоминания',
+      category: 'INFO · Соцсети',
+      relation: 'social_footprint',
+      color: '#8b5cf6',
+      items: socialItems.slice(0, 5),
     });
   }
 

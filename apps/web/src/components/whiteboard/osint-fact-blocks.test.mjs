@@ -144,3 +144,55 @@ test('extractEntityFactBlocks extracts object SSL issuer, merges cross-provider 
   // NaN checked_lists with listed_count=0 must be ignored rather than rendering '0 / NaN'
   assert.equal(threatBlock, undefined);
 });
+
+test('extractEntityFactBlocks creates Telecom, Messengers & Socials INFO blocks for PHONE entities', () => {
+  const node = {
+    id: 'n-phone',
+    label: '+380689573445',
+    kind: 'PHONE',
+    riskScore: 1,
+    results: [
+      {
+        id: 'r-phone',
+        provider: 'phone-intel',
+        status: 'OK',
+        data: {
+          e164: '+380689573445',
+          country: 'Ukraine',
+          iso_code: 'UA',
+          timezone: 'UTC+2',
+          carrier: 'Kyivstar',
+          line_type: 'MOBILE',
+          messengers: [
+            { platform: 'Telegram', status: 'FOUND', note: 'Alex · @alex_ua' },
+            { platform: 'WhatsApp', status: 'CHECK_DIRECT', note: 'Direct link' },
+            { platform: 'Viber', status: 'CHECK_DIRECT', note: 'Direct link' },
+          ],
+          found_platforms: ['Telegram', 'Instagram'],
+          discovered_usernames: ['alex_ua'],
+          web_mentions: [{ title: 'Hit 1', url: 'https://instagram.com/alex_ua' }],
+        },
+      },
+    ],
+  };
+
+  // Mark Kyivstar and +380689573445 as already connected on graph
+  const connected = new Set(['+380689573445', 'kyivstar']);
+  const blocks = extractEntityFactBlocks(node, connected);
+
+  const phoneBlock = blocks.find((b) => b.categoryKey === 'phone');
+  assert.ok(phoneBlock, 'Expected Telecom INFO block');
+  assert.ok(phoneBlock.items.some((i) => i.label === 'Страна' && i.value === 'Ukraine (UA)'));
+  // Carrier Kyivstar is already on the graph, so it must not be duplicated
+  assert.ok(!phoneBlock.items.some((i) => i.label === 'Оператор'));
+
+  const msgBlock = blocks.find((b) => b.categoryKey === 'messengers');
+  assert.ok(msgBlock, 'Expected Messengers INFO block');
+  assert.ok(msgBlock.items.some((i) => i.label === 'Telegram' && i.value.includes('Найден')));
+  assert.ok(msgBlock.items.some((i) => i.label === 'WhatsApp'));
+
+  const socBlock = blocks.find((b) => b.categoryKey === 'socials');
+  assert.ok(socBlock, 'Expected Socials INFO block');
+  assert.ok(socBlock.items.some((i) => i.label === 'Площадки' && i.value.includes('Instagram')));
+  assert.ok(socBlock.items.some((i) => i.label === 'Связанные ники' && i.value.includes('@alex_ua')));
+});
