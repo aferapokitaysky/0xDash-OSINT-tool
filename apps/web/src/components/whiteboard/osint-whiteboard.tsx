@@ -1159,6 +1159,9 @@ export function OsintWhiteboard({
       queryClient.invalidateQueries({ queryKey: ['timeline', investigation.id] });
       showToast('Файл загружен и отправлен на анализ');
     },
+    onError: (err) => {
+      pushNotification(err instanceof Error ? err.message : 'Не удалось загрузить файл', 'error', 4000);
+    },
   });
 
   const pluralRu = (n: number, one: string, few: string, many: string) => {
@@ -1612,8 +1615,9 @@ export function OsintWhiteboard({
       queryClient.invalidateQueries({ queryKey: ['investigation', investigation.id] });
       queryClient.invalidateQueries({ queryKey: ['investigations'] });
       showToast('Название доски обновлено');
-    } catch {
+    } catch (err) {
       setTitleDraft(investigation.title);
+      pushNotification(err instanceof Error ? err.message : 'Не удалось переименовать доску', 'error', 3500);
     }
   }
 
@@ -1830,6 +1834,11 @@ export function OsintWhiteboard({
   function onCanvasPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     setContextMenu(null);
     setDropSpawnMenu(null);
+    setLayoutMenuOpen(false);
+    setHiddenMenuOpen(false);
+    setFilterBarOpen(false);
+    setSuggestionsOpen(false);
+    setSearchOpen(false);
 
     // Never hijack right-click on cards/edges — let their own onContextMenu fire cleanly
     if (e.button === 2 && e.target !== e.currentTarget) return;
@@ -2075,12 +2084,13 @@ export function OsintWhiteboard({
     setCtxConfidenceOpen(false);
     setCtxClusterOpen(false);
     setCtxQueriesOpen(false);
+    setProvidersMenuOpen(false);
     setClusterNameDraft(`Кластер ${clusters.length + 1}`);
     if (!selectedSet.has(id)) setSelectedIds([id]);
     const world = screenToWorld(e.clientX, e.clientY);
     setContextMenu({
-      screenX: Math.min(e.clientX, window.innerWidth - 280),
-      screenY: Math.min(e.clientY, window.innerHeight - 480),
+      screenX: e.clientX,
+      screenY: e.clientY,
       worldX: world.x,
       worldY: world.y,
       targetType: 'card',
@@ -3610,10 +3620,7 @@ export function OsintWhiteboard({
             const isAiReport =
               !isAnalystPad &&
               !isTextBlock &&
-              (note.kind === 'ai-report' ||
-                aiCreatedSet.has(note.id) ||
-                (note.w ?? 0) >= 420 ||
-                note.body.length > 260);
+              (note.kind === 'ai-report' || (!note.kind && aiCreatedSet.has(note.id)));
             const isWorkspace = isAiReport || isAnalystPad || isTextBlock;
             const frameW = note.w ?? (isAnalystPad ? 520 : isTextBlock ? 460 : isAiReport ? 580 : 256);
             const frameH = note.h ?? (isTextBlock ? 320 : isWorkspace ? 420 : 168);
@@ -3649,6 +3656,7 @@ export function OsintWhiteboard({
             const startResize = (e: React.PointerEvent) => {
               e.stopPropagation();
               e.preventDefault();
+              pushHistory();
               const startX = e.clientX;
               const startY = e.clientY;
               const initW = frameW;
@@ -3669,11 +3677,13 @@ export function OsintWhiteboard({
                 window.removeEventListener('pointermove', onMove);
                 window.removeEventListener('pointerup', onUp);
                 window.removeEventListener('pointercancel', onUp);
-                const updated = notes.map((n) =>
-                  n.id === note.id ? { ...n, w: latestW, h: latestH, collapsed: false } : n,
-                );
-                setNotes(updated);
-                scheduleSave({ notes: updated });
+                setNotes((prev) => {
+                  const updated = prev.map((n) =>
+                    n.id === note.id ? { ...n, w: latestW, h: latestH, collapsed: false } : n,
+                  );
+                  scheduleSave({ notes: updated });
+                  return updated;
+                });
               };
               window.addEventListener('pointermove', onMove);
               window.addEventListener('pointerup', onUp);
@@ -3685,7 +3695,12 @@ export function OsintWhiteboard({
                 key={note.id}
                 data-board-card-id={note.id}
                 onPointerDown={(e) => startCardDrag(e, note.id)}
-                onDoubleClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  if (isWorkspace && !isCollapsed && !editingNoteIds.includes(note.id)) {
+                    setEditingNoteIds((prev) => [...prev, note.id]);
+                  }
+                }}
                 onContextMenu={(e) => onCardContextMenu(e, note.id)}
                 style={{
                   left: pos.x,
@@ -4011,17 +4026,26 @@ export function OsintWhiteboard({
         </div>
       )}
 
-      {/* RMB Liquid Glass Context Menu */}
+      {/* RMB Liquid Glass Context Menu — dynamically positioned from actual DOM size */}
       {contextMenu && (
         <div
+          ref={(el) => {
+            if (!el) return;
+            const rect = el.getBoundingClientRect();
+            const pad = 8;
+            const clampedLeft = Math.max(pad, Math.min(contextMenu.screenX, window.innerWidth - rect.width - pad));
+            const clampedTop = Math.max(pad, Math.min(contextMenu.screenY, window.innerHeight - rect.height - pad));
+            el.style.left = `${clampedLeft}px`;
+            el.style.top = `${clampedTop}px`;
+          }}
           onPointerDown={(e) => e.stopPropagation()}
           style={{
-            left: Math.max(8, Math.min(contextMenu.screenX, window.innerWidth - Math.min(336, window.innerWidth - 16))),
-            top: Math.max(8, Math.min(contextMenu.screenY, window.innerHeight - Math.min(580, window.innerHeight - 16) - 8)),
+            left: Math.max(8, Math.min(contextMenu.screenX, window.innerWidth - 336)),
+            top: Math.max(8, Math.min(contextMenu.screenY, window.innerHeight - 280)),
             maxHeight: `min(580px, calc(100vh - 16px))`,
           }}
           className={`liquid-glass-pill wb-select-pop wb-scroll fixed z-50 ${
-            contextMenu.targetType === 'card' ? 'w-[320px]' : 'min-w-[240px]'
+            contextMenu.targetType === 'card' ? 'w-[300px]' : 'min-w-[240px]'
           } max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-xl p-1.5 text-xs text-zinc-200`}
         >
           {contextMenu.targetType === 'canvas' && (
@@ -4122,7 +4146,7 @@ export function OsintWhiteboard({
               }
             }
             return (
-              <div className="w-[264px]">
+              <div className="w-full">
                 {targetNode && (
                   <button
                     type="button"
@@ -4511,47 +4535,62 @@ export function OsintWhiteboard({
         </div>
       )}
 
-      {/* Right Floating Liquid Glass Mini-Toolbar */}
-      <div className="absolute right-4 top-20 z-30 flex flex-col gap-2">
-        <div className="liquid-glass-pill flex flex-col items-center gap-1 rounded-2xl p-1.5">
-          <button onClick={() => fitToView(false)} title="Поместить всё в экран (F)" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+      {/* Right Floating Liquid Glass Mini-Toolbar — visually grouped into Navigation / Analysis / Board */}
+      <div className="wb-scroll absolute right-4 top-20 z-30 flex max-h-[calc(100vh-116px)] flex-col gap-2 overflow-y-auto pr-0.5">
+        {/* Group 1: Navigation & View */}
+        <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
+          <span className="pb-0.5 text-[8px] font-semibold uppercase tracking-wider text-zinc-500">Вид</span>
+          <button onClick={() => fitToView(false)} title="Поместить всё в экран (F)" aria-label="Поместить всё в экран" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <Maximize2 className="h-4 w-4" />
           </button>
-          <button onClick={() => setSearchOpen((v) => !v)} title="Поиск по доске (Ctrl+K)" className={`rounded-xl p-2 transition ${searchOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+          <button onClick={() => setSearchOpen((v) => !v)} title="Поиск по доске (Ctrl+K)" aria-label="Поиск по доске" className={`rounded-xl p-2 transition ${searchOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
             <Search className="h-4 w-4" />
           </button>
-          <button onClick={() => setDrawerTab((t) => (t === 'timeline' ? 'none' : 'timeline'))} title="История / Таймлайн" className={`rounded-xl p-2 transition ${drawerTab === 'timeline' ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+          <button onClick={() => setDrawerTab((t) => (t === 'timeline' ? 'none' : 'timeline'))} title="История / Таймлайн" aria-label="История и таймлайн" className={`rounded-xl p-2 transition ${drawerTab === 'timeline' ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
             <Clock className="h-4 w-4" />
           </button>
-          <button onClick={() => setHubMode((v) => !v)} title="Аналитика: подсветка хабов (центральность)" className={`rounded-xl p-2 transition ${hubMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+          <button type="button" onClick={() => setShowAllEdgeLabels((value) => !value)} aria-pressed={showAllEdgeLabels} aria-label="Показать все подписи связей" title={showAllEdgeLabels ? 'Скрыть подписи несвязанных линий' : 'Показать все подписи связей'} className={`rounded-xl p-2 transition ${showAllEdgeLabels ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}><Link2 className="h-4 w-4" /></button>
+        </div>
+
+        {/* Group 2: Analysis & Intelligence */}
+        <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
+          <span className="pb-0.5 text-[8px] font-semibold uppercase tracking-wider text-zinc-500">Анализ</span>
+          <button onClick={() => setHubMode((v) => !v)} title="Аналитика: подсветка хабов (центральность)" aria-label="Подсветка хабов" className={`rounded-xl p-2 transition ${hubMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
             <Network className="h-4 w-4" />
           </button>
-          <button onClick={() => setFocusMode((v) => !v)} title="Режим фокуса (приглушать несвязанные карточки при выборе)" className={`rounded-xl p-2 transition ${focusMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+          <button onClick={() => setFocusMode((v) => !v)} title="Режим фокуса (приглушать несвязанные карточки при выборе)" aria-label="Режим фокуса" className={`rounded-xl p-2 transition ${focusMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
             <Focus className="h-4 w-4" />
           </button>
-          <button onClick={() => setBriefingOpen(true)} title="Сводка расследования и следующие шаги" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+          <button onClick={() => setBriefingOpen(true)} title="Сводка расследования и следующие шаги" aria-label="Сводка расследования" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <ClipboardList className="h-4 w-4" />
           </button>
           <button
             onClick={() => void runCorrelateHidden()}
             disabled={correlatingHidden}
             title="Найти скрытые связи (трекеры, Favicon, SSL, ASN, PGP, NS)"
+            aria-label="Найти скрытые связи"
             className="rounded-xl p-2 text-violet-300 transition hover:bg-violet-500/20 hover:text-white disabled:opacity-50"
           >
             {correlatingHidden ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
           </button>
-          <button onClick={() => applyLayoutMode(activeLayoutMode)} title="Привести в порядок (текущий режим раскладки)" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
+        </div>
+
+        {/* Group 3: Board Layout, Views & Export */}
+        <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
+          <span className="pb-0.5 text-[8px] font-semibold uppercase tracking-wider text-zinc-500">Доска</span>
+          <button onClick={() => applyLayoutMode(activeLayoutMode)} title="Привести в порядок (текущий режим раскладки)" aria-label="Выровнять доску" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
             <LayoutGrid className="h-4 w-4" />
           </button>
           <button
             onClick={() => setCleanupModalOpen(true)}
             title="Умная очистка мусора (предпросмотр дубликатов, ошибок, призраков и сирот в БД)"
+            aria-label="Умная очистка мусора"
             className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-emerald-300"
           >
             <Eraser className="h-4 w-4" />
           </button>
           <div className="relative">
-            <button onClick={() => setLayoutMenuOpen((v) => !v)} title="Режимы раскладки графа" className={`rounded-xl p-2 transition ${layoutMenuOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+            <button onClick={() => setLayoutMenuOpen((v) => !v)} title="Режимы раскладки графа" aria-label="Режимы раскладки графа" className={`rounded-xl p-2 transition ${layoutMenuOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
               <Compass className="h-4 w-4" />
             </button>
             {layoutMenuOpen && (
@@ -4704,8 +4743,7 @@ export function OsintWhiteboard({
               </div>
             )}
           </div>
-          <button type="button" onClick={() => setShowAllEdgeLabels((value) => !value)} aria-pressed={showAllEdgeLabels} title={showAllEdgeLabels ? 'Скрыть подписи несвязанных линий' : 'Показать все подписи связей'} className={`rounded-xl p-2 transition ${showAllEdgeLabels ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}><Link2 className="h-4 w-4" /></button>
-          <button onClick={openGlobalMap} title={`Общая гео-карта расследования (${allMaps.length})`} className="relative rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+          <button onClick={openGlobalMap} title={`Общая гео-карта расследования (${allMaps.length})`} aria-label="Общая гео-карта расследования" className="relative rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <MapIcon className="h-4 w-4" />
             {unseenMapCount > 0 && (
               <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#6c8cd5] px-1 font-mono text-[9px] font-bold text-white">
@@ -4713,13 +4751,13 @@ export function OsintWhiteboard({
               </span>
             )}
           </button>
-          <button onClick={() => setSnapshotsModalOpen((v) => !v)} title="Снимки / Версии доски" className={`rounded-xl p-2 transition ${snapshotsModalOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+          <button onClick={() => setSnapshotsModalOpen((v) => !v)} title="Снимки / Версии доски" aria-label="Снимки и версии доски" className={`rounded-xl p-2 transition ${snapshotsModalOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
             <History className="h-4 w-4" />
           </button>
-          <button onClick={() => setView3DOpen(true)} title="3D Граф связей" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+          <button onClick={() => setView3DOpen(true)} title="3D Граф связей" aria-label="3D Граф связей" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <Box className="h-4 w-4" />
           </button>
-          <button onClick={() => setExportModalOpen(true)} title="Экспорт отчёта (Markdown / PDF / STIX 2.1)" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+          <button onClick={() => setExportModalOpen(true)} title="Экспорт отчёта (Markdown / PDF / STIX 2.1)" aria-label="Экспорт отчёта" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <FileDown className="h-4 w-4" />
           </button>
         </div>
@@ -4747,16 +4785,16 @@ export function OsintWhiteboard({
         )}
 
         <div className="liquid-glass-pill flex flex-col items-center gap-1 rounded-2xl p-1.5">
-          <button onClick={() => setZoom((z) => Math.min(2.2, z * 1.15))} title="Приблизить (+)" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+          <button onClick={() => setZoom((z) => Math.min(2.5, z * 1.15))} title="Приблизить (+)" aria-label="Приблизить" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <ZoomIn className="h-4 w-4" />
           </button>
-          <button onClick={() => setZoom(1)} title="Сбросить масштаб (0)" className="font-mono text-[10px] text-zinc-400 hover:text-white">
+          <button onClick={() => setZoom(1)} title="Сбросить масштаб (0)" aria-label="Сбросить масштаб" className="font-mono text-[10px] text-zinc-400 hover:text-white">
             {Math.round(zoom * 100)}%
           </button>
-          <button onClick={() => setZoom((z) => Math.max(0.25, z * 0.85))} title="Отдалить (-)" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+          <button onClick={() => setZoom((z) => Math.max(0.2, z * 0.85))} title="Отдалить (-)" aria-label="Отдалить" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <ZoomOut className="h-4 w-4" />
           </button>
-          <button onClick={onRefresh} title="Обновить данные доски" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+          <button onClick={onRefresh} title="Обновить данные доски" aria-label="Обновить данные доски" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <RefreshCw className="h-4 w-4" />
           </button>
         </div>

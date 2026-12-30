@@ -5,7 +5,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Check, Eraser, Loader2, ShieldAlert, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/components/providers';
-import { Button } from '@/components/ui/primitives';
+import { Button, QueryError } from '@/components/ui/primitives';
 
 export function SmartCleanupModal({
   investigationId,
@@ -216,6 +216,10 @@ export function SmartCleanupModal({
                   Удаление выбранных записей из БД необратимо. Активные карточки, заметки, кластеры и связи на ваших досках сохранятся.
                 </span>
               </div>
+
+              {executeMut.isError && (
+                <QueryError error={executeMut.error instanceof Error ? executeMut.error : new Error('Не удалось выполнить очистку')} />
+              )}
 
               {selectedTotal === 0 && (
                 <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] px-3 py-2 text-emerald-300">
