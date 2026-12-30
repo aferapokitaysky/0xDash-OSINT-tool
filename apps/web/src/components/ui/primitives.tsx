@@ -29,14 +29,15 @@ export const Button = React.forwardRef<
     <button
       ref={ref}
       className={cn(
-        'inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+        'inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-[13px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6c8cd5] disabled:cursor-not-allowed disabled:opacity-45',
         variants[variant],
         className,
       )}
-      disabled={loading || props.disabled}
       {...props}
+      disabled={loading || props.disabled}
+      aria-busy={loading || undefined}
     >
-      {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+      {loading && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />}
       {children}
     </button>
   );
@@ -134,7 +135,7 @@ export function GlassSelect({
         <span className={cn('truncate', !current && 'text-zinc-500')}>
           {current ? current.label : placeholder}
         </span>
-        <ChevronDown className={cn('h-4 w-4 shrink-0 text-zinc-400 transition-transform duration-150', open && 'rotate-180 text-zinc-200')} />
+        <ChevronDown className={cn('h-4 w-4 shrink-0 text-zinc-400 transition-transform duration-150', open && 'rotate-180 text-[#6c8cd5]')} />
       </button>
 
       {open && (
