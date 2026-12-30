@@ -42,8 +42,38 @@ export class InvestigationsService {
     return created;
   }
 
+  private async attachFindingsCounts<
+    T extends { id: string; _count?: { entities?: number; evidence?: number; alerts?: number } },
+  >(rows: T[]) {
+    if (rows.length === 0) return [];
+    const invIds = rows.map((r) => r.id);
+    const links = await this.prisma.investigationEntity.findMany({
+      where: { investigationId: { in: invIds } },
+      select: {
+        investigationId: true,
+        entity: { select: { _count: { select: { findings: true } } } },
+      },
+    });
+    const findingsByInv = new Map<string, number>();
+    for (const link of links) {
+      const cnt = link.entity?._count?.findings ?? 0;
+      if (cnt > 0) {
+        findingsByInv.set(link.investigationId, (findingsByInv.get(link.investigationId) ?? 0) + cnt);
+      }
+    }
+    return rows.map((row) => ({
+      ...row,
+      _count: {
+        entities: row._count?.entities ?? 0,
+        evidence: row._count?.evidence ?? 0,
+        alerts: row._count?.alerts ?? 0,
+        findings: findingsByInv.get(row.id) ?? 0,
+      },
+    }));
+  }
+
   async findAll(user: SessionUser) {
-    return this.prisma.investigation.findMany({
+    const rows = await this.prisma.investigation.findMany({
       where: this.accessControl.investigationAccessWhere(user),
       orderBy: { updatedAt: 'desc' },
       include: {
@@ -51,6 +81,7 @@ export class InvestigationsService {
         _count: { select: { entities: true, evidence: true, alerts: true } },
       },
     });
+    return this.attachFindingsCounts(rows);
   }
 
   async findPage(user: SessionUser, cursor?: string, limit?: string) {
@@ -67,7 +98,9 @@ export class InvestigationsService {
       }),
       this.prisma.investigation.count({ where }),
     ]);
-    return { ...sliceCursorPage(rows, take), total };
+    const page = sliceCursorPage(rows, take);
+    const items = await this.attachFindingsCounts(page.items);
+    return { ...page, items, total };
   }
 
   async findOne(id: string, user: SessionUser) {
@@ -75,7 +108,10 @@ export class InvestigationsService {
       where: { id },
       include: {
         owner: { select: { displayName: true } },
-        entities: { include: { entity: true }, orderBy: { addedAt: 'desc' } },
+        entities: {
+          include: { entity: { include: { _count: { select: { findings: true } } } } },
+          orderBy: { addedAt: 'desc' },
+        },
         evidence: true,
         alerts: { orderBy: { createdAt: 'desc' } },
       },
@@ -90,7 +126,20 @@ export class InvestigationsService {
       throw new ForbiddenException('Access denied to this investigation');
     }
 
-    return investigation;
+    const findingsCount = investigation.entities.reduce(
+      (sum, link) => sum + (link.entity?._count?.findings ?? 0),
+      0,
+    );
+
+    return {
+      ...investigation,
+      _count: {
+        entities: investigation.entities.length,
+        evidence: investigation.evidence.length,
+        alerts: investigation.alerts.length,
+        findings: findingsCount,
+      },
+    };
   }
 
   async update(
