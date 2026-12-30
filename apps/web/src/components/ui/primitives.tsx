@@ -96,10 +96,16 @@ export function GlassSelect({
       setOpen(false);
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
+      event.stopPropagation();
       const direction = event.key === 'ArrowDown' ? 1 : -1;
       setFocusIdx((index) => options.length ? (index + direction + options.length) % options.length : -1);
-    } else if (event.key === 'Enter' && focusIdx >= 0 && options[focusIdx]) {
+    } else if ((event.key === 'Home' || event.key === 'End') && options.length) {
       event.preventDefault();
+      event.stopPropagation();
+      setFocusIdx(event.key === 'Home' ? 0 : options.length - 1);
+    } else if ((event.key === 'Enter' || event.key === ' ') && focusIdx >= 0 && options[focusIdx]) {
+      event.preventDefault();
+      event.stopPropagation();
       onChange(options[focusIdx].value);
       setOpen(false);
     }
