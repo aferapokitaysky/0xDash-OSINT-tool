@@ -1724,7 +1724,7 @@ export function OsintWhiteboard({
         const b = geometries[edge.target];
         if (!a || !b) return '';
         const { x1, y1, x2, y2, axis } = bestAnchors(a, b);
-        const path = edgeRoutes[edge.id]?.path ?? bezierPath(x1, y1, x2, y2, axis);
+        const path = bezierPath(x1, y1, x2, y2, axis);
         return `<path d="${path}" fill="none" stroke="#98aee2" stroke-opacity="0.55" stroke-width="1.6"/>`;
       })
       .join('');
@@ -3233,12 +3233,11 @@ export function OsintWhiteboard({
               const b = geometries[edge.target];
               if (!a || !b) return null;
               const { x1, y1, x2, y2, axis } = bestAnchors(a, b);
-              const route = edgeRoutes[edge.id];
-              const d = route?.path ?? bezierPath(x1, y1, x2, y2, axis);
+              const d = bezierPath(x1, y1, x2, y2, axis);
               const isPathEdge = Boolean(highlightedPath?.edgeIds.includes(edge.id));
               const isHighlighted = isPathEdge || selectedSet.has(edge.source) || selectedSet.has(edge.target) || selectedEdgeId === edge.id;
-              const midX = route?.label.x ?? (x1 + x2) / 2;
-              const midY = route?.label.y ?? (y1 + y2) / 2;
+              const midX = (x1 + x2) / 2;
+              const midY = (y1 + y2) / 2;
               return (
                 <g key={edge.id}>
                   {edge.sourceName && <title>{edge.sourceName}</title>}
@@ -3286,7 +3285,7 @@ export function OsintWhiteboard({
                               : 'rgba(220, 224, 235, 0.34)'
                     }
                     strokeWidth={isPathEdge ? 2.6 : isHighlighted ? 2.1 : edge.label === 'inferred_link' ? 1.7 : clusterColorByCard[edge.source] ? 1.65 : 1.45}
-                    strokeDasharray={edge.manual ? '5 4' : edge.label === 'inferred_link' ? '4 4' : undefined}
+                    strokeLinecap="round"
                     markerEnd={isPathEdge ? 'url(#wb-arrow-path)' : isHighlighted ? 'url(#wb-arrow-active)' : 'url(#wb-arrow)'}
                   />
                   {edge.label && (showAllEdgeLabels || isHighlighted || graph.edges.length + manualEdges.length <= 12) && (
