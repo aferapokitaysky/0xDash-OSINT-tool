@@ -2200,7 +2200,7 @@ class OxDashToolkit:
                 undirected[t].append(s)
 
         positions = dict(persistable.get("positions") or {}) if isinstance(persistable.get("positions"), dict) else {}
-        card_w, card_h = 248.0, 118.0
+        card_w, card_h = 248.0, 150.0
         col_gap_x, row_gap_y = 148.0, 128.0
         node_gap_y, node_gap_x = 28.0, 30.0
         start_x, cursor_y = 80.0, 80.0
@@ -2382,10 +2382,17 @@ class OxDashToolkit:
             if not isinstance(x, (int, float)) or not isinstance(y, (int, float)) or not math.isfinite(x) or not math.isfinite(y):
                 continue
             is_map = item in maps
-            width = item.get("w") if isinstance(item.get("w"), (int, float)) and item["w"] > 0 else (300 if is_map else 580 if item.get("kind") in {"ai-report", "analyst-pad"} else card_w)
+            width = item.get("w") if isinstance(item.get("w"), (int, float)) and item["w"] > 0 else (300 if is_map else 580 if item.get("kind") in {"ai-report", "analyst-pad"} else 460 if item.get("kind") == "text-block" else card_w)
             default_height = 225 if is_map else 420 if item.get("kind") in {"ai-report", "analyst-pad", "text-block"} else 400 if item.get("kind") == "info-fact" else card_h
             height = 44 if item.get("collapsed") else item.get("h") if isinstance(item.get("h"), (int, float)) and item["h"] > 0 else default_height
             occupied.append((float(x), float(y), float(width), float(height)))
+
+        for cid, pos in positions.items():
+            if not isinstance(cid, str) or not cid.startswith(("res-bundle-", "map-")) or cid in hidden or not isinstance(pos, dict):
+                continue
+            x, y = pos.get("x"), pos.get("y")
+            if isinstance(x, (int, float)) and isinstance(y, (int, float)) and math.isfinite(x) and math.isfinite(y):
+                occupied.append((float(x), float(y), 344.0 if cid.startswith("res-bundle-") else 300.0, 340.0 if cid.startswith("res-bundle-") else 225.0))
 
         def free_position(pos: dict[str, float]) -> dict[str, float]:
             x, y = pos["x"], pos["y"]
