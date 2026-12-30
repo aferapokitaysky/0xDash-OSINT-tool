@@ -3896,7 +3896,7 @@ export function OsintWhiteboard({
                                     : it.tone === 'violet'
                                       ? 'text-violet-300'
                                       : 'text-zinc-200';
-                          const safeItemHref = it.href && /^(https?:|viber:|skype:)/i.test(it.href) ? it.href : null;
+                          const safeItemHref = it.href && /^https?:\/\//i.test(it.href) ? it.href : null;
                           if (safeItemHref) {
                             const badgeCls =
                               it.tone === 'emerald'

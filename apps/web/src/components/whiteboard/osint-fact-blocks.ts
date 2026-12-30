@@ -100,7 +100,7 @@ function isAlreadyOnGraph(val: string, connectedValues: Set<string>): boolean {
 function safeFactHref(raw: string): string | undefined {
   const s = raw.trim();
   if (!s) return undefined;
-  return /^(https?:|viber:|skype:)/i.test(s) ? s : undefined;
+  return /^https?:\/\//i.test(s) ? s : undefined;
 }
 
 function extractHost(url: string): string | undefined {
@@ -419,7 +419,8 @@ export function extractEntityFactBlocks(
         const st = str(m.status).toUpperCase();
         const note = str(m.note);
         const href = safeFactHref(str(m.url));
-        const domain = str(m.domain) || (href ? extractHost(href) : undefined) || `${plat.toLowerCase()}.com`;
+        if (!href) continue;
+        const domain = str(m.domain) || extractHost(href) || `${plat.toLowerCase()}.com`;
         if (!plat) continue;
         const badge = st === 'FOUND' ? 'Найден' : st === 'MENTIONED' ? 'Упомянут' : 'Открыть';
         const displayVal =

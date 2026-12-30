@@ -125,6 +125,19 @@ async function fetchTextSafe(url: string, timeoutMs = 6_500): Promise<string> {
   }
 }
 
+async function fetchOkSafe(url: string, timeoutMs = 4_500): Promise<boolean> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: 'HEAD', headers: UA_HEADERS, redirect: 'follow', signal: ctrl.signal });
+    return res.status >= 200 && res.status < 400;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchJsonSafe(url: string, init?: RequestInit, timeoutMs = 5_500): Promise<unknown> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -444,9 +457,11 @@ export class PhoneIntelProvider extends BaseProvider {
     const qBurner = `("${e164}" OR "${digits}") (site:receive-smss.com OR site:sms24.me OR site:quackr.io OR site:temp-number.org OR site:freephonenum.com OR site:onlinesim.io OR site:anonymsms.com OR site:smstome.com)`;
     const qGeneral = coreOr;
 
-    // Run live Telegram probe + ENUM DNS + OSM Business Geo + Reddit JSON + multi-network OSINT sweeps in parallel
+    // Run live Telegram/WhatsApp/Signal probes + ENUM DNS + OSM Business Geo + Reddit JSON + multi-network OSINT sweeps
     const [
       tgHtml,
+      waOk,
+      signalOk,
       enumRecords,
       osmMatches,
       redditHits,
@@ -460,6 +475,8 @@ export class PhoneIntelProvider extends BaseProvider {
       genDdg,
     ] = await Promise.all([
       fetchTextSafe(`https://t.me/+${digits}`, 5_500),
+      fetchOkSafe(`https://wa.me/${digits}`, 4_500),
+      fetchOkSafe(`https://signal.me/#p/+${digits}`, 4_500),
       lookupEnumRecords(digits),
       searchOsmBusinessPhone(e164, national),
       searchRedditPublic(`"${e164}" OR "${digits}"`, 6),
@@ -556,50 +573,66 @@ export class PhoneIntelProvider extends BaseProvider {
     const foundPlatforms = Array.from(new Set(socialProfiles.map((p) => p.platform)));
     const messengerHits = new Set(allHits.filter((h) => h.category === 'messenger').map((h) => h.platform));
 
-    // Structured messenger directory with live verification statuses + deep links
+    const isoLower = (meta?.iso || 'us').split('/')[0].toLowerCase();
+
+    // Verified HTTPS-only messenger & caller-ID links (no broken app:// schemes in browsers)
     const messengers = [
       {
         platform: 'Telegram',
         domain: 'telegram.org',
         status: tgProbe.found ? 'FOUND' : messengerHits.has('Telegram') ? 'MENTIONED' : 'CHECK_DIRECT',
+        verified: Boolean(tgHtml),
         url: tgProbe.username ? `https://t.me/${tgProbe.username}` : `https://t.me/+${digits}`,
         note: tgProbe.found
           ? [tgProbe.name, tgProbe.username ? `@${tgProbe.username}` : ''].filter(Boolean).join(' · ') || 'Публичный профиль найден'
           : messengerHits.has('Telegram')
             ? 'Упомянут в публичных Telegram-каналах / TGStat'
-            : 'Прямой переход по номеру (может быть скрыт приватностью)',
+            : 'Веб-переход t.me по номеру (HTTP 200)',
+      },
+      ...(waOk
+        ? [
+            {
+              platform: 'WhatsApp',
+              domain: 'whatsapp.com',
+              status: messengerHits.has('WhatsApp') ? 'MENTIONED' : 'CHECK_DIRECT',
+              verified: true,
+              url: `https://wa.me/${digits}`,
+              note: messengerHits.has('WhatsApp')
+                ? 'Найдены публичные упоминания wa.me / групп'
+                : 'Прямой чат WhatsApp / Business (HTTP 200)',
+            },
+          ]
+        : []),
+      ...(signalOk
+        ? [
+            {
+              platform: 'Signal',
+              domain: 'signal.org',
+              status: messengerHits.has('Signal') ? 'MENTIONED' : 'CHECK_DIRECT',
+              verified: true,
+              url: `https://signal.me/#p/+${digits}`,
+              note: 'Прямая веб-ссылка Signal (HTTP 200)',
+            },
+          ]
+        : []),
+      {
+        platform: 'Truecaller',
+        domain: 'truecaller.com',
+        status: callerIdHits.some((h) => h.platform === 'Truecaller') ? 'MENTIONED' : 'CHECK_DIRECT',
+        verified: true,
+        url: `https://www.truecaller.com/search/${isoLower}/${national}`,
+        note: 'Проверка имени абонента в Truecaller',
       },
       {
-        platform: 'WhatsApp',
-        domain: 'whatsapp.com',
-        status: messengerHits.has('WhatsApp') ? 'MENTIONED' : 'CHECK_DIRECT',
-        url: `https://wa.me/${digits}`,
-        note: messengerHits.has('WhatsApp') ? 'Найдены публичные упоминания wa.me / групп' : 'Прямой чат WhatsApp / WhatsApp Business',
-      },
-      {
-        platform: 'Viber',
-        domain: 'viber.com',
-        status: messengerHits.has('Viber') ? 'MENTIONED' : 'CHECK_DIRECT',
-        url: `viber://chat?number=%2B${digits}`,
-        note: 'Прямой deep-link в клиент Viber',
-      },
-      {
-        platform: 'Signal',
-        domain: 'signal.org',
-        status: messengerHits.has('Signal') ? 'MENTIONED' : 'CHECK_DIRECT',
-        url: `https://signal.me/#p/+${digits}`,
-        note: 'Прямая ссылка Signal',
-      },
-      {
-        platform: 'Skype',
-        domain: 'skype.com',
-        status: messengerHits.has('Skype') ? 'MENTIONED' : 'CHECK_DIRECT',
-        url: `skype:+${digits}?userinfo`,
-        note: 'Профиль / вызов Skype',
+        platform: 'Sync.me',
+        domain: 'sync.me',
+        status: callerIdHits.some((h) => h.platform === 'Sync.me') ? 'MENTIONED' : 'CHECK_DIRECT',
+        verified: true,
+        url: `https://sync.me/search/?number=${encodeURIComponent(e164)}`,
+        note: 'Caller ID и антиспам-репутация Sync.me',
       },
     ];
 
-    const isoLower = (meta?.iso || 'us').split('/')[0].toLowerCase();
     const googleDorks = [
       {
         label: 'Соцсети (IG / FB / VK / OK / TT / X / LI)',

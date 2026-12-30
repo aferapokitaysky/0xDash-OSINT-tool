@@ -166,7 +166,7 @@ test('extractEntityFactBlocks creates Telecom, Messengers & Socials INFO blocks 
           messengers: [
             { platform: 'Telegram', domain: 'telegram.org', status: 'FOUND', url: 'https://t.me/alex_ua', note: 'Alex · @alex_ua' },
             { platform: 'WhatsApp', domain: 'whatsapp.com', status: 'CHECK_DIRECT', url: 'https://wa.me/380689573445', note: 'Direct link' },
-            { platform: 'Viber', domain: 'viber.com', status: 'CHECK_DIRECT', url: 'viber://chat?number=%2B380689573445', note: 'Direct link' },
+            { platform: 'Signal', domain: 'signal.org', status: 'CHECK_DIRECT', url: 'https://signal.me/#p/+380689573445', note: 'Direct link' },
           ],
           found_platforms: ['Telegram', 'Instagram'],
           profiles: [{ platform: 'Instagram', url: 'https://instagram.com/alex_ua', name: '@alex_ua' }],

@@ -246,7 +246,7 @@ export function EntityInspectorDrawer({
       for (const entry of phData.messengers) {
         const m = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
         const rawUrl = typeof m.url === 'string' ? m.url.trim() : '';
-        if (!/^(https?:|viber:|skype:)/i.test(rawUrl)) continue;
+        if (!/^https?:\/\//i.test(rawUrl)) continue;
         messengers.push({
           platform: String(m.platform || 'Messenger'),
           domain: String(m.domain || ''),
