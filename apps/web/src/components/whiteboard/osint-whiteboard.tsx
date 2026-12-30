@@ -682,7 +682,10 @@ export function OsintWhiteboard({
       await api.saveGraph(investigation.id, payload as unknown as Record<string, unknown>);
       lastLocalSaveAtRef.current = Date.now();
       bcRef.current?.ch.postMessage({ type: 'updated', peerId: bcRef.current.peerId });
-      if (saveVersionRef.current === version) setSaveStatus('saved');
+      if (saveVersionRef.current === version) {
+        pendingSaveRef.current = null;
+        setSaveStatus('saved');
+      }
     });
     saveChainRef.current = save.catch(() => {
       if (saveVersionRef.current === version) {
@@ -1683,7 +1686,7 @@ export function OsintWhiteboard({
   }
 
   function exportJson() {
-    const blob = new Blob([JSON.stringify({ investigation, graph, notes, maps: allMaps, manualEdges, strokes }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ investigation, graph: { ...graph, positions }, notes, maps, manualEdges, strokes, hiddenIds, cardColors, cardConfidence, clusters, pinnedIds, zoom, pan }, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
