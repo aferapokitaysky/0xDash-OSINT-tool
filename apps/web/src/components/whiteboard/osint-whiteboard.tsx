@@ -1862,7 +1862,14 @@ export function OsintWhiteboard({
   useEffect(() => {
     function isTyping(target: EventTarget | null): boolean {
       const el = target as HTMLElement | null;
-      return Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable));
+      if (!el) return false;
+      if (el.isContentEditable) return true;
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+      if (el.tagName === 'INPUT') {
+        const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+        return !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color'].includes(type);
+      }
+      return false;
     }
     function onKeyDown(e: KeyboardEvent) {
       if (e.code === 'Space' && !isTyping(e.target)) {
@@ -1918,11 +1925,14 @@ export function OsintWhiteboard({
         return;
       }
       if (mod && e.code === 'KeyY') { e.preventDefault(); redo(); return; }
-      if (mod && e.code === 'KeyA') {
+      if (mod && (e.code === 'KeyA' || e.key.toLowerCase() === 'a' || e.key.toLowerCase() === 'ф')) {
         e.preventDefault();
         e.stopPropagation();
         window.getSelection()?.removeAllRanges();
-        setSelectedIds(Object.keys(geometries));
+        const allIds = Object.keys(geometries);
+        setSelectedIds(allIds);
+        setSelectedEdgeId(null);
+        if (allIds.length > 0) showToast(`Выделено блоков: ${allIds.length}`);
         return;
       }
       if (mod && e.code === 'KeyD') { e.preventDefault(); duplicateSelectedNotes(); return; }
@@ -1961,11 +1971,11 @@ export function OsintWhiteboard({
     function onWindowBlur() {
       setSpacePressed(false);
     }
-    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
     };
@@ -1981,6 +1991,14 @@ export function OsintWhiteboard({
   function onCanvasPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     setContextMenu(null);
     setDropSpawnMenu(null);
+
+    // Blur any previously focused input/textarea when clicking the board so Cmd+A targets blocks
+    const active = document.activeElement as HTMLElement | null;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) {
+      if (!(e.target as HTMLElement | null)?.closest('input, textarea, [contenteditable="true"]')) {
+        active.blur();
+      }
+    }
 
     // Never hijack right-click on cards/edges — let their own onContextMenu fire cleanly
     if (e.button === 2 && e.target !== e.currentTarget) return;
