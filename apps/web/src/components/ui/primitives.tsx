@@ -2,7 +2,7 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
-import { AlertCircle, Check, ChevronDown, Loader2 } from 'lucide-react';
+import { Check, ChevronDown, Inbox, Loader2 } from 'lucide-react';
 import { ApiError } from '@/lib/api';
 
 export const Button = React.forwardRef<
@@ -233,11 +233,11 @@ export function EmptyState({
 }) {
   return (
     <div className="glass-panel flex min-h-56 flex-col items-center justify-center px-6 py-10 text-center">
-      <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.08] bg-[#202024] text-zinc-400">
-        <AlertCircle className="h-5 w-5" />
+      <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--wb-border)] bg-[var(--wb-elevated)] text-[hsl(var(--muted-foreground))]">
+        <Inbox aria-hidden="true" strokeWidth={1.6} className="h-5 w-5" />
       </div>
-      <h2 className="text-base font-semibold text-white">{title}</h2>
-      <p className="mt-1.5 max-w-md text-xs leading-6 text-zinc-400">{description}</p>
+      <h2 className="text-base font-semibold text-[hsl(var(--foreground))]">{title}</h2>
+      <p className="mt-1.5 max-w-md text-xs leading-6 text-[hsl(var(--muted-foreground))]">{description}</p>
       {action && <div className="mt-5">{action}</div>}
     </div>
   );
@@ -269,5 +269,5 @@ export function QueryError({ error, onRetry }: { error: Error; onRetry?: () => v
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn('animate-pulse rounded-xl bg-[#202024]', className)} />;
+  return <div className={cn('animate-pulse rounded-xl bg-[var(--wb-elevated)]', className)} />;
 }
