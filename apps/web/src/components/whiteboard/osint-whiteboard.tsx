@@ -2470,6 +2470,7 @@ export function OsintWhiteboard({
 
   function tidyBoard() {
     pushHistory();
+    const dimensions = Object.fromEntries(Array.from(containerRef.current?.querySelectorAll<HTMLElement>('[data-board-card-id]') ?? []).map((element) => [element.dataset.boardCardId!, { w: element.offsetWidth, h: element.offsetHeight }]));
     const nextPos = computeTidyLayout({
       nodes: graph.nodes,
       edges: [...graph.edges, ...manualEdges],
@@ -2481,12 +2482,12 @@ export function OsintWhiteboard({
         ...notes.filter((note) => note.kind !== 'info-fact').map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
         ...pinnedIds.filter((id) => resolvedPositions[id]).map((id) => [id, resolvedPositions[id]] as const),
       ]),
-      dimensions: Object.fromEntries(Array.from(containerRef.current?.querySelectorAll<HTMLElement>('[data-board-card-id]') ?? []).map((element) => [element.dataset.boardCardId!, { w: element.offsetWidth, h: element.offsetHeight }])),
+      dimensions,
     });
     const mergedPositions = { ...positions, ...nextPos };
     setPositions(mergedPositions);
     const rect = containerRef.current?.getBoundingClientRect();
-    const arranged = Object.entries(nextPos).map(([id, position]) => ({ ...geometries[id], ...position })).filter((card) => card.w && card.h);
+    const arranged = Object.entries(nextPos).map(([id, position]) => ({ ...geometries[id], ...position, ...(dimensions[id] ?? {}) })).filter((card) => card.w && card.h);
     if (rect && arranged.length) {
       const minX = Math.min(...arranged.map((card) => card.x));
       const minY = Math.min(...arranged.map((card) => card.y));
@@ -2604,7 +2605,7 @@ export function OsintWhiteboard({
       return;
     }
     const fixedIds = new Set([...pinnedIds, ...notes.filter((note) => note.kind !== 'info-fact').map((note) => note.id)]);
-    const occupied = Object.values(geometries).filter((card) => fixedIds.has(card.id)).map(({ x, y, w, h }) => ({ x, y, w, h }));
+    const occupied = Object.values(geometries).filter((card) => fixedIds.has(card.id)).map((card) => ({ x: card.x, y: card.y, ...(dimensions[card.id] ?? { w: card.w, h: card.h }) }));
     const adjusted = { ...positions };
     for (const card of Object.values(geometries)) {
       if (fixedIds.has(card.id)) {
@@ -2612,9 +2613,10 @@ export function OsintWhiteboard({
         continue;
       }
       const desired = nextPos[card.id] ?? { x: card.x, y: card.y };
-      const spot = findFreeSpot(desired, card.w, card.h, occupied, 36, 8, 'vertical');
+      const { w, h } = dimensions[card.id] ?? card;
+      const spot = findFreeSpot(desired, w, h, occupied, 36, 8, 'vertical');
       adjusted[card.id] = spot;
-      occupied.push({ ...spot, w: card.w, h: card.h });
+      occupied.push({ ...spot, w, h });
     }
     setPositions(adjusted);
     const rect = containerRef.current?.getBoundingClientRect();

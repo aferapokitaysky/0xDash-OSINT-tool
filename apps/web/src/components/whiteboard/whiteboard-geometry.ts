@@ -590,7 +590,7 @@ export function computeRadialLayout(
     const minimumCircumference = ids.length > 1 ? (halfDiagonal * 2 + 36) / (2 * Math.sin(Math.PI / ids.length)) : 0;
     const radius = Math.max(previousRadius + previousHalfDiagonal + halfDiagonal + 54, minimumCircumference);
     ids.forEach((id, index) => {
-      const angle = -Math.PI / 2 + index * Math.PI * 2 / ids.length;
+      const angle = -Math.PI / 2 + (level - 1) * Math.PI / 2 + index * Math.PI * 2 / ids.length;
       out[id] = { x: Math.round(center.x + Math.cos(angle) * radius - size(id).w / 2), y: Math.round(center.y + Math.sin(angle) * radius - size(id).h / 2) };
     });
     previousRadius = radius;

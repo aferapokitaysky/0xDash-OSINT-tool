@@ -404,6 +404,44 @@ test('радиальная и групповая раскладки учитыв
   }
 });
 
+test('радиальная раскладка не располагает цепочку на одном луче', () => {
+  const ids = ['a', 'b', 'c', 'd', 'e'];
+  const edges = ids.slice(1).map((id, index) => ({ source: ids[index], target: id }));
+  const positions = computeRadialLayout(ids, edges, 'a');
+  assert.ok(new Set(ids.map((id) => positions[id].x)).size > 2);
+  for (const [index, id] of ids.entries()) for (const other of ids.slice(index + 1)) {
+    const a = positions[id], b = positions[other];
+    assert.ok(a.x + CARD_DIMS.entity.w <= b.x || b.x + CARD_DIMS.entity.w <= a.x || a.y + CARD_DIMS.entity.h <= b.y || b.y + CARD_DIMS.entity.h <= a.y);
+  }
+});
+
+test('дерево и компактная сетка учитывают высокие INFO-блоки и закреплённые карточки', () => {
+  const nodes = [{ id: 'a', kind: 'PHONE' }, { id: 'b', kind: 'PHONE' }];
+  const notes = [
+    { id: 'info-a', kind: 'info-fact', sourceEntityId: 'a' },
+    { id: 'info-b', kind: 'info-fact', sourceEntityId: 'b' },
+    { id: 'fixed', kind: 'text-block' },
+    { id: 'hidden', kind: 'info-fact', sourceEntityId: 'a' },
+  ];
+  const dimensions = {
+    a: { w: 244, h: 112 }, b: { w: 244, h: 112 },
+    'info-a': { w: 256, h: 480 }, 'info-b': { w: 256, h: 320 },
+    fixed: { w: 460, h: 350 }, hidden: { w: 256, h: 150 },
+  };
+  const params = { nodes, edges: [{ source: 'a', target: 'b' }], notes, dimensions,
+    resultCards: [], allMaps: [], hiddenIds: ['hidden'], fixedPositions: { fixed: { x: 80, y: 80 } } };
+  for (const layout of [computeTidyLayout(params), computeCascadeTreeLayout({ ...params, orientation: 'vertical' }), computeCascadeTreeLayout({ ...params, orientation: 'horizontal' })]) {
+    assert.deepEqual(layout.fixed, { x: 80, y: 80 });
+    assert.equal(layout.hidden, undefined);
+    const ids = ['a', 'b', 'info-a', 'info-b', 'fixed'];
+    for (const [index, id] of ids.entries()) for (const other of ids.slice(index + 1)) {
+      const a = { ...layout[id], ...dimensions[id] }, b = { ...layout[other], ...dimensions[other] };
+      assert.ok(Number.isFinite(a.x) && Number.isFinite(a.y));
+      assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${id} overlaps ${other}`);
+    }
+  }
+});
+
 test('соседи общего хаба распределяются по нескольким колонкам', () => {
   const nodes = Array.from({ length: 13 }, (_, i) => ({ id: `n${i}`, kind: 'DOMAIN' }));
   const edges = nodes.slice(1).map((node) => ({ source: 'n0', target: node.id }));
