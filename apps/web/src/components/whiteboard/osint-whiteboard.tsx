@@ -3924,6 +3924,8 @@ export function OsintWhiteboard({
                     {isEditing ? (
                       <textarea
                         value={note.body}
+                        autoFocus={isWorkspace}
+                        aria-label={`Текст: ${note.title || 'заметка'}`}
                         placeholder={
                           isAnalystPad
                             ? 'Ваши гипотезы, выводы, чек-лист (- [ ] задача) и ссылки…'
