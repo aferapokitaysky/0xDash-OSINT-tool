@@ -196,3 +196,82 @@ test('extractEntityFactBlocks creates Telecom, Messengers & Socials INFO blocks 
   assert.ok(socBlock.items.some((i) => i.label === 'Площадки' && i.value.includes('Instagram')));
   assert.ok(socBlock.items.some((i) => i.label === 'Связанные ники' && i.value.includes('@alex_ua')));
 });
+
+test('extractEntityFactBlocks creates Crypto, Email & Corporate INFO blocks across all remaining entity types', () => {
+  const cryptoNode = {
+    id: 'n-eth',
+    label: '0x28c6c06298d514db089934071355e5743bf21d60',
+    kind: 'CRYPTO_WALLET',
+    riskScore: 0,
+    results: [
+      {
+        id: 'r-c1',
+        provider: 'crypto-blockchain',
+        status: 'OK',
+        data: {
+          active_chains: ['eth', 'arb'],
+          total_usd: 125430.5,
+          tx_count: 842,
+          labels: ['Binance Hot Wallet'],
+        },
+      },
+      {
+        id: 'r-c2',
+        provider: 'ens-resolver',
+        status: 'OK',
+        data: { ens_name: 'treasury.eth' },
+      },
+    ],
+  };
+  const cryptoBlocks = extractEntityFactBlocks(cryptoNode, new Set());
+  const cBlock = cryptoBlocks.find((b) => b.categoryKey === 'crypto');
+  assert.ok(cBlock, 'Expected Crypto INFO block');
+  assert.ok(cBlock.items.some((i) => i.label === 'Активные сети' && i.value === 'ETH, ARB'));
+  assert.ok(cBlock.items.some((i) => i.label === 'ENS' && i.value === 'treasury.eth'));
+  assert.ok(cBlock.items.some((i) => i.label === 'Метки / Биржи' && i.value.includes('Binance Hot Wallet')));
+
+  const emailNode = {
+    id: 'n-em',
+    label: 'analyst@example.org',
+    kind: 'EMAIL',
+    riskScore: 0,
+    results: [
+      {
+        id: 'r-e1',
+        provider: 'email-intel',
+        status: 'OK',
+        data: { smtp_status: 'exists', smtp_starttls: true, gravatar_found: true },
+      },
+      {
+        id: 'r-e2',
+        provider: 'holehe',
+        status: 'OK',
+        data: { registered_services: ['github', 'twitter', 'spotify'] },
+      },
+    ],
+  };
+  const emailBlocks = extractEntityFactBlocks(emailNode, new Set());
+  const eBlock = emailBlocks.find((b) => b.categoryKey === 'email');
+  assert.ok(eBlock, 'Expected Email INFO block');
+  assert.ok(eBlock.items.some((i) => i.label === 'SMTP проверка' && i.value.includes('250 OK')));
+  assert.ok(eBlock.items.some((i) => i.label === 'Сервисы (регистрации)' && i.value.includes('github')));
+
+  const corpNode = {
+    id: 'n-corp',
+    label: 'ACME Holdings Ltd',
+    kind: 'COMPANY',
+    riskScore: 0,
+    results: [
+      {
+        id: 'r-g1',
+        provider: 'gleif-company',
+        status: 'OK',
+        data: { lei: '5493001KJTIIGC8Y1R12', jurisdiction: 'GB', entity_status: 'ACTIVE' },
+      },
+    ],
+  };
+  const corpBlocks = extractEntityFactBlocks(corpNode, new Set());
+  const gBlock = corpBlocks.find((b) => b.categoryKey === 'corp');
+  assert.ok(gBlock, 'Expected Corporate INFO block');
+  assert.ok(gBlock.items.some((i) => i.label === 'LEI' && i.value === '5493001KJTIIGC8Y1R12'));
+});
