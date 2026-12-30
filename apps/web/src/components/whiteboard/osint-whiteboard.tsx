@@ -482,6 +482,14 @@ export function OsintWhiteboard({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [notifications, setNotifications] = useState<Array<{ id: string; text: string; tone: 'info' | 'loading' | 'success' | 'error'; leaving?: boolean }>>([]);
+  const notificationTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const timers = notificationTimers.current;
+    return () => {
+      timers.forEach(clearTimeout);
+      timers.clear();
+    };
+  }, []);
   const [isMoving, setIsMoving] = useState<boolean>(false);
   const [rawJsonCards, setRawJsonCards] = useState<Record<string, boolean>>({});
   const [showMinimap, setShowMinimap] = useState<boolean>(true);
@@ -533,9 +541,11 @@ export function OsintWhiteboard({
       const id = `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       setNotifications((prev) => [...prev.slice(-3), { id, text, tone }]);
       if (tone !== 'loading' && durationMs > 0) {
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+          notificationTimers.current.delete(id);
           setNotifications((prev) => prev.map((n) => n.id === id ? { ...n, leaving: true } : n));
         }, durationMs);
+        notificationTimers.current.set(id, timer);
       }
       return id;
     },
@@ -543,6 +553,9 @@ export function OsintWhiteboard({
   );
 
   const dismissNotification = useCallback((id: string) => {
+    const timer = notificationTimers.current.get(id);
+    if (timer) clearTimeout(timer);
+    notificationTimers.current.delete(id);
     setNotifications((prev) => prev.map((n) => n.id === id ? { ...n, leaving: true } : n));
   }, []);
 
