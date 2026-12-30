@@ -806,11 +806,8 @@ export function EntityInspectorDrawer({
                     const isFound = m.status === 'FOUND';
                     const isMentioned = m.status === 'MENTIONED';
                     return (
-                      <a
+                      <div
                         key={m.platform}
-                        href={m.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
                         className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 transition ${
                           isFound
                             ? 'border-emerald-500/35 bg-emerald-500/10 hover:border-emerald-400/60'
@@ -819,7 +816,12 @@ export function EntityInspectorDrawer({
                               : 'border-white/[0.08] bg-white/[0.025] hover:border-[#6c8cd5]/45 hover:bg-white/[0.05]'
                         }`}
                       >
-                        <div className="flex min-w-0 items-start gap-2">
+                        <a
+                          href={m.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex min-w-0 flex-1 items-start gap-2"
+                        >
                           <SiteFavicon hostname={m.domain || `${m.platform.toLowerCase()}.com`} size={18} />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
@@ -838,9 +840,29 @@ export function EntityInspectorDrawer({
                             </div>
                             {m.note && <div className="mt-0.5 line-clamp-2 text-[10.5px] text-zinc-400">{m.note}</div>}
                           </div>
+                        </a>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onCopy(m.url, `${m.platform} ссылка`)}
+                            title="Скопировать ссылку"
+                            aria-label={`Скопировать ссылку ${m.platform}`}
+                            className="rounded-md p-1 text-zinc-500 transition hover:bg-white/10 hover:text-white"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                          <a
+                            href={m.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Открыть ссылку"
+                            aria-label={`Открыть ${m.platform}`}
+                            className="rounded-md p-1 text-zinc-500 transition hover:bg-white/10 hover:text-white"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
                         </div>
-                        <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-zinc-500" />
-                      </a>
+                      </div>
                     );
                   })}
                 </div>

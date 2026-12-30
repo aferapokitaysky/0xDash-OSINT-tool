@@ -3907,15 +3907,17 @@ export function OsintWhiteboard({
                                     ? 'bg-violet-500/20 text-violet-300'
                                     : 'bg-white/[0.07] text-zinc-400';
                             return (
-                              <a
+                              <div
                                 key={`${it.label}-${i}`}
-                                href={safeItemHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
                                 onPointerDown={(e) => e.stopPropagation()}
-                                className="group/link flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-white/[0.025] px-2 py-1.5 transition hover:border-[#6c8cd5]/50 hover:bg-white/[0.06]"
+                                className="group/link flex items-center justify-between gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.025] px-2 py-1.5 transition hover:border-[#6c8cd5]/50 hover:bg-white/[0.06]"
                               >
-                                <div className="flex min-w-0 items-center gap-2">
+                                <a
+                                  href={safeItemHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="flex min-w-0 flex-1 items-center gap-2"
+                                >
                                   {it.hostname && <SiteFavicon hostname={it.hostname} size={15} />}
                                   <div className="min-w-0">
                                     <div className="flex items-center gap-1.5">
@@ -3930,9 +3932,32 @@ export function OsintWhiteboard({
                                     </div>
                                     <div className={`truncate font-mono text-[10px] ${toneCls}`}>{it.value}</div>
                                   </div>
+                                </a>
+                                <div className="flex shrink-0 items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      copyText(safeItemHref, `${it.label} ссылка`);
+                                    }}
+                                    title="Скопировать ссылку"
+                                    aria-label={`Скопировать ссылку ${it.label}`}
+                                    className="rounded p-1 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-100"
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                  </button>
+                                  <a
+                                    href={safeItemHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Открыть ссылку"
+                                    aria-label={`Открыть ${it.label}`}
+                                    className="rounded p-1 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-100"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
                                 </div>
-                                <ExternalLink className="h-3 w-3 shrink-0 text-zinc-500 transition group-hover/link:text-zinc-200" />
-                              </a>
+                              </div>
                             );
                           }
                           return (
