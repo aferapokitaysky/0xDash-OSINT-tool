@@ -116,16 +116,20 @@ export function EntityInspectorDrawer({
       ...(Array.isArray(uData.details) ? uData.details : []),
       ...(Array.isArray(dData.profiles) ? dData.profiles : []),
       ...(Array.isArray(pData.github_profiles)
-        ? pData.github_profiles.map((g: any) => ({ platform: 'GitHub', url: g.url, name: g.username, category: 'dev' }))
+        ? pData.github_profiles.map((entry: unknown) => {
+            const g = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+            return { platform: 'GitHub', url: g.url, name: g.username, category: 'dev' };
+          })
         : []),
       ...(Array.isArray(pData.orcid_profiles)
-        ? pData.orcid_profiles.map((o: any) => ({
-            platform: 'ORCID',
-            url: o.url,
-            name: o.name || o.credit_name,
-            bio: Array.isArray(o.institutions) ? o.institutions.join(', ') : undefined,
-            category: 'academic',
-          }))
+        ? pData.orcid_profiles.map((entry: unknown) => {
+            const o = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+            return {
+              platform: 'ORCID', url: o.url, name: o.name || o.credit_name,
+              bio: Array.isArray(o.institutions) ? o.institutions.filter((value): value is string => typeof value === 'string').join(', ') : undefined,
+              category: 'academic',
+            };
+          })
         : []),
       ...(pData.wikipedia?.url
         ? [{ platform: 'Wikipedia', url: pData.wikipedia.url, name: pData.wikipedia.title, bio: pData.wikipedia.extract, category: 'bio' }]
