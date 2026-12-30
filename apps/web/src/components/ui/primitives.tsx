@@ -71,52 +71,56 @@ export function GlassSelect({
 
   useEffect(() => {
     if (!open) return;
-    const currentIdx = options.findIndex((o) => o.value === value);
-    setFocusIdx(currentIdx >= 0 ? currentIdx : 0);
     function onDocClick(e: MouseEvent) {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        setOpen(false);
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setFocusIdx((i) => (options.length ? (i + 1) % options.length : -1));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setFocusIdx((i) => (options.length ? (i - 1 + options.length) % options.length : -1));
-      } else if (e.key === 'Enter') {
-        setFocusIdx((i) => {
-          if (i >= 0 && i < options.length) {
-            e.preventDefault();
-            onChange(options[i].value);
-            setOpen(false);
-          }
-          return i;
-        });
-      }
-    }
     document.addEventListener('mousedown', onDocClick);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDocClick);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open, options, value, onChange]);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [open]);
+
+  useEffect(() => {
+    if (open && focusIdx >= 0) {
+      rootRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[focusIdx]?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [focusIdx, open]);
+
+  function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (!open) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    } else if (event.key === 'Tab') {
+      setOpen(false);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const direction = event.key === 'ArrowDown' ? 1 : -1;
+      setFocusIdx((index) => options.length ? (index + direction + options.length) % options.length : -1);
+    } else if (event.key === 'Enter' && focusIdx >= 0 && options[focusIdx]) {
+      event.preventDefault();
+      onChange(options[focusIdx].value);
+      setOpen(false);
+    }
+  }
 
   const current = options.find((o) => o.value === value);
 
   return (
-    <div ref={rootRef} className={cn('relative', className)}>
+    <div ref={rootRef} className={cn('relative', className)} onKeyDown={handleKeyDown}>
       <button
         type="button"
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (!open) {
+            const selectedIndex = options.findIndex((option) => option.value === value);
+            setFocusIdx(selectedIndex >= 0 ? selectedIndex : 0);
+          }
+          setOpen((previous) => !previous);
+        }}
         className={cn(
-          'flex w-full items-center justify-between gap-2 rounded-lg border text-left outline-none transition-colors',
+          'flex w-full items-center justify-between gap-2 rounded-lg border text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[#6c8cd5] focus-visible:ring-offset-2 focus-visible:ring-offset-[#111113]',
           compact ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-[13px]',
           open
             ? 'border-[#6c8cd5] bg-[#111113] text-white'
