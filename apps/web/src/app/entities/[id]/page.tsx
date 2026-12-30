@@ -1,9 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ExternalLink, FileSearch, Network, RefreshCw, Sparkles, Wifi } from 'lucide-react';
+import { ChevronDown, ExternalLink, FileSearch, Network, RefreshCw, Sparkles, Wifi } from 'lucide-react';
 import { safeHttpUrl } from '@/lib/utils';
 import { api } from '@/lib/api';
 import { useEnrichmentUpdates } from '@/lib/realtime';
@@ -11,9 +12,9 @@ import { Badge, Button, EmptyState, QueryError, SeverityBadge, Skeleton } from '
 
 export default function EntityDossierPage() {
   const params = useParams<{ id: string }>();
-  const router = useRouter();
   const queryClient = useQueryClient();
   const [forceRefresh, setForceRefresh] = useState(false);
+  const [expandedResultId, setExpandedResultId] = useState<string | null>(null);
   const dossier = useQuery({ queryKey: ['entity', params.id], queryFn: () => api.entity(params.id) });
 
   const { updates, connected } = useEnrichmentUpdates(params.id, {
@@ -40,7 +41,7 @@ export default function EntityDossierPage() {
       </div>
     );
   }
-  if (dossier.isError) return <QueryError error={dossier.error} />;
+  if (dossier.isError) return <QueryError error={dossier.error} onRetry={() => void dossier.refetch()} />;
   if (!dossier.data) {
     return <EmptyState title="Сущность недоступна" description="Возможно, запись удалена или к ней нет доступа." />;
   }
@@ -49,15 +50,6 @@ export default function EntityDossierPage() {
 
   return (
     <div className="mx-auto max-w-6xl animate-fade-up space-y-6 pb-12">
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => (window.history.length > 1 ? router.back() : router.push('/entities'))}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#1c1c20] px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-[#27272c] hover:text-white"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" /> Вернуться назад
-        </button>
-      </div>
       <header className="glass-panel flex flex-col justify-between gap-5 p-6 md:flex-row md:items-center">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -106,6 +98,10 @@ export default function EntityDossierPage() {
           </Button>
         </div>
       </header>
+
+      {enrich.isError && (
+        <QueryError error={enrich.error instanceof Error ? enrich.error : new Error('Не удалось запустить обогащение')} />
+      )}
 
       <div className="grid gap-5 lg:grid-cols-[1.35fr_.65fr]">
         <section className="glass-panel p-5">
@@ -160,20 +156,43 @@ export default function EntityDossierPage() {
               {data.results.length === 0 ? (
                 <p className="text-xs text-zinc-500">Результатов пока нет.</p>
               ) : (
-                data.results.map((result) => (
-                  <div
-                    key={result.id}
-                    className="flex items-center justify-between gap-3 border-b border-white/[0.05] pb-3 last:border-0 last:pb-0"
-                  >
-                    <div>
-                      <p className="text-xs font-medium text-zinc-200">{result.provider}</p>
-                      <p className="mt-0.5 font-mono text-[10px] text-zinc-500">
-                        {result.durationMs}ms · {new Date(result.fetchedAt).toLocaleString('ru')}
-                      </p>
+                data.results.map((result) => {
+                  const isOpen = expandedResultId === result.id;
+                  return (
+                    <div
+                      key={result.id}
+                      className="border-b border-white/[0.05] pb-3 last:border-0 last:pb-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setExpandedResultId(isOpen ? null : result.id)}
+                        className="flex w-full items-center justify-between gap-3 text-left"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-zinc-200">{result.provider}</p>
+                          <p className="mt-0.5 font-mono text-[10px] text-zinc-500">
+                            {result.durationMs}ms · {new Date(result.fetchedAt).toLocaleString('ru')}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Badge value={result.status} />
+                          <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                        </div>
+                      </button>
+                      {isOpen && (
+                        <div className="mt-2.5 overflow-x-auto rounded-lg border border-white/[0.07] bg-[#141416] p-2.5">
+                          {result.error ? (
+                            <p className="font-mono text-[11px] text-rose-300">{result.error}</p>
+                          ) : (
+                            <pre className="max-h-60 overflow-auto font-mono text-[10.5px] leading-4 text-zinc-300">
+                              {JSON.stringify(result.data ?? {}, null, 2)}
+                            </pre>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <Badge value={result.status} />
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </section>
@@ -191,7 +210,21 @@ export default function EntityDossierPage() {
                   <div key={relation.id} className="border-l-2 border-white/15 pl-3">
                     <p className="text-xs font-medium text-zinc-200">{relation.relation.replaceAll('_', ' ')}</p>
                     <p className="mt-0.5 font-mono text-[10px] text-zinc-500">
-                      {relation.entity?.value ? `${relation.entity.value} · ` : ''}
+                      {relation.entity?.id && relation.entity?.value ? (
+                        <>
+                          <Link
+                            href={`/entities/${relation.entity.id}`}
+                            className="text-[#98aee2] hover:underline"
+                          >
+                            {relation.entity.value}
+                          </Link>
+                          {' · '}
+                        </>
+                      ) : relation.entity?.value ? (
+                        `${relation.entity.value} · `
+                      ) : (
+                        ''
+                      )}
                       {relation.sourceName} · {Math.round(relation.confidence * 100)}%
                     </p>
                   </div>

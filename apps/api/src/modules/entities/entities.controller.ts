@@ -29,11 +29,17 @@ export class EntitiesController {
 
   @Get()
   @Roles(Role.ADMIN, Role.ANALYST, Role.VIEWER)
-  @ApiOperation({ summary: 'List entities (cross-case registry, or scoped via ?investigationId=)' })
-  findAll(@Req() req: Request, @Query('investigationId') investigationId?: string,
-    @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
-    if (cursor !== undefined || limit !== undefined) {
-      return this.entitiesService.findPage(req.user as any, investigationId, cursor, limit);
+  @ApiOperation({ summary: 'List entities (cross-case registry, or scoped via ?investigationId=&q=&kind=)' })
+  findAll(
+    @Req() req: Request,
+    @Query('investigationId') investigationId?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+    @Query('q') q?: string,
+    @Query('kind') kind?: string,
+  ) {
+    if (cursor !== undefined || limit !== undefined || q !== undefined || kind !== undefined) {
+      return this.entitiesService.findPage(req.user as any, investigationId, cursor, limit, q, kind);
     }
     return this.entitiesService.findAll(req.user as any, investigationId);
   }

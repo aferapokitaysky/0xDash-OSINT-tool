@@ -49,13 +49,37 @@ export class EntitiesService {
     });
   }
 
-  async findPage(user: SessionUser, investigationId?: string, cursor?: string, limit?: string) {
+  async findPage(
+    user: SessionUser,
+    investigationId?: string,
+    cursor?: string,
+    limit?: string,
+    q?: string,
+    kind?: string,
+  ) {
     const take = parseLimit(limit);
+    const cleanQ = q?.trim();
+    const validKind = kind && Object.values(EntityKind).includes(kind as EntityKind) ? (kind as EntityKind) : undefined;
+    const entityFilter: Prisma.EntityWhereInput = {
+      ...(validKind ? { kind: validKind } : {}),
+      ...(cleanQ
+        ? {
+            OR: [
+              { value: { contains: cleanQ, mode: 'insensitive' } },
+              { normalized: { contains: cleanQ.toLowerCase(), mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+
     if (investigationId) {
       if (!(await this.accessControl.canAccessInvestigation(user, investigationId))) {
         throw new ForbiddenException('Access denied to this investigation');
       }
-      const where = { investigationId };
+      const where: Prisma.InvestigationEntityWhereInput = {
+        investigationId,
+        ...(validKind || cleanQ ? { entity: entityFilter } : {}),
+      };
       const [rows, total] = await Promise.all([
         this.prisma.investigationEntity.findMany({
           where, orderBy: [{ addedAt: 'desc' }, { id: 'desc' }], take: take + 1,
@@ -69,7 +93,9 @@ export class EntitiesService {
         ...entity, investigationLink: { notes: link.notes, tags: link.tags, status: link.status, addedAt: link.addedAt },
       })) };
     }
-    const where = this.accessControl.entityAccessWhere(user);
+    const baseWhere = this.accessControl.entityAccessWhere(user);
+    const where: Prisma.EntityWhereInput =
+      validKind || cleanQ ? { AND: [baseWhere, entityFilter] } : baseWhere;
     const [rows, total] = await Promise.all([
       this.prisma.entity.findMany({
         where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: take + 1,

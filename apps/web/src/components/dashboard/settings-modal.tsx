@@ -200,23 +200,26 @@ export function SettingsModal({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-modal-title"
       className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-scale-up flex h-[640px] max-h-[90vh] w-full max-w-4xl overflow-hidden rounded-2xl border border-white/[0.09] bg-[#18181b] shadow-[0_24px_70px_-14px_rgba(0,0,0,0.85)]"
+        className="animate-scale-up flex h-[640px] max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#18181b] shadow-[0_24px_70px_-14px_rgba(0,0,0,0.85)] md:flex-row"
       >
-        {/* Left Navigation Column (matches Screenshots 2–6) */}
-        <aside className="flex w-56 shrink-0 flex-col border-r border-white/[0.07] bg-[#141416] p-3">
-          <div className="flex flex-col items-center border-b border-white/[0.07] pb-4 pt-3">
-            <div className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-[#6c8cd5]/60 bg-[#7e635b] text-2xl font-medium text-white">
+        {/* Left Navigation Column */}
+        <aside className="flex w-full shrink-0 flex-row items-center gap-2 overflow-x-auto border-b border-white/[0.07] bg-[#141416] p-2.5 md:w-56 md:flex-col md:items-stretch md:gap-0 md:overflow-x-visible md:border-b-0 md:border-r md:p-3">
+          <div className="hidden flex-col items-center border-b border-white/[0.07] pb-4 pt-3 md:flex">
+            <div className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-[#6c8cd5]/60 bg-[#7e635b] text-2xl font-medium uppercase text-white">
               {initial}
             </div>
             <p className="mt-2.5 truncate text-xs font-semibold text-zinc-200">{displayName}</p>
           </div>
 
-          <nav className="mt-3 flex-1 space-y-1">
+          <nav className="flex flex-1 flex-row gap-1 md:mt-3 md:flex-col md:space-y-1">
             {navTabs.map((item) => {
               const active = tab === item.id;
               return (
@@ -240,8 +243,8 @@ export function SettingsModal({
 
         {/* Right Content Column */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex h-13 items-center justify-between border-b border-white/[0.07] px-6 py-3.5">
-            <h2 className="text-sm font-semibold text-white">{activeTitle}</h2>
+          <header className="flex h-12 items-center justify-between border-b border-white/[0.07] px-6 py-3">
+            <h2 id="settings-modal-title" className="text-sm font-semibold text-white">{activeTitle}</h2>
             <button
               type="button"
               onClick={onClose}

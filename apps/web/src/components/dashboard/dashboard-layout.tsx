@@ -174,10 +174,31 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
   }, [pathname]);
 
   useEffect(() => {
-    const p = loadUiPrefs();
-    applyUiPrefs(p);
-    setThemeMode(p.theme);
+    const sync = () => {
+      const p = loadUiPrefs();
+      applyUiPrefs(p);
+      setThemeMode(p.theme);
+    };
+    sync();
+    window.addEventListener('osint:prefs-changed', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('osint:prefs-changed', sync);
+      window.removeEventListener('storage', sync);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setProfileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [profileMenuOpen]);
 
   const isBoardPage = /^\/investigations\/[^/]+$/.test(pathname);
   const activeFolder = pathname === '/investigations' ? searchParams.get('folder') : null;
@@ -305,6 +326,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
         <button
           onClick={() => setCollapsed((v) => !v)}
           title={collapsed ? 'Развернуть панель' : 'Свернуть панель'}
+          aria-label={collapsed ? 'Развернуть боковую панель' : 'Свернуть боковую панель'}
           className="hidden lg:flex absolute -right-3 top-1/2 -translate-y-1/2 z-50 h-9 w-5 items-center justify-center rounded-r-md border border-l-0 border-white/[0.08] bg-[#1c1c20] text-zinc-400 transition hover:bg-[#27272c] hover:text-white"
         >
           {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
@@ -313,7 +335,9 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
         {/* Primary nav */}
         <nav className="px-2 py-2.5 space-y-0.5">
           {navItems.map((item) => {
-            const active = pathname === item.href && !activeFolder;
+            const active =
+              (pathname === item.href || (item.href !== '/' && pathname.startsWith(`${item.href}/`))) &&
+              !activeFolder;
             const label = UI_COPY[uiLang][item.key];
             return (
               <Link
@@ -638,6 +662,14 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
                       </div>
                     );
                   })}
+                  {items.length > 12 && (
+                    <Link
+                      href="/investigations"
+                      className="block rounded-lg px-2 py-1 text-[11px] font-medium text-[#98aee2] transition hover:bg-[#202024] hover:text-white"
+                    >
+                      Показать все ({items.length}) →
+                    </Link>
+                  )}
                   {items.length === 0 && (
                     <p className="px-2 py-1 text-[11px] text-zinc-600">Пока нет досок</p>
                   )}
@@ -650,14 +682,19 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
         {/* User profile footer + Popover Menu (matches Screenshot 1) */}
         <div className="relative mt-auto border-t border-white/[0.06] p-2.5">
           {profileMenuOpen && (
-            <div className={cn('wb-select-pop absolute bottom-[calc(100%+8px)] z-50 max-h-[calc(100vh-24px)] overflow-y-auto rounded-2xl border border-white/[0.09] bg-[#1c1c20] p-2 text-xs text-zinc-200 shadow-[0_20px_50px_-12px_rgba(0,0,0,0.85)]', collapsed ? 'left-full ml-2 w-56' : 'left-2 right-2')}>
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setProfileMenuOpen(false)}
+              />
+              <div className={cn('wb-select-pop absolute bottom-[calc(100%+8px)] z-50 max-h-[calc(100vh-24px)] overflow-y-auto rounded-2xl border border-white/[0.09] bg-[#1c1c20] p-2 text-xs text-zinc-200 shadow-[0_20px_50px_-12px_rgba(0,0,0,0.85)]', collapsed ? 'left-full ml-2 w-56' : 'left-2 right-2')}>
               <button
                 type="button"
                 onClick={() => { setProfileMenuOpen(false); setSettingsTab('profile'); setSettingsOpen(true); }}
                 className="flex w-full items-center gap-2.5 rounded-xl p-2 text-left transition hover:bg-[#27272c]"
               >
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#7e635b] text-sm font-medium text-white">
-                  {initials.toLowerCase()}
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#7e635b] text-sm font-medium uppercase text-white">
+                  {initials.toUpperCase()}
                 </div>
                 <div className="min-w-0">
                   <p className="truncate font-semibold text-white">{session.name || 'Admin'}</p>
@@ -715,7 +752,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
                 className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 transition hover:bg-[#27272c]"
               >
                 <HelpCircle className="h-4 w-4 text-zinc-400" />
-                Условия использования
+                Справка и клавиши
               </button>
 
               <div className="my-1.5 h-px bg-white/[0.07]" />
@@ -728,7 +765,8 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
                 <LogOut className="h-4 w-4" />
                 Выйти
               </button>
-            </div>
+              </div>
+            </>
           )}
 
           <button
@@ -741,8 +779,8 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
               collapsed && 'justify-center',
             )}
           >
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#7e635b] text-xs font-medium text-white">
-              {initials.toLowerCase()}
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#7e635b] text-xs font-medium uppercase text-white">
+              {initials.toUpperCase()}
             </div>
             {!collapsed && (
               <div className="min-w-0 flex-1">

@@ -15,6 +15,15 @@ export default function ImportPage() {
   const [error, setError] = useState<string | null>(null);
 
   async function processFile(file: File) {
+    const ext = file.name.toLowerCase();
+    if (!ext.endsWith('.json') && !ext.endsWith('.html') && !ext.endsWith('.htm')) {
+      setError('Поддерживаются только файлы .json, .html и .htm.');
+      return;
+    }
+    if (file.size > 100 * 1024 * 1024) {
+      setError('Размер файла превышает 100 MB.');
+      return;
+    }
     setBusy(true);
     setError(null);
     setStatus(`Обработка ${file.name}…`);
@@ -37,8 +46,12 @@ export default function ImportPage() {
         };
         const idMap: Record<string, string> = {};
 
-        for (const node of rawGraph.nodes ?? []) {
+        const rawNodes = (rawGraph.nodes ?? []).filter((n) => Boolean(n.label));
+        let importedCount = 0;
+        for (const node of rawNodes) {
           if (!node.label) continue;
+          importedCount++;
+          setStatus(`Импорт индикаторов: ${importedCount} / ${rawNodes.length}…`);
           const kind = node.kind || detectEntityKind(node.label) || 'DOMAIN';
           const attached = await api.addEntity(created.id, { kind, value: node.label });
           if (node.id) idMap[node.id] = attached.entity.id;
@@ -157,6 +170,7 @@ export default function ImportPage() {
           disabled={busy}
           onChange={(e) => {
             const f = e.target.files?.[0];
+            e.currentTarget.value = '';
             if (f) void processFile(f);
           }}
         />

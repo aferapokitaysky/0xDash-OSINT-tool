@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff, Lock, Mail, User } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/primitives';
 
 export default function LoginPage() {
   const router = useRouter();
-  const { signIn } = useAuth();
+  const { session, signIn } = useAuth();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -19,6 +19,10 @@ export default function LoginPage() {
   const [requiresTotp, setRequiresTotp] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (session) router.replace('/');
+  }, [session, router]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -72,6 +76,10 @@ export default function LoginPage() {
             <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.09] bg-[#141416] px-3.5 py-2.5 transition focus-within:border-[#6c8cd5] focus-within:ring-1 focus-within:ring-[#6c8cd5]/40">
               <User className="h-4 w-4 shrink-0 text-zinc-500" />
               <input
+                id="login-display-name"
+                name="displayName"
+                autoComplete="name"
+                aria-label="Имя пользователя"
                 className="w-full bg-transparent text-sm text-zinc-100 outline-none placeholder:text-zinc-500"
                 placeholder="Имя пользователя"
                 value={displayName}
@@ -84,6 +92,10 @@ export default function LoginPage() {
           <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.09] bg-[#141416] px-3.5 py-2.5 transition focus-within:border-[#6c8cd5] focus-within:ring-1 focus-within:ring-[#6c8cd5]/40">
             <Mail className="h-4 w-4 shrink-0 text-zinc-500" />
             <input
+              id="login-email"
+              name="email"
+              autoComplete="email"
+              aria-label="Email"
               className="w-full bg-transparent text-sm text-zinc-100 outline-none placeholder:text-zinc-500"
               type="email"
               placeholder="Email"
@@ -96,6 +108,10 @@ export default function LoginPage() {
           <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.09] bg-[#141416] px-3.5 py-2.5 transition focus-within:border-[#6c8cd5] focus-within:ring-1 focus-within:ring-[#6c8cd5]/40">
             <Lock className="h-4 w-4 shrink-0 text-zinc-500" />
             <input
+              id="login-password"
+              name="password"
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              aria-label="Пароль"
               className="w-full bg-transparent text-sm text-zinc-100 outline-none placeholder:text-zinc-500"
               type={showPassword ? 'text' : 'password'}
               minLength={8}
@@ -107,7 +123,7 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={() => setShowPassword((v) => !v)}
-              tabIndex={-1}
+              aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
               title={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
               className="shrink-0 text-zinc-500 transition hover:text-zinc-200"
             >
@@ -117,6 +133,10 @@ export default function LoginPage() {
 
           {requiresTotp && (
             <input
+              id="login-totp"
+              name="totpCode"
+              autoComplete="one-time-code"
+              aria-label="Код 2FA"
               className="field text-center font-mono tracking-[0.45em]"
               type="text"
               inputMode="numeric"
