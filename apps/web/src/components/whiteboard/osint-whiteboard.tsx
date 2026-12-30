@@ -74,7 +74,6 @@ import {
   Filter,
 } from 'lucide-react';
 import { findPotentialEntityDuplicates, findRepeatedResultFields, suggestBoardLinks } from './board-link-suggestions';
-import { routeBoardEdges } from './board-edge-routing';
 import { Whiteboard3DModal } from './whiteboard-3d';
 import { GeoMapCard } from './geo-map-card';
 import { GlobalGeoMapModal } from './global-geo-map';
@@ -117,6 +116,7 @@ import {
   computeClusterLayout,
   computeDegreeCentrality,
   computeRadialLayout,
+  computeSmoothBezierEdges,
   computeTidyLayout,
   draftBezierFromHandle,
   extractCoords,
@@ -496,7 +496,6 @@ export function OsintWhiteboard({
   }, []);
   const [isMoving, setIsMoving] = useState<boolean>(false);
   const [draggingCardIds, setDraggingCardIds] = useState<string[]>([]);
-  const lastEdgeRoutesRef = useRef<ReturnType<typeof routeBoardEdges>>({});
   const [rawJsonCards, setRawJsonCards] = useState<Record<string, boolean>>({});
   const [showMinimap, setShowMinimap] = useState<boolean>(true);
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
@@ -1085,26 +1084,10 @@ export function OsintWhiteboard({
   }, [graph.edges, resultCards, allMaps, manualEdges, geometries, appliedLayoutFlow]);
 
   // Keep orthogonal A* routes rock-solid on clicks & panning; only bypass A* for edges attached to actively dragged cards
-  const edgeRoutes = useMemo<ReturnType<typeof routeBoardEdges>>(() => {
-    if (draggingCardIds.length > 0) {
-      const dragSet = new Set(draggingCardIds);
-      const kept: ReturnType<typeof routeBoardEdges> = {};
-      for (const edge of allEdges) {
-        if (!dragSet.has(edge.source) && !dragSet.has(edge.target) && lastEdgeRoutesRef.current[edge.id]) {
-          kept[edge.id] = lastEdgeRoutesRef.current[edge.id];
-        }
-      }
-      return kept;
-    }
-    const computed = routeBoardEdges(allEdges, geometries, appliedLayoutFlow);
-    return computed;
-  }, [allEdges, geometries, appliedLayoutFlow, draggingCardIds]);
-
-  useEffect(() => {
-    if (draggingCardIds.length === 0) {
-      lastEdgeRoutesRef.current = edgeRoutes;
-    }
-  }, [edgeRoutes, draggingCardIds.length]);
+  const smoothEdges = useMemo(
+    () => computeSmoothBezierEdges(allEdges, geometries, appliedLayoutFlow),
+    [allEdges, geometries, appliedLayoutFlow],
+  );
 
   // Mutations
   const addEntityMut = useMutation({
@@ -1723,8 +1706,8 @@ export function OsintWhiteboard({
         const a = geometries[edge.source];
         const b = geometries[edge.target];
         if (!a || !b) return '';
-        const { x1, y1, x2, y2, axis } = bestAnchors(a, b);
-        const path = bezierPath(x1, y1, x2, y2, axis);
+        const { x1, y1, x2, y2, axis } = bestAnchors(a, b, 3, appliedLayoutFlow);
+        const path = smoothEdges[edge.id]?.path ?? bezierPath(x1, y1, x2, y2, axis);
         return `<path d="${path}" fill="none" stroke="#98aee2" stroke-opacity="0.55" stroke-width="1.6"/>`;
       })
       .join('');
@@ -2495,7 +2478,7 @@ export function OsintWhiteboard({
       notes,
       hiddenIds,
       fixedPositions: Object.fromEntries([
-        ...notes.map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
+        ...notes.filter((note) => note.kind !== 'info-fact').map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
         ...pinnedIds.filter((id) => resolvedPositions[id]).map((id) => [id, resolvedPositions[id]] as const),
       ]),
       dimensions: Object.fromEntries(Array.from(containerRef.current?.querySelectorAll<HTMLElement>('[data-board-card-id]') ?? []).map((element) => [element.dataset.boardCardId!, { w: element.offsetWidth, h: element.offsetHeight }])),
@@ -2545,7 +2528,7 @@ export function OsintWhiteboard({
       rootId: rootEntityId,
       orientation,
       fixedPositions: Object.fromEntries([
-        ...notes.map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
+        ...notes.filter((note) => note.kind !== 'info-fact').map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
         ...pinnedIds.filter((id) => resolvedPositions[id]).map((id) => [id, resolvedPositions[id]] as const),
       ]),
       dimensions,
@@ -2620,7 +2603,7 @@ export function OsintWhiteboard({
     } else {
       return;
     }
-    const fixedIds = new Set([...pinnedIds, ...notes.map((note) => note.id)]);
+    const fixedIds = new Set([...pinnedIds, ...notes.filter((note) => note.kind !== 'info-fact').map((note) => note.id)]);
     const occupied = Object.values(geometries).filter((card) => fixedIds.has(card.id)).map(({ x, y, w, h }) => ({ x, y, w, h }));
     const adjusted = { ...positions };
     for (const card of Object.values(geometries)) {
@@ -3232,12 +3215,13 @@ export function OsintWhiteboard({
               const a = geometries[edge.source];
               const b = geometries[edge.target];
               if (!a || !b) return null;
-              const { x1, y1, x2, y2, axis } = bestAnchors(a, b);
-              const d = bezierPath(x1, y1, x2, y2, axis);
+              const { x1, y1, x2, y2, axis } = bestAnchors(a, b, 3, appliedLayoutFlow);
+              const smooth = smoothEdges[edge.id];
+              const d = smooth?.path ?? bezierPath(x1, y1, x2, y2, axis);
               const isPathEdge = Boolean(highlightedPath?.edgeIds.includes(edge.id));
               const isHighlighted = isPathEdge || selectedSet.has(edge.source) || selectedSet.has(edge.target) || selectedEdgeId === edge.id;
-              const midX = (x1 + x2) / 2;
-              const midY = (y1 + y2) / 2;
+              const midX = smooth?.labelX ?? (x1 + x2) / 2;
+              const midY = smooth?.labelY ?? (y1 + y2) / 2;
               return (
                 <g key={edge.id}>
                   {edge.sourceName && <title>{edge.sourceName}</title>}
