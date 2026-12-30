@@ -4429,8 +4429,8 @@ export function OsintWhiteboard({
                   </span>
                   <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxConfidenceOpen ? 'rotate-180' : ''}`} />
                 </button>
-                {ctxConfidenceOpen && (
-                  <div className="wb-select-pop mb-1.5 mt-1 space-y-0.5 rounded-lg bg-[#141416] p-1">
+                <div className={`wb-collapse ${ctxConfidenceOpen ? 'is-open' : ''}`} aria-hidden={!ctxConfidenceOpen}>
+                  <div className="mb-1.5 mt-1 space-y-0.5 rounded-lg bg-[#141416] p-1">
                     {CONFIDENCE_LEVELS.map((lvl) => (
                       <button
                         key={lvl.value}
@@ -4443,7 +4443,7 @@ export function OsintWhiteboard({
                       </button>
                     ))}
                   </div>
-                )}
+                </div>
 
                 {/* Сделать кластер */}
                 <button
@@ -4458,8 +4458,8 @@ export function OsintWhiteboard({
                   </span>
                   <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxClusterOpen ? 'rotate-180' : ''}`} />
                 </button>
-                {ctxClusterOpen && (
-                  <div className="wb-select-pop mb-1.5 mt-1.5 space-y-2.5 rounded-xl border border-white/[0.08] bg-[#141416] p-2.5">
+                <div className={`wb-collapse ${ctxClusterOpen ? 'is-open' : ''}`} aria-hidden={!ctxClusterOpen}>
+                  <div className="mb-1.5 mt-1.5 space-y-2.5 rounded-xl border border-white/[0.08] bg-[#141416] p-2.5">
                     <input
                       value={clusterNameDraft}
                       onChange={(e) => setClusterNameDraft(e.target.value)}
@@ -4488,7 +4488,7 @@ export function OsintWhiteboard({
                       Создать кластер
                     </button>
                   </div>
-                )}
+                </div>
 
                 {/* OSINT-запросы (Query Builder) */}
                 {targetNode && (
