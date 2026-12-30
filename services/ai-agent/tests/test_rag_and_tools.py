@@ -301,6 +301,7 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             "web_search_osint",
             "fetch_webpage_osint",
             "cleanup_board",
+            "investigate_entity_deep",
         }
         names = {t["name"] for t in GEMINI_TOOL_DECLARATIONS}
         self.assertEqual(names, expected_names)

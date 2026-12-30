@@ -218,7 +218,7 @@ export class WalletMonitorService {
       return { transactionEntityId: transactionEntity.id, participants: participantIds.size, edges: graph.edges.length, omitted: graph.omitted };
     }, { timeout: 30_000 });
     try {
-      if (this.events?.server) this.events.emitToRoom(`investigation:${investigationId}`, 'board.updated', { investigationId, reason: 'wallet.transaction', at: new Date().toISOString() });
+      if (this.events?.server) this.events.emitToRoom(`investigation:${investigationId}`, 'board.updated', { investigationId, reason: 'wallet.transaction', at: Date.now() });
     } catch (error) {
       this.logger.warn(`Не удалось отправить событие доски: ${error instanceof Error ? error.message : String(error)}`);
     }

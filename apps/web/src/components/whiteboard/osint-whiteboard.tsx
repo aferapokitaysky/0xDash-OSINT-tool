@@ -584,6 +584,14 @@ export function OsintWhiteboard({
     [investigation.id, queryClient, onRefresh, showToast],
   );
 
+  const handleAiBoardMutated = useCallback(() => {
+    void pullFreshGraphFromServer({ silent: false });
+  }, [pullFreshGraphFromServer]);
+
+  const handleAiLiveSync = useCallback(() => {
+    void pullFreshGraphFromServer({ silent: true });
+  }, [pullFreshGraphFromServer]);
+
   useBoardLiveUpdates(investigation.id, boardEntityIds, {
     onProviderCompleted: () => {
       if (liveRefreshTimerRef.current) window.clearTimeout(liveRefreshTimerRef.current);
@@ -712,6 +720,7 @@ export function OsintWhiteboard({
 
   // Sync server-mutated overlay (e.g. notes, clusters, manualEdges, positions created by AI agent)
   const syncOverlayFromServer = useCallback((fresh: InvestigationGraph) => {
+    const pendingNotes = pendingSaveRef.current?.notes;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -719,7 +728,20 @@ export function OsintWhiteboard({
     pendingSaveRef.current = null;
     const extra = fresh as InvestigationGraph & { pinnedIds?: string[]; dismissedLinkKeys?: string[] };
     setPositions((prev) => ({ ...prev, ...(fresh.positions ?? {}) }));
-    setNotes(fresh.notes ?? []);
+    if (pendingNotes && pendingNotes.length > 0) {
+      // Preserve in-flight local edits (e.g. user typing in analyst-pad) while merging new AI notes from server
+      const serverNotes = fresh.notes ?? [];
+      const localPadById = new Map(
+        pendingNotes.filter((n) => n.kind === 'analyst-pad').map((n) => [n.id, n]),
+      );
+      const merged = serverNotes.map((sn) => localPadById.get(sn.id) ?? sn);
+      for (const [id, pad] of Array.from(localPadById.entries())) {
+        if (!merged.some((m) => m.id === id)) merged.push(pad);
+      }
+      setNotes(merged);
+    } else {
+      setNotes(fresh.notes ?? []);
+    }
     setMaps(fresh.maps ?? []);
     setManualEdges(fresh.manualEdges ?? []);
     setHiddenIds(fresh.hiddenIds ?? []);
@@ -730,6 +752,13 @@ export function OsintWhiteboard({
     if (extra.pinnedIds) setPinnedIds(extra.pinnedIds);
     if (extra.dismissedLinkKeys) setDismissedSuggestions(extra.dismissedLinkKeys);
     if (fresh.snapshots) setSavedSnapshots(fresh.snapshots);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (liveRefreshTimerRef.current) clearTimeout(liveRefreshTimerRef.current);
+      if (boardSyncTimerRef.current) clearTimeout(boardSyncTimerRef.current);
+    };
   }, []);
 
   const undo = useCallback(() => {
@@ -2556,12 +2585,8 @@ export function OsintWhiteboard({
           saveImmediately({ notes: nextNotes, positions: nextPositions });
           showToast('Создан AI-журнал справа от графа (дальнейшие итерации будут дописываться сюда)', 'success');
         }}
-        onBoardMutated={() => {
-          void pullFreshGraphFromServer({ silent: false });
-        }}
-        onLiveSync={() => {
-          void pullFreshGraphFromServer({ silent: true });
-        }}
+        onBoardMutated={handleAiBoardMutated}
+        onLiveSync={handleAiLiveSync}
         onClose={() => setAiOpen(false)}
       />
 
@@ -5576,7 +5601,7 @@ export function OsintWhiteboard({
       {cryptoTraceEntity && (
         <CryptoTraceModal
           investigationId={investigation.id}
-          entity={cryptoTraceEntity}
+          entity={graph.nodes.find((n) => n.id === cryptoTraceEntity.id) ?? cryptoTraceEntity}
           onBoardMutated={onRefresh}
           onClose={() => setCryptoTraceEntity(null)}
         />

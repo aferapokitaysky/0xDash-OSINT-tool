@@ -579,37 +579,33 @@ export function AiAnalystModal({
     onSuccess: (data) => {
       const nextInteraction = data.interactionId || interactionId;
       if (data.interactionId) setInteractionId(data.interactionId);
-      setMessages((prev) => {
-        const next: ChatMessage[] = [
-          ...prev,
-          {
-            id: `ai-${Date.now()}`,
-            role: 'assistant',
-            text: data.summary,
-            result: data,
-            createdAt: data.generatedAt || new Date().toISOString(),
-          },
-        ];
-        persistChatToDb(next, nextInteraction);
-        return next;
-      });
+      const next: ChatMessage[] = [
+        ...messages,
+        {
+          id: `ai-${Date.now()}`,
+          role: 'assistant',
+          text: data.summary,
+          result: data,
+          createdAt: data.generatedAt || new Date().toISOString(),
+        },
+      ];
+      setMessages(next);
+      persistChatToDb(next, nextInteraction);
       if (data.boardMutated) onBoardMutated?.();
     },
     onError: (err) => {
-      setMessages((prev) => {
-        const next: ChatMessage[] = [
-          ...prev,
-          {
-            id: `err-${Date.now()}`,
-            role: 'assistant',
-            text: '',
-            error: err instanceof Error ? err.message : 'Не удалось выполнить запрос к AI-ассистенту',
-            createdAt: new Date().toISOString(),
-          },
-        ];
-        persistChatToDb(next, interactionId);
-        return next;
-      });
+      const next: ChatMessage[] = [
+        ...messages,
+        {
+          id: `err-${Date.now()}`,
+          role: 'assistant',
+          text: '',
+          error: err instanceof Error ? err.message : 'Не удалось выполнить запрос к AI-ассистенту',
+          createdAt: new Date().toISOString(),
+        },
+      ];
+      setMessages(next);
+      persistChatToDb(next, interactionId);
       // Refresh board in case the agent already created entities/clusters before failing
       onBoardMutated?.();
     },
@@ -628,20 +624,18 @@ export function AiAnalystModal({
     const clean = (textOverride ?? draft).trim();
     if (!clean || sendMut.isPending || neitherConfigured || !selectedProviderConfigured) return;
     const currentPins = [...pinnedItems];
-    setMessages((prev) => {
-      const next: ChatMessage[] = [
-        ...prev,
-        {
-          id: `usr-${Date.now()}`,
-          role: 'user',
-          text: clean,
-          pinned: currentPins,
-          createdAt: new Date().toISOString(),
-        },
-      ];
-      persistChatToDb(next, interactionId);
-      return next;
-    });
+    const next: ChatMessage[] = [
+      ...messages,
+      {
+        id: `usr-${Date.now()}`,
+        role: 'user',
+        text: clean,
+        pinned: currentPins,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    setMessages(next);
+    persistChatToDb(next, interactionId);
     if (!textOverride) setDraft('');
     setPickerOpen(false);
     setModelMenuOpen(false);

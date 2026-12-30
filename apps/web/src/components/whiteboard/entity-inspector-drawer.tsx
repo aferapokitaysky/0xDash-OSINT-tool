@@ -281,9 +281,12 @@ export function EntityInspectorDrawer({
   async function saveNotesEdit() {
     if (!onUpdateEntity) return;
     setSavingNotes(true);
+    setEditError(null);
     try {
       await onUpdateEntity(node.id, { notes: notesDraft.trim() || null });
       setEditingNotes(false);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Не удалось сохранить заметку');
     } finally {
       setSavingNotes(false);
     }

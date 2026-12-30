@@ -563,6 +563,29 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
             "required": [],
         },
     },
+    {
+        "type": "function",
+        "name": "investigate_entity_deep",
+        "description": (
+            "High-leverage 1-call deep OSINT sweep on a single entity: inspects current dossier, "
+            "automatically runs the highest-signal free providers for its entity kind (skipping already-run ones), "
+            "runs hidden-link graph correlation, and returns the updated evidence bundle ready for synthesis."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "entity_id": {
+                    "type": "string",
+                    "description": "UUID of the entity on the board to deeply investigate.",
+                },
+                "force_refresh": {
+                    "type": "boolean",
+                    "description": "Re-run providers even if recent results exist. Default false.",
+                },
+            },
+            "required": ["entity_id"],
+        },
+    },
 ]
 
 
@@ -1733,6 +1756,69 @@ class OxDashToolkit:
             self.board_mutated = True
         return {"ok": True, "dryRun": bool(dry_run), "cleanup": res}
 
+    async def investigate_entity_deep(
+        self,
+        entity_id: str,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        safe_eid = validate_safe_id(entity_id, "entity_id")
+        dossier = await self.get_entity_dossier(safe_eid)
+        kind = str(dossier.get("kind") or "").upper()
+        existing_ok = {
+            str(r.get("provider"))
+            for r in (dossier.get("results") or [])
+            if isinstance(r, dict) and r.get("status") == "OK"
+        }
+
+        recommended_by_kind: dict[str, list[str]] = {
+            "DOMAIN": [
+                "dns", "whois", "rdap-whois", "crtsh-history", "http-headers",
+                "web-tech-trackers", "favicon-hash", "js-endpoint-miner", "breach-databases-all",
+            ],
+            "IP": [
+                "ip-geo", "bgp-asn", "shodan", "reverse-ip-otx",
+                "vpn-proxy-tor", "dnsbl-blacklist", "threat-intel", "ssl-cert",
+            ],
+            "EMAIL": ["email-intel", "breach-databases-all", "github-email-leak", "pgp-keyserver"],
+            "USERNAME": ["username-osint", "telegram-public", "breach-databases-all"],
+            "SOCIAL_PROFILE": ["username-osint", "telegram-public"],
+            "PHONE": ["phone-intel", "breach-databases-all"],
+            "PERSON": ["person-public-intel", "opensanctions-corp"],
+            "COMPANY": ["opensanctions-corp", "gleif-company", "sec-edgar"],
+            "CRYPTO_WALLET": ["crypto-blockchain", "crypto-contract", "ens-resolver"],
+            "URL": ["http-headers", "web-tech-trackers", "js-endpoint-miner", "wayback-urls"],
+        }
+        wanted = recommended_by_kind.get(kind, [])
+        to_run = wanted if force_refresh else [p for p in wanted if p not in existing_ok]
+
+        enrichment_res: dict[str, Any] | None = None
+        if to_run:
+            enrichment_res = await self.run_osint_enrichment(
+                entity_id=safe_eid,
+                providers=to_run,
+                force_refresh=force_refresh,
+            )
+
+        corr_res: dict[str, Any] | None = None
+        try:
+            corr_res = await self.correlate_hidden_links()
+        except Exception:  # noqa: BLE001
+            corr_res = None
+
+        updated = await self.get_entity_dossier(safe_eid)
+        return {
+            "ok": True,
+            "entityId": safe_eid,
+            "kind": kind,
+            "value": updated.get("value"),
+            "providersExecuted": to_run,
+            "enrichment": enrichment_res,
+            "correlations": corr_res,
+            "findingsCount": len(updated.get("findings") or []),
+            "resultsCount": len(updated.get("results") or []),
+            "dossier": updated,
+        }
+
     # ------------------------------------------------------------------
     # Dispatcher & action trace recorder
     # ------------------------------------------------------------------
@@ -1807,6 +1893,9 @@ class OxDashToolkit:
                 f"{mode} board junk: {c.get('deduplicatedResults', 0)} dupes, "
                 f"{c.get('removedFailedResults', 0)} failed, {c.get('prunedGraphKeys', 0)} ghosts"
             )
+        if name == "investigate_entity_deep":
+            provs = result.get("providersExecuted") or []
+            return f"Deep OSINT sweep on {result.get('value') or arguments.get('entity_id')}: ran {len(provs)} providers, {result.get('findingsCount', 0)} findings"
         return f"Executed {name}"
 
     async def execute_tool(
@@ -1842,6 +1931,7 @@ class OxDashToolkit:
             "web_search_osint": self.web_search_osint,
             "fetch_webpage_osint": self.fetch_webpage_osint,
             "cleanup_board": self.cleanup_board,
+            "investigate_entity_deep": self.investigate_entity_deep,
         }
 
         handler = dispatch.get(name)

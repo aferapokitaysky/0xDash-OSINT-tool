@@ -146,9 +146,10 @@ class AgentRequest(BaseModel):
     provider: Literal["gemini", "ollama", "auto"] = "auto"
     model: str | None = Field(default=None, max_length=80, pattern=_SAFE_MODEL_PATTERN)
     language: Literal["ru", "en"] = "ru"
-    maxIterations: int = Field(default=10, ge=1, le=16)
+    maxIterations: int = Field(default=12, ge=1, le=16)
     previousInteractionId: str | None = Field(default=None, max_length=200)
     boardState: dict[str, Any] | None = None
+    chatHistory: list[dict[str, Any]] | None = None
 
 
 class RagQueryRequest(BaseModel):
@@ -335,6 +336,7 @@ async def agent_run(
             model=req.model or cfg["geminiModel"],
             previous_interaction_id=req.previousInteractionId,
             board_context=req.boardState,
+            chat_history=req.chatHistory,
         )
     except HTTPException:
         raise

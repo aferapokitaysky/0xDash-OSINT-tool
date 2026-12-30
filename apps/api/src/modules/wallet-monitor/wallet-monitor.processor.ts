@@ -122,7 +122,7 @@ export class WalletMonitorProcessor extends WorkerHost implements OnModuleInit {
             description: `Обнаружено новых записей: ${inserted.count}. Кошелёк: ${current.address}`,
             severity: 'INFO', payload: { monitorId: id, count: inserted.count, source: stream },
           } });
-        });
+        }, { timeout: 25_000 });
         scanGuard = null;
         if (stale) return;
         if (alert && this.events.server) {

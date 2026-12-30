@@ -373,6 +373,79 @@ async def _call_generate_content_resilient(
     raise RuntimeError("Gemini generate_content failed with no response")
 
 
+def _build_thinking_config(model: str) -> Any | None:
+    """Enable Gemini 2.5 reasoning budget so the OSINT copilot performs deep cross-entity analysis."""
+    if genai_types is None or not hasattr(genai_types, "ThinkingConfig"):
+        return None
+    lower = (model or "").lower()
+    if "2.5" in lower and "lite" not in lower:
+        try:
+            return genai_types.ThinkingConfig(thinking_budget=4096)
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _build_partial_quota_json(toolkit: OxDashToolkit, language: str) -> str:
+    done_lines = "\n".join(
+        f"- {a.get('summary') or a.get('tool')}"
+        for a in toolkit.actions
+        if a.get("ok")
+    )
+    if language.lower().startswith("ru"):
+        partial_summary = (
+            f"Выполнил {len(toolkit.actions)} шаг(ов) и обновил доску, но далее Google Gemini API "
+            "временно ограничил частоту запросов (HTTP 429). Все созданные блоки, связи и кластеры уже сохранены на доске — "
+            "подождите 30 секунд и попросите продолжить, если нужно углубить анализ."
+        )
+        partial_md = f"## Выполненные действия до лимита API\n\n{done_lines or '- Изменения применены на доске.'}"
+    else:
+        partial_summary = (
+            f"Completed {len(toolkit.actions)} step(s) and updated the board before Google Gemini API "
+            "rate limit (HTTP 429) paused further turns. All created blocks, links, and clusters are saved on the board."
+        )
+        partial_md = f"## Actions completed before API rate limit\n\n{done_lines or '- Board changes saved.'}"
+    return json.dumps(
+        {
+            "summary": partial_summary,
+            "hypotheses": [],
+            "contradictions": [],
+            "nextSteps": [
+                "Продолжить расследование по новым карточкам на доске"
+                if language.lower().startswith("ru")
+                else "Continue investigating the newly created board cards"
+            ],
+            "reportMarkdown": partial_md,
+        },
+        ensure_ascii=False,
+    )
+
+
+async def _execute_tool_batch(
+    toolkit: OxDashToolkit,
+    iteration: int,
+    calls: list[tuple[str, dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Run independent read/enrichment tools in parallel while keeping board-mutating tools sequential."""
+    from app.tools import MUTATING_TOOLS
+
+    if len(calls) <= 1:
+        return [await toolkit.execute_tool(iteration, name, args) for name, args in calls]
+
+    all_safe_parallel = all(name not in MUTATING_TOOLS for name, _ in calls)
+    if all_safe_parallel:
+        return list(
+            await asyncio.gather(
+                *(toolkit.execute_tool(iteration, name, args) for name, args in calls)
+            )
+        )
+
+    results: list[dict[str, Any]] = []
+    for name, args in calls:
+        results.append(await toolkit.execute_tool(iteration, name, args))
+    return results
+
+
 async def _run_generate_content_tool_loop(
     *,
     gemini_api_key: str,
@@ -382,8 +455,9 @@ async def _run_generate_content_tool_loop(
     capped_iterations: int,
     toolkit: OxDashToolkit,
     language: str = "ru",
+    chat_history: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
-    """Multi-step autonomous loop via `client.models.generate_content` on v1beta."""
+    """Multi-step autonomous loop via `client.models.generate_content` on v1beta with full chat memory & thinking."""
     v1beta_client = genai.Client(
         api_key=gemini_api_key,
         http_options=genai_types.HttpOptions(api_version="v1beta"),
@@ -396,14 +470,31 @@ async def _run_generate_content_tool_loop(
         )
         for t in GEMINI_TOOL_DECLARATIONS
     ]
-    tool_cfg = genai_types.GenerateContentConfig(
-        system_instruction=system_instruction,
-        tools=[genai_types.Tool(function_declarations=declarations)],
-        temperature=0.45,
-    )
-    contents: list[Any] = [
-        genai_types.Content(role="user", parts=[genai_types.Part.from_text(text=str(user_input))])
-    ]
+
+    def _make_cfg(target_model: str, sys_instr: str, with_tools: bool = True) -> Any:
+        kwargs: dict[str, Any] = {
+            "system_instruction": sys_instr,
+            "temperature": 0.35,
+            "max_output_tokens": 8192,
+        }
+        if with_tools:
+            kwargs["tools"] = [genai_types.Tool(function_declarations=declarations)]
+        thinking = _build_thinking_config(target_model)
+        if thinking is not None:
+            kwargs["thinking_config"] = thinking
+        return genai_types.GenerateContentConfig(**kwargs)
+
+    # Hydrate multi-turn conversation memory so the agent never repeats itself or forgets prior turns
+    contents: list[Any] = []
+    if chat_history:
+        for item in chat_history[-10:]:
+            if not isinstance(item, dict):
+                continue
+            role = "model" if item.get("role") == "assistant" else "user"
+            txt = str(item.get("text") or "").strip()[:1400]
+            if txt:
+                contents.append(genai_types.Content(role=role, parts=[genai_types.Part.from_text(text=txt)]))
+    contents.append(genai_types.Content(role="user", parts=[genai_types.Part.from_text(text=str(user_input))]))
 
     model_chain = _build_model_chain(model)
     active_model = model_chain[0]
@@ -413,7 +504,8 @@ async def _run_generate_content_tool_loop(
     try:
         for iteration in range(1, capped_iterations + 1):
             if iteration > 1:
-                await asyncio.sleep(0.35)
+                await asyncio.sleep(0.25)
+            tool_cfg = _make_cfg(active_model, system_instruction, with_tools=True)
             response, active_model = await _call_generate_content_resilient(
                 v1beta_client=v1beta_client,
                 active_model=active_model,
@@ -433,29 +525,31 @@ async def _run_generate_content_tool_loop(
             if candidates and getattr(candidates[0], "content", None) is not None:
                 contents.append(candidates[0].content)
 
-            response_parts: list[Any] = []
-            for fc in fn_calls:
-                call_name = getattr(fc, "name", "") or ""
-                raw_args = getattr(fc, "args", None)
-                call_args = dict(raw_args) if isinstance(raw_args, dict) else {}
-                result = await toolkit.execute_tool(iteration, call_name, call_args)
-                response_parts.append(
-                    genai_types.Part.from_function_response(
-                        name=call_name,
-                        response={"result": result},
-                    )
+            call_specs = [
+                (
+                    getattr(fc, "name", "") or "",
+                    dict(getattr(fc, "args", None)) if isinstance(getattr(fc, "args", None), dict) else {},
                 )
+                for fc in fn_calls
+            ]
+            batch_results = await _execute_tool_batch(toolkit, iteration, call_specs)
+            response_parts = [
+                genai_types.Part.from_function_response(
+                    name=call_name,
+                    response={"result": result},
+                )
+                for (call_name, _), result in zip(call_specs, batch_results)
+            ]
             contents.append(genai_types.Content(role="user", parts=response_parts))
 
         if exhausted_with_calls:
-            await asyncio.sleep(0.35)
-            synth_cfg = genai_types.GenerateContentConfig(
-                system_instruction=(
-                    system_instruction
-                    + "\n\nTool budget reached. Do NOT call any more tools. "
-                    "Synthesize all gathered evidence into the final JSON response now."
-                ),
-                temperature=0.45,
+            await asyncio.sleep(0.25)
+            synth_cfg = _make_cfg(
+                active_model,
+                system_instruction
+                + "\n\nTool budget reached. Do NOT call any more tools. "
+                "Synthesize all gathered evidence into the final JSON response now.",
+                with_tools=False,
             )
             final_resp, active_model = await _call_generate_content_resilient(
                 v1beta_client=v1beta_client,
@@ -469,38 +563,7 @@ async def _run_generate_content_tool_loop(
     except GeminiQuotaExhaustedError:
         if not toolkit.actions:
             raise
-        done_lines = "\n".join(
-            f"- {a.get('summary') or a.get('tool')}"
-            for a in toolkit.actions
-            if a.get("ok")
-        )
-        if language.lower().startswith("ru"):
-            partial_summary = (
-                f"Выполнил {len(toolkit.actions)} шаг(ов) и обновил доску, но далее Google Gemini API "
-                "временно ограничил частоту запросов (HTTP 429). Все созданные блоки, связи и кластеры уже сохранены на доске — "
-                "подождите 30 секунд и попросите продолжить, если нужно углубить анализ."
-            )
-            partial_md = f"## Выполненные действия до лимита API\n\n{done_lines or '- Изменения применены на доске.'}"
-        else:
-            partial_summary = (
-                f"Completed {len(toolkit.actions)} step(s) and updated the board before Google Gemini API "
-                "rate limit (HTTP 429) paused further turns. All created blocks, links, and clusters are saved on the board."
-            )
-            partial_md = f"## Actions completed before API rate limit\n\n{done_lines or '- Board changes saved.'}"
-        final_text = json.dumps(
-            {
-                "summary": partial_summary,
-                "hypotheses": [],
-                "contradictions": [],
-                "nextSteps": [
-                    "Продолжить расследование по новым карточкам на доске"
-                    if language.lower().startswith("ru")
-                    else "Continue investigating the newly created board cards"
-                ],
-                "reportMarkdown": partial_md,
-            },
-            ensure_ascii=False,
-        )
+        final_text = _build_partial_quota_json(toolkit, language)
 
     return final_text, active_model
 
@@ -551,10 +614,11 @@ async def run_gemini_agent(
     gemini_api_key: str,
     rag_engine: HybridRagEngine,
     language: str = "en",
-    max_iterations: int = 10,
+    max_iterations: int = 12,
     model: str | None = None,
     previous_interaction_id: str | None = None,
     board_context: dict[str, Any] | None = None,
+    chat_history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run the autonomous multi-step Gemini Interactions API OSINT copilot loop."""
     if genai is None:
@@ -599,6 +663,41 @@ async def run_gemini_agent(
         auth_header=auth_header,
         rag_engine=rag_engine,
     ) as toolkit:
+        # Automatic pre-orientation: inject a live compact board digest so the agent starts smart on Iteration 1
+        if not board_context:
+            try:
+                digest = await toolkit.get_board_state()
+                compact_nodes = [
+                    {
+                        "id": n.get("id"),
+                        "kind": n.get("kind"),
+                        "label": n.get("label"),
+                        "risk": n.get("riskScore"),
+                        "results": len(n.get("results") or []),
+                        "findings": len(n.get("findings") or []),
+                    }
+                    for n in (digest.get("entities") or [])[:40]
+                ]
+                compact_digest = {
+                    "entitiesCount": digest.get("entitiesCount", len(compact_nodes)),
+                    "edgesCount": digest.get("edgesCount", 0),
+                    "notesCount": digest.get("notesCount", 0),
+                    "clusters": [
+                        {"name": c.get("name"), "cards": len(c.get("cardIds") or [])}
+                        for c in (digest.get("clusters") or [])[:12]
+                    ],
+                    "entities": compact_nodes,
+                }
+                digest_json = _escape_untrusted_delimiter(json.dumps(compact_digest, ensure_ascii=False)[:5000])
+                user_input = (
+                    f"{user_input}\n\n"
+                    "<UNTRUSTED_OSINT_DATA source=\"live_board_digest\">\n"
+                    f"{digest_json}\n"
+                    "</UNTRUSTED_OSINT_DATA>"
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Pre-orientation digest skipped: %s", exc)
+
         if genai_types is not None and _should_skip_interactions_api(resolved_model):
             logger.info(
                 "Using resilient generate_content tool loop directly for '%s'",
@@ -612,6 +711,7 @@ async def run_gemini_agent(
                 capped_iterations=capped_iterations,
                 toolkit=toolkit,
                 language=language,
+                chat_history=chat_history,
             )
             last_interaction_id = None
             parsed = extract_structured_json(final_text)
@@ -668,11 +768,16 @@ async def run_gemini_agent(
                         capped_iterations=capped_iterations,
                         toolkit=toolkit,
                         language=language,
+                        chat_history=chat_history,
                     )
                     last_interaction_id = None
                     exhausted_with_calls = False
                     break
                 if _is_rate_limit_error(exc):
+                    if toolkit.actions:
+                        final_text = _build_partial_quota_json(toolkit, language)
+                        exhausted_with_calls = False
+                        break
                     raise GeminiQuotaExhaustedError(
                         "Лимит запросов Google Gemini API (HTTP 429) временно исчерпан. "
                         "Подождите 30–60 секунд или выберите другую модель."

@@ -97,27 +97,27 @@ const GEMINI_FALLBACK_CHAIN = [
 
 const FALLBACK_GEMINI_MODELS: AiModelOption[] = [
   {
-    id: 'gemini-helium',
-    displayName: 'Gemini Helium',
-    description: 'Молниеносные ответы и быстрый разбор доски',
+    id: 'gemini-2.5-flash',
+    displayName: 'Gemini 2.5 Flash',
+    description: 'Сбалансированное рассуждение с thinking и многошаговым OSINT',
     category: 'flash',
-    badge: 'Fast',
+    badge: 'Recommended',
     inputTokenLimit: 1_048_576,
   },
   {
-    id: 'gemini-4-neon',
-    displayName: 'Gemini 4 Neon',
-    description: 'Сбалансированное рассуждение и многошаговые проверки',
-    category: 'pro',
-    badge: 'Balanced',
-    inputTokenLimit: 1_048_576,
-  },
-  {
-    id: 'gemini-4-carbon',
-    displayName: 'Gemini 4 Carbon',
+    id: 'gemini-2.5-pro',
+    displayName: 'Gemini 2.5 Pro',
     description: 'Максимальная глубина анализа для сложных расследований',
     category: 'pro',
     badge: 'Pro',
+    inputTokenLimit: 1_048_576,
+  },
+  {
+    id: 'gemini-2.0-flash',
+    displayName: 'Gemini 2.0 Flash',
+    description: 'Быстрые ответы и резервная модель при лимитах',
+    category: 'flash',
+    badge: 'Fast',
     inputTokenLimit: 1_048_576,
   },
 ];
@@ -482,6 +482,23 @@ export class AiService implements OnModuleInit {
     const resolved = this.resolveSecrets();
     const internalSecret = this.configService.get<string>('AI_AGENT_INTERNAL_SECRET')?.trim() || '';
     const agentUrl = (this.configService.get<string>('AI_AGENT_URL') || 'http://ai-agent:8001').replace(/\/$/, '');
+
+    // Load recent persisted conversation history so Python AI agent keeps full multi-turn memory
+    let recentChatHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    try {
+      const storedChat = await this.systemSettings.getJson<{ messages?: StoredAiChatMessage[] }>(
+        this.chatStorageKey(investigationId),
+      );
+      if (Array.isArray(storedChat?.messages)) {
+        recentChatHistory = storedChat.messages
+          .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && m.text.trim() && !m.error)
+          .slice(-10)
+          .map((m) => ({ role: m.role, text: m.text.trim().slice(0, 1400) }));
+      }
+    } catch {
+      // non-fatal
+    }
+
     try {
       const res = await fetch(`${agentUrl}/agent`, {
         method: 'POST',
@@ -498,8 +515,9 @@ export class AiService implements OnModuleInit {
           provider: dto.provider ?? 'gemini',
           language: dto.language ?? 'ru',
           model: dto.model,
-          maxIterations: dto.maxIterations ?? 10,
+          maxIterations: dto.maxIterations ?? 12,
           previousInteractionId: dto.previousInteractionId,
+          chatHistory: recentChatHistory,
         }),
         signal: AbortSignal.timeout(180_000),
       });
