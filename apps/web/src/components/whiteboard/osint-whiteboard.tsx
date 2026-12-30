@@ -4152,7 +4152,7 @@ export function OsintWhiteboard({
                       setInspectEntityId(targetNode.id);
                       setContextMenu(null);
                     }}
-                    className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/10"
+                    className="mb-1 flex w-full items-center gap-2 rounded-lg border border-[#6c8cd5]/25 bg-[#6c8cd5]/10 px-2.5 py-2 text-left text-xs font-medium text-[#c5d6ff] transition hover:border-[#6c8cd5]/45 hover:bg-[#6c8cd5]/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6c8cd5]"
                   >
                     <FileText className="h-3.5 w-3.5 text-[#98aee2]" />
                     Просмотр полной информации
@@ -4277,7 +4277,7 @@ export function OsintWhiteboard({
                         <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${providersMenuOpen ? 'rotate-180' : ''}`} />
                       </button>
                       {providersMenuOpen && (
-                        <div className="wb-scroll mt-1 max-h-48 space-y-1.5 overflow-y-auto border-t border-white/[0.06] pt-1">
+                        <div className="wb-select-pop wb-scroll mt-1 max-h-48 space-y-1.5 overflow-y-auto border-t border-white/[0.06] pt-1">
                           {orderedBuckets.map((bucket) => {
                             const enabledNames = bucket.items.filter((p) => p.enabled).map((p) => p.name);
                             return (
@@ -4478,7 +4478,7 @@ export function OsintWhiteboard({
                       <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxQueriesOpen ? 'rotate-180' : ''}`} />
                     </button>
                     {ctxQueriesOpen && (
-                      <div className="wb-scroll mb-1.5 mt-1 max-h-44 overflow-y-auto space-y-0.5 rounded-lg bg-[#141416] p-1">
+                      <div className="wb-select-pop wb-scroll mb-1.5 mt-1 max-h-44 overflow-y-auto space-y-0.5 rounded-lg bg-[#141416] p-1">
                         {buildOsintQueries(targetNode.kind, targetNode.label).map((q) => (
                           <a
                             key={q.label}
@@ -4969,12 +4969,10 @@ export function OsintWhiteboard({
                   spotX = Math.round(Math.max(...entityGeoms.map((g) => g.x + g.w)) + 120);
                   spotY = Math.round(Math.min(...entityGeoms.map((g) => g.y)));
                 }
-                const now = new Date();
-                const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
                 const newPad: BoardNote = {
                   id,
                   title: 'Блокнот аналитика',
-                  body: `### ${stamp} · Рабочие заметки\n- [ ] Проверить ключевые связи\n- [ ] Зафиксировать выводы по объекту\n`,
+                  body: '',
                   x: spotX,
                   y: spotY,
                   w: 520,
