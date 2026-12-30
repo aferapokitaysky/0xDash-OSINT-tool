@@ -603,6 +603,14 @@ export class PhoneIntelProvider extends BaseProvider {
             },
           ]
         : []),
+      {
+        platform: 'Viber',
+        domain: 'viber.com',
+        status: messengerHits.has('Viber') ? 'MENTIONED' : 'LOCAL_APP',
+        verified: false,
+        url: `viber://chat?number=%2B${digits}`,
+        note: 'Локальная ссылка — требуется установленный клиент Viber',
+      },
       ...(signalOk
         ? [
             {

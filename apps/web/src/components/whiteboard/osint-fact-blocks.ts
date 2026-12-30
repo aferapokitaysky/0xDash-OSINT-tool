@@ -100,7 +100,7 @@ function isAlreadyOnGraph(val: string, connectedValues: Set<string>): boolean {
 function safeFactHref(raw: string): string | undefined {
   const s = raw.trim();
   if (!s) return undefined;
-  return /^https?:\/\//i.test(s) ? s : undefined;
+  return /^(https?:\/\/|viber:\/\/)/i.test(s) ? s : undefined;
 }
 
 function extractHost(url: string): string | undefined {
@@ -420,16 +420,15 @@ export function extractEntityFactBlocks(
         const note = str(m.note);
         const href = safeFactHref(str(m.url));
         if (!href) continue;
+        const isLocalApp = /^viber:\/\//i.test(href) || st === 'LOCAL_APP';
         const domain = str(m.domain) || extractHost(href) || `${plat.toLowerCase()}.com`;
         if (!plat) continue;
-        const badge = st === 'FOUND' ? 'Найден' : st === 'MENTIONED' ? 'Упомянут' : 'Открыть';
+        const badge = st === 'FOUND' ? 'Найден' : st === 'MENTIONED' ? 'Упомянут' : isLocalApp ? 'APP' : 'Открыть';
         const displayVal =
           st === 'FOUND' && note
             ? note.slice(0, 42)
-            : href
-              ? shortLinkDisplay(href)
-              : note || plat;
-        const tone: FactTone = st === 'FOUND' ? 'emerald' : st === 'MENTIONED' ? 'blue' : 'neutral';
+            : shortLinkDisplay(href);
+        const tone: FactTone = st === 'FOUND' ? 'emerald' : st === 'MENTIONED' ? 'blue' : isLocalApp ? 'amber' : 'neutral';
         pushUnique(messengerItems, plat, displayVal, tone, {
           href,
           hostname: domain,

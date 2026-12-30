@@ -3896,16 +3896,19 @@ export function OsintWhiteboard({
                                     : it.tone === 'violet'
                                       ? 'text-violet-300'
                                       : 'text-zinc-200';
-                          const safeItemHref = it.href && /^https?:\/\//i.test(it.href) ? it.href : null;
+                          const safeItemHref = it.href && /^(https?:\/\/|viber:\/\/)/i.test(it.href) ? it.href : null;
                           if (safeItemHref) {
+                            const isLocalApp = /^viber:\/\//i.test(safeItemHref);
                             const badgeCls =
                               it.tone === 'emerald'
                                 ? 'bg-emerald-500/20 text-emerald-300'
                                 : it.tone === 'blue'
                                   ? 'bg-sky-500/20 text-sky-300'
-                                  : it.tone === 'violet'
-                                    ? 'bg-violet-500/20 text-violet-300'
-                                    : 'bg-white/[0.07] text-zinc-400';
+                                  : it.tone === 'amber'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : it.tone === 'violet'
+                                      ? 'bg-violet-500/20 text-violet-300'
+                                      : 'bg-white/[0.07] text-zinc-400';
                             return (
                               <div
                                 key={`${it.label}-${i}`}
@@ -3914,8 +3917,9 @@ export function OsintWhiteboard({
                               >
                                 <a
                                   href={safeItemHref}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
+                                  target={isLocalApp ? undefined : '_blank'}
+                                  rel={isLocalApp ? undefined : 'noopener noreferrer'}
+                                  title={isLocalApp ? 'Локальная ссылка — открывается в установленном приложении на устройстве' : undefined}
                                   className="flex min-w-0 flex-1 items-center gap-2"
                                 >
                                   {it.hostname && <SiteFavicon hostname={it.hostname} size={15} />}
@@ -3948,9 +3952,9 @@ export function OsintWhiteboard({
                                   </button>
                                   <a
                                     href={safeItemHref}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    title="Открыть ссылку"
+                                    target={isLocalApp ? undefined : '_blank'}
+                                    rel={isLocalApp ? undefined : 'noopener noreferrer'}
+                                    title={isLocalApp ? 'Открыть в приложении (если установлено)' : 'Открыть ссылку'}
                                     aria-label={`Открыть ${it.label}`}
                                     className="rounded p-1 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-100"
                                   >

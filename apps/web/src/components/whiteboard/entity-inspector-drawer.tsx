@@ -246,7 +246,7 @@ export function EntityInspectorDrawer({
       for (const entry of phData.messengers) {
         const m = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
         const rawUrl = typeof m.url === 'string' ? m.url.trim() : '';
-        if (!/^https?:\/\//i.test(rawUrl)) continue;
+        if (!/^(https?:\/\/|viber:\/\/)/i.test(rawUrl)) continue;
         messengers.push({
           platform: String(m.platform || 'Messenger'),
           domain: String(m.domain || ''),
@@ -805,6 +805,7 @@ export function EntityInspectorDrawer({
                   {socialFeed.messengers.map((m) => {
                     const isFound = m.status === 'FOUND';
                     const isMentioned = m.status === 'MENTIONED';
+                    const isLocalApp = /^viber:\/\//i.test(m.url) || m.status === 'LOCAL_APP';
                     return (
                       <div
                         key={m.platform}
@@ -813,13 +814,16 @@ export function EntityInspectorDrawer({
                             ? 'border-emerald-500/35 bg-emerald-500/10 hover:border-emerald-400/60'
                             : isMentioned
                               ? 'border-sky-500/30 bg-sky-500/[0.08] hover:border-sky-400/50'
-                              : 'border-white/[0.08] bg-white/[0.025] hover:border-[#6c8cd5]/45 hover:bg-white/[0.05]'
+                              : isLocalApp
+                                ? 'border-amber-500/25 bg-amber-500/[0.05] hover:border-amber-400/50'
+                                : 'border-white/[0.08] bg-white/[0.025] hover:border-[#6c8cd5]/45 hover:bg-white/[0.05]'
                         }`}
                       >
                         <a
                           href={m.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                          target={isLocalApp ? undefined : '_blank'}
+                          rel={isLocalApp ? undefined : 'noopener noreferrer'}
+                          title={isLocalApp ? 'Локальная ссылка — требуется установленный клиент приложения' : undefined}
                           className="flex min-w-0 flex-1 items-start gap-2"
                         >
                           <SiteFavicon hostname={m.domain || `${m.platform.toLowerCase()}.com`} size={18} />
@@ -832,10 +836,12 @@ export function EntityInspectorDrawer({
                                     ? 'bg-emerald-500/20 text-emerald-300'
                                     : isMentioned
                                       ? 'bg-sky-500/20 text-sky-300'
-                                      : 'bg-white/[0.07] text-zinc-400'
+                                      : isLocalApp
+                                        ? 'bg-amber-500/20 text-amber-300'
+                                        : 'bg-white/[0.07] text-zinc-400'
                                 }`}
                               >
-                                {isFound ? 'Найден' : isMentioned ? 'Упомянут' : 'Открыть'}
+                                {isFound ? 'Найден' : isMentioned ? 'Упомянут' : isLocalApp ? 'APP' : 'Открыть'}
                               </span>
                             </div>
                             {m.note && <div className="mt-0.5 line-clamp-2 text-[10.5px] text-zinc-400">{m.note}</div>}
@@ -853,9 +859,9 @@ export function EntityInspectorDrawer({
                           </button>
                           <a
                             href={m.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title="Открыть ссылку"
+                            target={isLocalApp ? undefined : '_blank'}
+                            rel={isLocalApp ? undefined : 'noopener noreferrer'}
+                            title={isLocalApp ? 'Открыть в приложении (если установлено)' : 'Открыть ссылку'}
                             aria-label={`Открыть ${m.platform}`}
                             className="rounded-md p-1 text-zinc-500 transition hover:bg-white/10 hover:text-white"
                           >
