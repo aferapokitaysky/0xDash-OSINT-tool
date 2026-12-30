@@ -30,6 +30,7 @@ import { SiteFavicon, extractSiteMeta } from './site-favicon';
 import { flattenEntries } from './whiteboard-geometry';
 import { extractEntityIntel, shortProviderName, type IntelTone } from './osint-result-summary';
 import { cn, safeHttpUrl } from '@/lib/utils';
+import { GlassSelect } from '@/components/ui/primitives';
 
 function drawerChipClasses(tone: IntelTone): string {
   switch (tone) {
@@ -424,18 +425,13 @@ export function EntityInspectorDrawer({
         {editingHeader ? (
           <div className="mt-2.5 space-y-2 rounded-xl border border-[#6c8cd5]/45 bg-[#0f0f13] p-2.5">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-[140px_1fr]">
-              <select
+              <GlassSelect
                 value={editKind}
-                onChange={(e) => setEditKind(e.target.value)}
-                aria-label="Тип сущности"
-                className="rounded-lg border border-white/[0.1] bg-[#17171d] px-2 py-1.5 font-mono text-[11px] text-zinc-100 outline-none focus:border-[#6c8cd5]"
-              >
-                {EDITABLE_KINDS.map(([val, lbl]) => (
-                  <option key={val} value={val} className="bg-[#17171d] text-zinc-100">
-                    {lbl}
-                  </option>
-                ))}
-              </select>
+                onChange={setEditKind}
+                ariaLabel="Тип сущности"
+                compact
+                options={EDITABLE_KINDS.map(([value, label]) => ({ value, label }))}
+              />
               <input
                 type="text"
                 value={editValue}

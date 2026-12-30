@@ -55,6 +55,7 @@ export function GlassSelect({
   placeholder = 'Выберите значение…',
   className,
   compact = false,
+  ariaLabel,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -62,6 +63,7 @@ export function GlassSelect({
   placeholder?: string;
   className?: string;
   compact?: boolean;
+  ariaLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [focusIdx, setFocusIdx] = useState<number>(-1);
@@ -109,6 +111,7 @@ export function GlassSelect({
     <div ref={rootRef} className={cn('relative', className)}>
       <button
         type="button"
+        aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
