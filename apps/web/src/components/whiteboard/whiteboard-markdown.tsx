@@ -57,7 +57,7 @@ export function renderAiReportMarkdown(
 ): React.ReactNode {
   const lines = body.split(/\r?\n/);
   return (
-    <div className="space-y-1.5 text-[12px] leading-relaxed text-zinc-200 select-text">
+    <div className="select-text space-y-1.5 break-words text-[12px] leading-relaxed text-[hsl(var(--foreground))]">
       {lines.map((rawLine, idx) => {
         const line = rawLine.trim();
         if (!line) return <div key={idx} className="h-1.5" />;
@@ -87,21 +87,21 @@ export function renderAiReportMarkdown(
         }
         if (line.startsWith('### ')) {
           return (
-            <h4 key={idx} className="pt-2 text-[11.5px] font-semibold uppercase tracking-wider text-[#98aee2]">
+            <h4 key={idx} className="pt-3 text-[12px] font-semibold text-[hsl(var(--foreground))]">
               {renderInlineMarkdown(line.slice(4))}
             </h4>
           );
         }
         if (line.startsWith('## ')) {
           return (
-            <h3 key={idx} className="border-b border-white/[0.07] pb-1 pt-2.5 text-[13px] font-semibold text-white">
+            <h3 key={idx} className="border-b border-[var(--wb-border)] pb-1.5 pt-3 text-[13px] font-semibold text-[hsl(var(--foreground))]">
               {renderInlineMarkdown(line.slice(3))}
             </h3>
           );
         }
         if (line.startsWith('# ')) {
           return (
-            <h2 key={idx} className="pt-1 text-[14px] font-semibold text-white">
+            <h2 key={idx} className="pt-1 text-[14px] font-semibold text-[hsl(var(--foreground))]">
               {renderInlineMarkdown(line.slice(2))}
             </h2>
           );
@@ -123,7 +123,7 @@ export function renderAiReportMarkdown(
             </div>
           );
         }
-        return <p key={idx} className="text-zinc-300">{renderInlineMarkdown(line)}</p>;
+        return <p key={idx} className="text-[hsl(var(--foreground))]">{renderInlineMarkdown(line)}</p>;
       })}
     </div>
   );
