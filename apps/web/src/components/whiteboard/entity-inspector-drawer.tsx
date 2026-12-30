@@ -601,11 +601,11 @@ export function EntityInspectorDrawer({
             </Link>
           </div>
 
-          <div className="flex min-h-[22px] items-center rounded-md bg-white/[0.025] px-2.5 py-1 text-[10.5px] leading-tight text-zinc-400">
-            <span className="truncate">
-              {hoveredHint ?? 'Наведите на кнопку, чтобы увидеть пояснение'}
-            </span>
-          </div>
+          {hoveredHint && (
+            <p className="animate-fade-in px-0.5 text-[10.5px] leading-4 text-zinc-400" role="status">
+              {hoveredHint}
+            </p>
+          )}
         </div>
       </div>
 
@@ -928,9 +928,9 @@ export function EntityInspectorDrawer({
                 )}
 
                 {intelSummary.highlights.length > 0 && (
-                  <dl className="space-y-1.5 border-t border-white/[0.06] pt-2">
+                  <dl className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
                     {intelSummary.highlights.slice(0, 6).map((h, i) => (
-                      <div key={`${h.key}-${i}`} className="group/h flex items-start justify-between gap-2 text-xs">
+                      <div key={`${h.key}-${i}`} className="group/h flex items-start justify-between gap-3 py-2.5 text-xs">
                         <div className="min-w-0 flex-1">
                           <dt className="flex items-center gap-1.5 font-mono text-[9.5px] text-zinc-500">
                             <span>{h.label}</span>
@@ -938,7 +938,7 @@ export function EntityInspectorDrawer({
                               {shortProviderName(h.provider)}
                             </span>
                           </dt>
-                          <dd className="mt-0.5 break-all font-mono text-[11.5px] text-zinc-100">
+                          <dd className="mt-1 break-words font-mono text-[11.5px] leading-relaxed text-zinc-100">
                             {h.href ? (
                               <a
                                 href={h.href}
@@ -957,7 +957,7 @@ export function EntityInspectorDrawer({
                           type="button"
                           onClick={() => onCopy(h.href ?? h.value, h.label)}
                           title="Скопировать значение"
-                          className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/h:opacity-100"
+                          className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/h:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#6c8cd5]"
                         >
                           <Copy className="h-3 w-3" />
                         </button>
