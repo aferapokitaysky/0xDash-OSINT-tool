@@ -3708,11 +3708,11 @@ export function OsintWhiteboard({
                 }}
                 className={`pointer-events-auto absolute flex flex-col transition-opacity duration-200 ${
                   isAnalystPad
-                    ? 'rounded-2xl border border-emerald-400/30 bg-[#121816]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
+                    ? 'rounded-xl border border-white/[0.12] bg-[#18181b] shadow-[0_16px_40px_-16px_rgba(0,0,0,0.75)]'
                     : isTextBlock
-                      ? 'rounded-2xl border border-sky-400/30 bg-[#12161d]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
+                      ? 'rounded-xl border border-white/[0.12] bg-[#18181b] shadow-[0_16px_40px_-16px_rgba(0,0,0,0.75)]'
                       : isAiReport
-                        ? 'rounded-2xl border border-[#6c8cd5]/30 bg-[#14161c]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
+                        ? 'rounded-xl border border-white/[0.12] bg-[#18181b] shadow-[0_16px_40px_-16px_rgba(0,0,0,0.75)]'
                         : 'rounded-xl wb-card'
                 } ${isCardDimmed(note.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(note.id)} ${
                   selected ? 'wb-card-selected z-20' : isDropHover(note.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
@@ -3729,11 +3729,11 @@ export function OsintWhiteboard({
                 <div
                   className={`flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-2 cursor-move ${
                     isAnalystPad
-                      ? 'rounded-t-2xl border-emerald-400/15 bg-gradient-to-r from-emerald-500/15 via-emerald-500/5 to-transparent'
+                      ? 'border-white/[0.08] bg-white/[0.025]'
                       : isTextBlock
-                        ? 'rounded-t-2xl border-sky-400/15 bg-gradient-to-r from-sky-500/15 via-sky-500/5 to-transparent'
+                        ? 'border-white/[0.08] bg-white/[0.025]'
                         : isAiReport
-                          ? 'rounded-t-2xl border-white/[0.08] bg-gradient-to-r from-[#6c8cd5]/15 via-[#6c8cd5]/5 to-transparent'
+                          ? 'border-white/[0.08] bg-white/[0.025]'
                           : 'border-white/[0.07]'
                   }`}
                 >
@@ -3741,7 +3741,7 @@ export function OsintWhiteboard({
                     {isAnalystPad ? (
                       <span
                         title="Личное пространство аналитика (ИИ сюда не пишет)"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-300"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] font-medium text-zinc-300"
                       >
                         <BookOpen className="h-2.5 w-2.5" />
                         Мои заметки
@@ -3791,7 +3791,7 @@ export function OsintWhiteboard({
                         type="button"
                         title="Добавить новую запись с текущим временем"
                         onClick={appendTimestampedEntry}
-                        className="rounded-md border border-emerald-400/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 transition hover:bg-emerald-500/20 hover:text-emerald-200"
+                        className="rounded-md border border-white/[0.1] bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 transition hover:bg-white/[0.09] hover:text-white"
                       >
                         + Запись
                       </button>
