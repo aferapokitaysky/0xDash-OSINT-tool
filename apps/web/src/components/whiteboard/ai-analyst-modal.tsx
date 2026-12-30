@@ -967,9 +967,9 @@ export function AiAnalystModal({
                       <button
                         key={q.label}
                         type="button"
-                        disabled={sendMut.isPending}
+                        disabled={sendMut.isPending || neitherConfigured || !selectedProviderConfigured}
                         onClick={() => submitMessage(q.label, q.mode)}
-                        className="group flex w-full items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2.5 text-left transition-all hover:border-[#6c8cd5]/35 hover:bg-[#6c8cd5]/[0.07]"
+                        className="group flex w-full items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2.5 text-left transition-colors hover:border-[#6c8cd5]/35 hover:bg-[#6c8cd5]/[0.07] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6c8cd5] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-medium text-zinc-200 transition group-hover:text-white">
@@ -1537,7 +1537,7 @@ export function AiAnalystModal({
                       type="button"
                       disabled={sendMut.isPending || neitherConfigured || !selectedProviderConfigured}
                       onClick={() => submitMessage(promptText)}
-                      className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-zinc-300 transition hover:border-[#6c8cd5]/50 hover:bg-[#6c8cd5]/15 hover:text-white disabled:opacity-40"
+                      className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-zinc-300 transition hover:border-[#6c8cd5]/50 hover:bg-[#6c8cd5]/15 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6c8cd5] disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {label}
                     </button>
