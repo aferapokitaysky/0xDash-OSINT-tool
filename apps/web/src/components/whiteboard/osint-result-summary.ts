@@ -471,7 +471,9 @@ export function extractEntityIntel(results: ProviderResult[]): EntityIntelSummar
       }
     }
     if (d.is_disposable_sms === true) {
-      addUniqueChip(chips, { id: 'phone-burner', label: 'Burner SMS', tone: 'rose', title: 'Номер обнаружен на публичных сайтах одноразовых SMS-номеров' });
+      addUniqueChip(chips, { id: 'phone-burner', label: 'Вирт. номер', tone: 'rose', title: 'Номер обнаружен на публичных сайтах одноразовых / виртуальных SMS-номеров' });
+    } else if (str(d.line_type).toUpperCase() === 'VOIP') {
+      addUniqueChip(chips, { id: 'phone-voip', label: 'VoIP / Вирт.', tone: 'amber', title: 'Номер относится к виртуальному / VoIP-диапазону' });
     }
     const orgName = str(d.organization_name);
     if (orgName) {
