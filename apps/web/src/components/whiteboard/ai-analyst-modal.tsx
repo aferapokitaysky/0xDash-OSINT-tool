@@ -761,7 +761,6 @@ export function AiAnalystModal({
   return (
     <aside
       aria-label="Gemini AI"
-      aria-hidden={!open}
       onPointerDown={(e) => e.stopPropagation()}
       style={{ width: open ? paneWidth : 0 }}
       className={cn(
@@ -1524,7 +1523,7 @@ export function AiAnalystModal({
                 )}
 
                 {/* 1-Click Autonomous OSINT Mission Presets */}
-                <div className="mb-1.5 flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+                <div className="mb-1.5 flex flex-wrap items-center gap-1 pb-0.5">
                   {(
                     [
                       ['Полный разбор', 'Проведи полное расследование всех ключевых карточек через bulk_investigate_board и веб-поиск, создай текстовые инфо-блоки с источниками, сгруппируй в кластеры, проставь цвета и уверенность, и красиво расставь доску каскадом.'],

@@ -5096,7 +5096,7 @@ export function OsintWhiteboard({
               if (cr) setPan({ x: cr.width / 2 - wx * zoom, y: cr.height / 2 - wy * zoom });
             }}
             title="Миникарта (клик — перейти, M — скрыть)"
-            className={`liquid-glass-pill absolute bottom-5 right-[64px] z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 ${aiModalOpen ? '2xl:block' : 'xl:block'}`}
+            className={`liquid-glass-pill absolute bottom-5 right-[64px] z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 ${aiOpen ? '2xl:block' : 'xl:block'}`}
             style={{ width: mw + 8, height: mh + 8 }}
           >
             <svg width={mw} height={mh} className="block rounded-lg bg-[#111113]/80">
@@ -5129,7 +5129,7 @@ export function OsintWhiteboard({
       {/* Bottom-Left Compact Collapsible Filter + Reports Fold Toggle (upward popover so it never covers Bottom Dock) */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className={`absolute bottom-5 left-4 z-30 hidden items-center gap-1.5 text-[11px] ${aiModalOpen ? '2xl:flex' : 'lg:flex'}`}
+        className={`absolute bottom-5 left-4 z-30 hidden items-center gap-1.5 text-[11px] ${aiOpen ? '2xl:flex' : 'lg:flex'}`}
       >
         <div className="relative flex items-center gap-1">
           {filterBarOpen && (
