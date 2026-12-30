@@ -1550,7 +1550,7 @@ export function AiAnalystModal({
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
                       submitMessage();
                     }
@@ -1570,6 +1570,8 @@ export function AiAnalystModal({
                         setModelMenuOpen(false);
                       }}
                       title="Прикрепить карточку или кластер"
+                      aria-label="Прикрепить карточку или кластер"
+                      aria-expanded={pickerOpen}
                       className={cn(
                         'flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition',
                         pickerOpen ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white',
@@ -1589,6 +1591,7 @@ export function AiAnalystModal({
                         }
                       }}
                       title="Выбрать модель Gemini"
+                      aria-expanded={modelMenuOpen}
                       className={cn(
                         'inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition',
                         modelMenuOpen
@@ -1639,7 +1642,7 @@ export function AiAnalystModal({
                       onClick={() => submitMessage()}
                       title={selectedProviderConfigured ? 'Отправить (Enter)' : 'Сначала настройте API-ключ выбранного провайдера'}
                       aria-label="Отправить сообщение"
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#6c8cd5] text-white shadow-sm transition hover:bg-[#7d9ce0] active:scale-95 disabled:opacity-35"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#6c8cd5] text-white shadow-sm transition hover:bg-[#7d9ce0] active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6c8cd5] disabled:opacity-35"
                     >
                       <Send className="h-3.5 w-3.5" />
                     </button>
