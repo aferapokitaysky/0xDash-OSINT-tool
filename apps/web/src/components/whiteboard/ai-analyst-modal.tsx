@@ -987,7 +987,7 @@ export function AiAnalystModal({
                   <div
                     key={msg.id}
                     className={cn(
-                      'flex flex-col gap-1.5',
+                      'animate-fade-up flex min-w-0 flex-col gap-1.5',
                       msg.role === 'user' ? 'items-end' : 'items-start',
                     )}
                   >
@@ -1198,7 +1198,7 @@ export function AiAnalystModal({
                     </div>
                   </div>
                   {liveProgress.length > 0 && (
-                    <div className="wb-scroll max-h-36 space-y-1 overflow-y-auto border-t border-white/[0.06] pt-1.5">
+                    <div role="status" aria-live="polite" className="wb-scroll max-h-36 space-y-1 overflow-y-auto border-t border-white/[0.06] pt-1.5">
                       {liveProgress.slice(-8).map((ev, idx) => (
                         <div key={`${ev.at ?? idx}-${idx}`} className="flex items-start gap-1.5 font-mono text-[10px] leading-4 text-zinc-400">
                           <span
