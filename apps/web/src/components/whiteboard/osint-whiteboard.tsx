@@ -86,7 +86,7 @@ import { SiteFavicon, extractSiteMeta } from './site-favicon';
 import { SmartCleanupModal } from './smart-cleanup-modal';
 import { AiAnalystModal, GeminiStarIcon, type PinnedChatItem } from './ai-analyst-modal';
 import { CryptoLogo, CryptoNetworkPill, resolveNodeCryptoNetworks } from './crypto-badge';
-import { useBoardLiveUpdates } from '@/lib/realtime';
+import { useBoardLiveUpdates, type AiProgressEvent } from '@/lib/realtime';
 import { buildMarkdownReport, buildPrintableHtmlReport, buildStix21Bundle } from './whiteboard-export';
 import {
   api,
@@ -274,6 +274,7 @@ export function OsintWhiteboard({
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>(() => graph.positions ?? {});
   const [notes, setNotes] = useState<BoardNote[]>(() => graph.notes ?? []);
   const [editingNoteIds, setEditingNoteIds] = useState<string[]>([]);
+  const [aiLiveProgress, setAiLiveProgress] = useState<AiProgressEvent[]>([]);
   const [maps, setMaps] = useState<BoardMapCard[]>(() => graph.maps ?? []);
   const [manualEdges, setManualEdges] = useState<GraphEdge[]>(() => graph.manualEdges ?? []);
   const [hiddenIds, setHiddenIds] = useState<string[]>(() => graph.hiddenIds ?? []);
@@ -615,6 +616,9 @@ export function OsintWhiteboard({
         void pullFreshGraphFromServer({ silent: true });
       }, 220);
     },
+    onAiProgress: (ev) => {
+      setAiLiveProgress((prev) => [...prev.slice(-24), ev]);
+    },
   });
 
   async function runCorrelateHidden() {
@@ -916,15 +920,18 @@ export function OsintWhiteboard({
     for (const n of notes) {
       if (hiddenIds.includes(n.id)) continue;
       const p = resolvedPositions[n.id] ?? { x: n.x, y: n.y };
+      const isTextBlock = n.kind === 'text-block';
       const isWorkspace =
         n.kind === 'ai-report' ||
         n.kind === 'analyst-pad' ||
+        isTextBlock ||
         aiCreatedSet.has(n.id) ||
         (n.w ?? 0) >= 420 ||
         n.body.length > 260;
-      const defaultW = n.kind === 'analyst-pad' ? 520 : 580;
+      const defaultW = isTextBlock ? 460 : n.kind === 'analyst-pad' ? 520 : 580;
+      const defaultH = isTextBlock ? 300 : 420;
       const w = n.w ?? (isWorkspace ? defaultW : CARD_DIMS.note.w);
-      const h = n.collapsed ? 44 : (n.h ?? (isWorkspace ? 420 : CARD_DIMS.note.h));
+      const h = n.collapsed ? 44 : (n.h ?? (isWorkspace ? defaultH : CARD_DIMS.note.h));
       map[n.id] = { id: n.id, x: p.x, y: p.y, w, h };
     }
     return map;
@@ -1295,15 +1302,18 @@ export function OsintWhiteboard({
 
   const addNoteCard = useCallback((nearId?: string, atPos?: { x: number; y: number }) => {
     pushHistory();
-    const id = `note-${crypto.randomUUID().slice(0, 8)}`;
+    const id = `txt-${crypto.randomUUID().slice(0, 8)}`;
     const nearGeom = nearId ? geometries[nearId] : undefined;
     const rect = containerRef.current?.getBoundingClientRect();
-    const desiredX = atPos ? atPos.x - 128 : nearGeom ? nearGeom.x + nearGeom.w + 90 : rect ? (rect.width / 2 - pan.x) / zoom - 128 : 320;
-    const desiredY = atPos ? atPos.y - 30 : nearGeom ? nearGeom.y - 10 : rect ? (rect.height / 2 - pan.y) / zoom - 74 : 220;
+    const blockW = 420;
+    const blockH = 260;
+    const desiredX = atPos ? atPos.x - blockW / 2 : nearGeom ? nearGeom.x + nearGeom.w + 90 : rect ? (rect.width / 2 - pan.x) / zoom - blockW / 2 : 320;
+    const desiredY = atPos ? atPos.y - 30 : nearGeom ? nearGeom.y - 10 : rect ? (rect.height / 2 - pan.y) / zoom - blockH / 2 : 220;
     const { x, y } = atPos
       ? { x: desiredX, y: desiredY }
-      : findFreeSpot({ x: desiredX, y: desiredY }, CARD_DIMS.note.w, CARD_DIMS.note.h, Object.values(geometries), 36, 4, 'vertical');
-    const note: BoardNote = { id, title: 'Заметка', body: '', x, y };
+      : findFreeSpot({ x: desiredX, y: desiredY }, blockW, blockH, Object.values(geometries), 36, 4, 'vertical');
+    const note: BoardNote = { id, title: 'Инфо-блок', body: '', x, y, w: blockW, h: blockH, kind: 'text-block', category: 'Справка' };
+    setEditingNoteIds((prev) => [...prev, id]);
     const nextNotes = [...notes, note];
     const nextPos = { ...resolvedPositions, [id]: { x, y } };
     const nextEdges = nearId ? addUniqueEdge(manualEdges, nearId, id, 'note') : manualEdges;
@@ -2527,6 +2537,9 @@ export function OsintWhiteboard({
         clusters={clusters}
         selectedIds={selectedIds}
         pinnedItems={aiPinnedItems}
+        liveProgress={aiLiveProgress}
+        onClearLiveProgress={() => setAiLiveProgress([])}
+        onFocusCard={focusCard}
         onPinItems={pinToAiChat}
         onUnpinItem={(kind, id) =>
           setAiPinnedItems((prev) => prev.filter((p) => !(p.kind === kind && p.id === id)))
@@ -2537,6 +2550,23 @@ export function OsintWhiteboard({
           const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
           const existingAi = notes.find((n) => n.kind === 'ai-report' || (!n.kind && aiCreatedSet.has(n.id)));
           if (existingAi) {
+            const tokenize = (s: string) => new Set((s.toLowerCase().match(/[a-zа-яёіїєґ0-9._-]{3,}/gi) ?? []));
+            const newToks = tokenize(body);
+            const isDup =
+              newToks.size > 0 &&
+              existingAi.body.split(/\n\n---\n\n/).some((sec) => {
+                const secBody = sec.trim().replace(/^###[^\n]*\n+/, '');
+                const secToks = tokenize(secBody || sec);
+                if (secToks.size === 0) return false;
+                let inter = 0;
+                newToks.forEach((t) => { if (secToks.has(t)) inter++; });
+                const union = new Set([...Array.from(newToks), ...Array.from(secToks)]).size;
+                return union > 0 && inter / union >= 0.72;
+              });
+            if (isDup) {
+              showToast('Эта информация уже есть в AI-журнале', 'info');
+              return;
+            }
             const section = `### ${stamp} · ${title}\n\n${body}`;
             const mergedBody = existingAi.body.trim() ? `${existingAi.body.trim()}\n\n---\n\n${section}` : section;
             const lineCount = Math.max(mergedBody.split(/\r?\n/).length, Math.ceil(mergedBody.length / 58));
@@ -3501,17 +3531,21 @@ export function OsintWhiteboard({
             const pos = resolvedPositions[note.id] ?? { x: note.x, y: note.y };
             const selected = selectedSet.has(note.id);
             const isAnalystPad = note.kind === 'analyst-pad';
+            const isTextBlock = note.kind === 'text-block';
             const isAiReport =
               !isAnalystPad &&
+              !isTextBlock &&
               (note.kind === 'ai-report' ||
                 aiCreatedSet.has(note.id) ||
                 (note.w ?? 0) >= 420 ||
                 note.body.length > 260);
-            const isWorkspace = isAiReport || isAnalystPad;
-            const frameW = note.w ?? (isAnalystPad ? 520 : isAiReport ? 580 : 256);
-            const frameH = note.h ?? (isWorkspace ? 420 : 168);
+            const isWorkspace = isAiReport || isAnalystPad || isTextBlock;
+            const frameW = note.w ?? (isAnalystPad ? 520 : isTextBlock ? 460 : isAiReport ? 580 : 256);
+            const frameH = note.h ?? (isTextBlock ? 320 : isWorkspace ? 420 : 168);
             const isCollapsed = Boolean(note.collapsed);
             const isEditing = !isWorkspace || editingNoteIds.includes(note.id);
+            const safeSourceUrl = note.sourceUrl ? safeHttpUrl(note.sourceUrl) : null;
+            const sourceHost = safeSourceUrl ? extractSiteMeta('URL', safeSourceUrl)?.hostname ?? '' : '';
 
             const toggleTaskLine = (lineIdx: number) => {
               const lines = note.body.split(/\r?\n/);
@@ -3588,9 +3622,11 @@ export function OsintWhiteboard({
                 className={`pointer-events-auto absolute flex flex-col transition-opacity duration-200 ${
                   isAnalystPad
                     ? 'rounded-2xl border border-emerald-400/30 bg-[#121816]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
-                    : isAiReport
-                      ? 'rounded-2xl border border-[#6c8cd5]/30 bg-[#14161c]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
-                      : 'rounded-xl wb-card'
+                    : isTextBlock
+                      ? 'rounded-2xl border border-sky-400/30 bg-[#12161d]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
+                      : isAiReport
+                        ? 'rounded-2xl border border-[#6c8cd5]/30 bg-[#14161c]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
+                        : 'rounded-xl wb-card'
                 } ${isCardDimmed(note.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(note.id)} ${
                   selected ? 'wb-card-selected z-20' : isDropHover(note.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
                 }`}
@@ -3607,9 +3643,11 @@ export function OsintWhiteboard({
                   className={`flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-2 cursor-move ${
                     isAnalystPad
                       ? 'rounded-t-2xl border-emerald-400/15 bg-gradient-to-r from-emerald-500/15 via-emerald-500/5 to-transparent'
-                      : isAiReport
-                        ? 'rounded-t-2xl border-white/[0.08] bg-gradient-to-r from-[#6c8cd5]/15 via-[#6c8cd5]/5 to-transparent'
-                        : 'border-white/[0.07]'
+                      : isTextBlock
+                        ? 'rounded-t-2xl border-sky-400/15 bg-gradient-to-r from-sky-500/15 via-sky-500/5 to-transparent'
+                        : isAiReport
+                          ? 'rounded-t-2xl border-white/[0.08] bg-gradient-to-r from-[#6c8cd5]/15 via-[#6c8cd5]/5 to-transparent'
+                          : 'border-white/[0.07]'
                   }`}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -3620,6 +3658,14 @@ export function OsintWhiteboard({
                       >
                         <BookOpen className="h-2.5 w-2.5" />
                         Мои заметки
+                      </span>
+                    ) : isTextBlock ? (
+                      <span
+                        title="Текстовый инфо-блок"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-sky-200"
+                      >
+                        {aiCreatedSet.has(note.id) && <GeminiStarIcon className="h-2.5 w-2.5" />}
+                        {note.category || 'Инфо-блок'}
                       </span>
                     ) : (isAiReport || aiCreatedSet.has(note.id)) && (
                       <span
@@ -3730,6 +3776,38 @@ export function OsintWhiteboard({
                     </button>
                   </div>
                 </div>
+
+                {/* Optional Source URL Bar for Text Info Blocks */}
+                {!isCollapsed && isTextBlock && (safeSourceUrl || isEditing) && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="flex shrink-0 items-center gap-2 border-b border-white/[0.06] bg-white/[0.02] px-3.5 py-1.5 text-[11px]"
+                  >
+                    {sourceHost && <SiteFavicon hostname={sourceHost} size={14} />}
+                    {isEditing ? (
+                      <input
+                        value={note.sourceUrl ?? ''}
+                        placeholder="Источник (https://...)"
+                        onChange={(e) => {
+                          const next = notes.map((n) => (n.id === note.id ? { ...n, sourceUrl: e.target.value } : n));
+                          setNotes(next);
+                          scheduleSave({ notes: next });
+                        }}
+                        className="w-full min-w-0 bg-transparent font-mono text-[10.5px] text-sky-200 outline-none placeholder:text-zinc-600"
+                      />
+                    ) : safeSourceUrl ? (
+                      <a
+                        href={safeSourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex min-w-0 flex-1 items-center gap-1.5 truncate font-mono text-[10.5px] text-sky-300 hover:text-white hover:underline"
+                      >
+                        <span className="truncate">{sourceHost || safeSourceUrl}</span>
+                        <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                      </a>
+                    ) : null}
+                  </div>
+                )}
 
                 {/* Body */}
                 {!isCollapsed && (

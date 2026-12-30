@@ -305,6 +305,12 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             "arrange_board_layout",
             "move_board_cards",
             "update_entity_card",
+            "add_text_block",
+            "bulk_investigate_board",
+            "analyze_graph_topology",
+            "extract_iocs_to_board",
+            "manage_board_visibility",
+            "generate_executive_brief",
         }
         names = {t["name"] for t in GEMINI_TOOL_DECLARATIONS}
         self.assertEqual(names, expected_names)
@@ -751,6 +757,110 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             # 3. Update entity card notes
             upd = await toolkit.execute_tool(3, "update_entity_card", {"entity_id": "root-1", "notes": "Confirmed C2 host"})
             self.assertTrue(upd["ok"])
+
+    async def test_ai_journal_deduplication_and_text_block_and_topology_and_ioc_extraction(self) -> None:
+        fake_http = _FakeAsyncHttpClient()
+        state: dict = {
+            "nodes": [
+                {"id": "n-1", "kind": "IP", "label": "1.2.3.4", "riskScore": 80, "findings": []},
+                {"id": "n-2", "kind": "DOMAIN", "label": "hub.example.org", "riskScore": 60, "findings": []},
+                {"id": "n-3", "kind": "EMAIL", "label": "ops@example.org", "riskScore": 20, "findings": []},
+                {"id": "n-4", "kind": "ASN", "label": "AS14956", "riskScore": 10, "findings": []},
+            ],
+            "edges": [
+                {"id": "e1", "source": "n-1", "target": "n-2", "relation": "hosts"},
+                {"id": "e2", "source": "n-2", "target": "n-3", "relation": "whois_email"},
+            ],
+            "manualEdges": [],
+            "notes": [],
+            "positions": {
+                "n-1": {"x": 100.0, "y": 100.0},
+                "n-2": {"x": 420.0, "y": 100.0},
+                "n-3": {"x": 740.0, "y": 100.0},
+                "n-4": {"x": 100.0, "y": 420.0},
+            },
+            "aiCreatedIds": [],
+        }
+        created_counter = {"n": 10}
+
+        async def _v2_request(method: str, path: str, **kwargs):
+            fake_http.requests.append((method, path, kwargs))
+            if method == "GET" and path.endswith("/graph"):
+                return _FakeResponse(200, state)
+            if method == "POST" and path.endswith("/graph"):
+                state.update(kwargs.get("json") or {})
+                return _FakeResponse(200, {"ok": True})
+            if method == "POST" and path.endswith("/entities"):
+                created_counter["n"] += 1
+                body = kwargs.get("json") or {}
+                eid = f"ent-new-{created_counter['n']}"
+                state["nodes"].append({"id": eid, "kind": body["kind"], "label": body["value"]})
+                return _FakeResponse(201, {"entity": {"id": eid, "kind": body["kind"], "value": body["value"]}})
+            return _FakeResponse(200, {"ok": True})
+
+        fake_http.request = _v2_request  # type: ignore[method-assign]
+
+        async with OxDashToolkit(
+            api_base_url="http://api:4000/api/v1",
+            investigation_id="inv-42",
+            auth_header="Bearer test-token",
+            http_client=fake_http,
+        ) as toolkit:
+            # 1. AI Journal Jaccard deduplication skips near-identical repeat
+            j1 = await toolkit.execute_tool(1, "add_board_note", {
+                "title": "Итерация 1",
+                "body": "IP 1.2.3.4 принадлежит хостингу Cloudzy AS14956 и обслуживает домен hub.example.org с портами 22, 80, 443.",
+            })
+            self.assertTrue(j1["ok"])
+            self.assertFalse(j1.get("deduplicated", False))
+            body_after_first = state["notes"][0]["body"]
+
+            j2 = await toolkit.execute_tool(2, "add_board_note", {
+                "title": "Итерация 2",
+                "body": "IP 1.2.3.4 принадлежит хостингу Cloudzy AS14956 и обслуживает домен hub.example.org с портами 22, 80, 443!",
+            })
+            self.assertTrue(j2["ok"])
+            self.assertTrue(j2.get("deduplicated", False))
+            self.assertEqual(state["notes"][0]["body"], body_after_first)
+
+            # 2. add_text_block creates editorial card with category, sourceUrl and edge link
+            tb = await toolkit.execute_tool(3, "add_text_block", {
+                "title": "Досье из веб-поиска",
+                "content": "Обнаружены упоминания домена hub.example.org в отчётах о фишинге.",
+                "category": "Веб-разведка",
+                "source_url": "https://example.org/intel/report-42",
+                "linked_card_id": "n-2",
+            })
+            self.assertTrue(tb["ok"])
+            block = tb["block"]
+            self.assertEqual(block["kind"], "text-block")
+            self.assertEqual(block["category"], "Веб-разведка")
+            self.assertEqual(block["sourceUrl"], "https://example.org/intel/report-42")
+            self.assertTrue(any(e["source"] == "n-2" and e["target"] == block["id"] for e in state["manualEdges"]))
+
+            # 3. analyze_graph_topology finds hubs, orphans and shortest path
+            topo = await toolkit.execute_tool(4, "analyze_graph_topology", {"source_id": "n-1", "target_id": "n-3"})
+            self.assertTrue(topo["ok"])
+            self.assertEqual(topo["topHubs"][0]["id"], "n-2")
+            self.assertEqual(len(topo["shortestPath"]), 3)
+            self.assertEqual(topo["isolatedCount"], 1)
+
+            # 4. extract_iocs_to_board parses and adds entities
+            ioc_res = await toolkit.execute_tool(5, "extract_iocs_to_board", {
+                "text": "Found C2 8.8.4.4 and contact analyst@threat-lab.io linked to 0x28c6c06298d514db089934071355e5743bf21d60",
+                "source_card_id": "n-2",
+            })
+            self.assertTrue(ioc_res["ok"])
+            self.assertGreaterEqual(ioc_res["addedCount"], 3)
+
+            # 5. RAG v2 splits long AI journal notes into multiple overlapping chunks
+            long_journal = ("### Итерация анализа\nОбнаружен важный индикатор и связь с инфраструктурой. " * 60) + "UNIQUE_TAIL_MARKER_999"
+            chunks = HybridRagEngine.build_chunks_from_graph(
+                {"nodes": [], "edges": [], "notes": [{"id": "ai-long", "kind": "ai-report", "title": "AI-журнал", "body": long_journal}]},
+                investigation_id="inv-42",
+            )
+            self.assertGreater(len(chunks), 2)
+            self.assertTrue(any("UNIQUE_TAIL_MARKER_999" in c.text for c in chunks))
 
 
 if __name__ == "__main__":

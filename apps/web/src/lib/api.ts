@@ -51,7 +51,9 @@ export interface BoardNote {
   y: number;
   w?: number;
   h?: number;
-  kind?: 'note' | 'ai-report' | 'analyst-pad';
+  kind?: 'note' | 'ai-report' | 'analyst-pad' | 'text-block';
+  category?: string;
+  sourceUrl?: string;
   collapsed?: boolean;
   color?: string;
 }
@@ -526,7 +528,8 @@ export const api = {
   analyzeInvestigation: (
     investigationId: string,
     body: { provider?: 'gemini' | 'ollama'; language?: 'ru' | 'en'; model?: string } = {},
-  ) => request<AiAnalysisResult>(`/ai/investigations/${investigationId}/analyze`, { method: 'POST', body: JSON.stringify(body) }),
+    signal?: AbortSignal,
+  ) => request<AiAnalysisResult>(`/ai/investigations/${investigationId}/analyze`, { method: 'POST', body: JSON.stringify(body), signal }),
   runAiAgent: (
     investigationId: string,
     body: {
@@ -537,7 +540,8 @@ export const api = {
       maxIterations?: number;
       previousInteractionId?: string;
     },
-  ) => request<AiAnalysisResult>(`/ai/investigations/${investigationId}/agent`, { method: 'POST', body: JSON.stringify(body) }),
+    signal?: AbortSignal,
+  ) => request<AiAnalysisResult>(`/ai/investigations/${investigationId}/agent`, { method: 'POST', body: JSON.stringify(body), signal }),
   getAiChatHistory: (investigationId: string) =>
     request<{
       messages: Array<{

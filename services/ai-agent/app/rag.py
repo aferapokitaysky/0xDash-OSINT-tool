@@ -59,7 +59,7 @@ def split_with_overlap(text: str, chunk_size: int = _MAX_CHUNK_CHARS, overlap: i
         piece = cleaned[start : start + chunk_size]
         if piece:
             parts.append(piece)
-        if start + chunk_size >= len(cleaned) or len(parts) >= 4:
+        if start + chunk_size >= len(cleaned) or len(parts) >= 8:
             break
     return parts
 
@@ -482,15 +482,22 @@ class HybridRagEngine:
                         if isinstance(note.get(k), str) and str(note.get(k)).strip()
                     )
                     if title or body:
-                        chunks.append(
-                            RagChunk(
-                                id=nid,
-                                source_type="note",
-                                title=title or body[:80],
-                                text=f"[NOTE] {title}: {body}"[:_MAX_CHUNK_CHARS],
-                                metadata={"investigationId": investigation_id},
+                        kind_tag = str(note.get("kind") or "note").upper()
+                        full_note = f"[{kind_tag}] {title}: {body}"
+                        for part_idx, piece in enumerate(split_with_overlap(full_note)):
+                            chunks.append(
+                                RagChunk(
+                                    id=f"{nid}#p{part_idx}" if part_idx else nid,
+                                    source_type="note",
+                                    title=title or body[:80],
+                                    text=piece,
+                                    metadata={
+                                        "investigationId": investigation_id,
+                                        "noteId": nid,
+                                        "kind": note.get("kind") or "note",
+                                    },
+                                )
                             )
-                        )
 
         # Geo maps & clusters on the board
         raw_maps = graph.get("maps")

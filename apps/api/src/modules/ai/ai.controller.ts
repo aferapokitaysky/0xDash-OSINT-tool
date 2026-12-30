@@ -160,6 +160,35 @@ export class AiController {
     );
   }
 
+  @Post('investigations/:id/progress')
+  @Throttle({ default: { limit: 240, ttl: 60_000 } })
+  @Roles(Role.ADMIN, Role.ANALYST)
+  @ApiOperation({ summary: 'Emit live AI agent execution progress step to investigation WebSocket room' })
+  emitProgress(
+    @Param('id') id: string,
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          iteration: z.number().int().min(0).max(50).optional(),
+          phase: z.enum(['thinking', 'tool_start', 'tool_done', 'synthesizing']),
+          tool: z.string().max(80).optional(),
+          summary: z.string().min(1).max(300),
+          ok: z.boolean().optional(),
+        }),
+      ),
+    )
+    dto: {
+      iteration?: number;
+      phase: 'thinking' | 'tool_start' | 'tool_done' | 'synthesizing';
+      tool?: string;
+      summary: string;
+      ok?: boolean;
+    },
+    @Req() req: Request,
+  ) {
+    return this.aiService.emitAgentProgress(id, dto, req.user as SessionUser);
+  }
+
   @Get('investigations/:id/chat')
   @Roles(Role.ADMIN, Role.ANALYST, Role.VIEWER)
   @ApiOperation({ summary: 'Load persisted AI chat history for an investigation' })

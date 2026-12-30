@@ -30,6 +30,7 @@ import {
   type BoardCluster,
   type GraphNode,
 } from '@/lib/api';
+import type { AiProgressEvent } from '@/lib/realtime';
 import { useAuth } from '@/components/providers';
 import { Badge, Button, QueryError } from '@/components/ui/primitives';
 import { CryptoLogo, resolveNodeCryptoNetworks } from './crypto-badge';
@@ -155,6 +156,9 @@ export function AiAnalystModal({
   clusters,
   selectedIds,
   pinnedItems,
+  liveProgress = [],
+  onClearLiveProgress,
+  onFocusCard,
   onPinItems,
   onUnpinItem,
   onClearPins,
@@ -170,6 +174,9 @@ export function AiAnalystModal({
   clusters: BoardCluster[];
   selectedIds: string[];
   pinnedItems: PinnedChatItem[];
+  liveProgress?: AiProgressEvent[];
+  onClearLiveProgress?: () => void;
+  onFocusCard?: (cardId: string) => void;
   onPinItems: (items: PinnedChatItem[]) => void;
   onUnpinItem: (kind: PinnedChatItem['kind'], id: string) => void;
   onClearPins: () => void;
@@ -181,18 +188,19 @@ export function AiAnalystModal({
   const queryClient = useQueryClient();
   const { session } = useAuth();
   const isAdmin = session?.role === 'ADMIN';
+  const abortRef = useRef<AbortController | null>(null);
 
   const [provider, setProvider] = useState<'gemini' | 'ollama'>('gemini');
   const [language, setLanguage] = useState<'ru' | 'en'>('ru');
   const [selectedModel, setSelectedModel] = useState<string>(() => {
-    if (typeof window === 'undefined') return 'gemini-helium';
+    if (typeof window === 'undefined') return 'gemini-2.5-flash';
     try {
       const saved = window.localStorage.getItem(MODEL_STORAGE_KEY);
-      if (saved && saved.trim()) return saved.trim();
+      if (saved && saved.trim() && saved !== 'gemini-helium') return saved.trim();
     } catch {
       // ignore
     }
-    return 'gemini-helium';
+    return 'gemini-2.5-flash';
   });
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
@@ -558,23 +566,35 @@ export function AiAnalystModal({
       pins: PinnedChatItem[];
       mode: 'agent' | 'analyze';
     }) => {
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      onClearLiveProgress?.();
       const activeModel = provider === 'gemini' ? selectedModel : status?.ollamaModel || undefined;
       if (mode === 'analyze') {
-        return api.analyzeInvestigation(investigationId, {
-          provider,
-          language,
-          model: activeModel,
-        });
+        return api.analyzeInvestigation(
+          investigationId,
+          {
+            provider,
+            language,
+            model: activeModel,
+          },
+          ctrl.signal,
+        );
       }
       const composed = buildPromptWithContext(userText, pins).slice(0, 23_500);
-      return api.runAiAgent(investigationId, {
-        prompt: composed,
-        provider,
-        language,
-        model: activeModel || undefined,
-        maxIterations: 12,
-        previousInteractionId: interactionId || undefined,
-      });
+      return api.runAiAgent(
+        investigationId,
+        {
+          prompt: composed,
+          provider,
+          language,
+          model: activeModel || undefined,
+          maxIterations: 12,
+          previousInteractionId: interactionId || undefined,
+        },
+        ctrl.signal,
+      );
     },
     onSuccess: (data) => {
       const nextInteraction = data.interactionId || interactionId;
@@ -1018,6 +1038,31 @@ export function AiAnalystModal({
                               </div>
                             )}
 
+                            {msg.result && onFocusCard && (() => {
+                              const hay = `${msg.text} ${msg.result?.reportMarkdown ?? ''}`.toLowerCase();
+                              const mentioned = nodes.filter(
+                                (n) => n.label && n.label.length >= 4 && hay.includes(n.label.toLowerCase()),
+                              ).slice(0, 6);
+                              if (mentioned.length === 0) return null;
+                              return (
+                                <div className="flex flex-wrap items-center gap-1 pt-1">
+                                  <span className="mr-0.5 text-[9.5px] uppercase tracking-wider text-zinc-500">На доске:</span>
+                                  {mentioned.map((n) => (
+                                    <button
+                                      key={n.id}
+                                      type="button"
+                                      onClick={() => onFocusCard(n.id)}
+                                      title={`Показать ${n.label} на доске`}
+                                      className="inline-flex max-w-[170px] items-center gap-1 truncate rounded-md border border-[#6c8cd5]/30 bg-[#6c8cd5]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#b4c8f5] transition hover:border-[#6c8cd5]/60 hover:bg-[#6c8cd5]/20 hover:text-white"
+                                    >
+                                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#6c8cd5]" />
+                                      <span className="truncate">{n.label}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              );
+                            })()}
+
                             {msg.result && (
                               <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-2">
                                 <button
@@ -1079,9 +1124,36 @@ export function AiAnalystModal({
               )}
 
               {sendMut.isPending && (
-                <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-white/[0.07] bg-[#18181d] px-3.5 py-2.5 text-xs text-zinc-300">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />
-                  <span>Ассистент анализирует доску и выполняет проверки…</span>
+                <div className="space-y-2 rounded-2xl rounded-tl-sm border border-[#6c8cd5]/25 bg-[#16171e] px-3.5 py-2.5 text-xs text-zinc-300">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />
+                      <span className="font-medium text-zinc-100">
+                        {liveProgress.length > 0
+                          ? `Ассистент работает (шагов: ${liveProgress.filter((p) => p.phase === 'tool_done').length})…`
+                          : 'Ассистент изучает доску и планирует проверки…'}
+                      </span>
+                    </div>
+                  </div>
+                  {liveProgress.length > 0 && (
+                    <div className="wb-scroll max-h-36 space-y-1 overflow-y-auto border-t border-white/[0.06] pt-1.5">
+                      {liveProgress.slice(-8).map((ev, idx) => (
+                        <div key={`${ev.at ?? idx}-${idx}`} className="flex items-start gap-1.5 font-mono text-[10px] leading-4 text-zinc-400">
+                          <span
+                            className={cn(
+                              'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full',
+                              ev.phase === 'tool_start'
+                                ? 'animate-pulse bg-[#6c8cd5]'
+                                : ev.ok === false
+                                  ? 'bg-rose-400'
+                                  : 'bg-emerald-400',
+                            )}
+                          />
+                          <span className="min-w-0 flex-1 break-words">{ev.summary}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1383,6 +1455,30 @@ export function AiAnalystModal({
                   </div>
                 )}
 
+                {/* 1-Click Autonomous OSINT Mission Presets */}
+                <div className="mb-1.5 flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+                  {(
+                    [
+                      ['Полный разбор', 'Проведи полное расследование всех ключевых карточек через bulk_investigate_board и веб-поиск, создай текстовые инфо-блоки с источниками, сгруппируй в кластеры, проставь цвета и уверенность, и красиво расставь доску каскадом.'],
+                      ['SOCMINT', 'Пробей ники, почты, телефоны и персоны по всем соцсетям и базам утечек, поищи упоминания в интернете, добавь найденные связи и оформи веб-справки инфо-блоками на доске.'],
+                      ['Крипто', 'Проведи крипто-расследование кошельков: проверь контракты/AML, протрассируй потоки на 2–3 хопа, отметь биржи и риски цветами, и выстрой потоки на графе.'],
+                      ['Инфра', 'Проверь домены и IP (DNS, SSL, Wayback, Shodan, KEV, трекеры), найди скрытые связи через correlate_hidden_links, закрепи гео-карты и сгруппируй инфраструктуру.'],
+                      ['Порядок', 'Наведи порядок на доске: очисти дубли и ошибки через cleanup_board, сгруппируй карточки в логические кластеры, проставь уверенность и расставь всё красиво каскадом.'],
+                      ['Отчёт', 'Собери полный структурированный Executive Brief по всей доске (ключевые хабы, риски, связи, гипотезы) и запиши его в AI-журнал без дублей.'],
+                    ] as const
+                  ).map(([label, promptText]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      disabled={sendMut.isPending || neitherConfigured || !selectedProviderConfigured}
+                      onClick={() => submitMessage(promptText)}
+                      className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-zinc-300 transition hover:border-[#6c8cd5]/50 hover:bg-[#6c8cd5]/15 hover:text-white disabled:opacity-40"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
                 <textarea
                   ref={inputRef}
                   rows={1}
@@ -1456,19 +1552,31 @@ export function AiAnalystModal({
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={!draft.trim() || sendMut.isPending}
-                    onClick={() => submitMessage()}
-                    title="Отправить (Enter)"
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#6c8cd5] text-white shadow-sm transition hover:bg-[#7d9ce0] active:scale-95 disabled:opacity-35"
-                  >
-                    {sendMut.isPending ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
+                  {sendMut.isPending ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        abortRef.current?.abort();
+                        abortRef.current = null;
+                        onBoardMutated?.();
+                      }}
+                      title="Остановить выполнение ИИ"
+                      className="flex h-7 items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/20 px-2.5 text-[10.5px] font-semibold text-rose-200 transition hover:bg-rose-500/35 hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>Стоп</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!draft.trim()}
+                      onClick={() => submitMessage()}
+                      title="Отправить (Enter)"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#6c8cd5] text-white shadow-sm transition hover:bg-[#7d9ce0] active:scale-95 disabled:opacity-35"
+                    >
                       <Send className="h-3.5 w-3.5" />
-                    )}
-                  </button>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

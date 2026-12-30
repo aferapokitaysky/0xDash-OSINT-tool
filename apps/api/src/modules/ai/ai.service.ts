@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import { SessionUser } from '@osint/types';
 import { AccessControlService } from '../../common/access-control.service';
 import { SystemSettingsService } from '../../common/system-settings.service';
+import { EventsGateway } from '../events/events.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 
 export type AiProviderName = 'gemini' | 'ollama';
@@ -166,6 +167,7 @@ export class AiService implements OnModuleInit {
     private readonly accessControl: AccessControlService,
     private readonly configService: ConfigService,
     private readonly systemSettings: SystemSettingsService,
+    private readonly events: EventsGateway,
   ) {}
 
   async onModuleInit() {
@@ -483,17 +485,32 @@ export class AiService implements OnModuleInit {
     const internalSecret = this.configService.get<string>('AI_AGENT_INTERNAL_SECRET')?.trim() || '';
     const agentUrl = (this.configService.get<string>('AI_AGENT_URL') || 'http://ai-agent:8001').replace(/\/$/, '');
 
-    // Load recent persisted conversation history so Python AI agent keeps full multi-turn memory
+    // Load recent persisted conversation history (with compact digest of earlier turns for long sessions)
     let recentChatHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [];
     try {
       const storedChat = await this.systemSettings.getJson<{ messages?: StoredAiChatMessage[] }>(
         this.chatStorageKey(investigationId),
       );
       if (Array.isArray(storedChat?.messages)) {
-        recentChatHistory = storedChat.messages
-          .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && m.text.trim() && !m.error)
-          .slice(-10)
-          .map((m) => ({ role: m.role, text: m.text.trim().slice(0, 1400) }));
+        const cleanMsgs = storedChat.messages.filter(
+          (m) => (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && m.text.trim() && !m.error,
+        );
+        if (cleanMsgs.length > 10) {
+          const earlier = cleanMsgs.slice(0, -8);
+          const earlierDigest = earlier
+            .slice(-12)
+            .map((m) => `[${m.role === 'user' ? 'Analyst' : 'AI'}]: ${m.text.trim().slice(0, 180)}`)
+            .join('\n');
+          recentChatHistory.push({
+            role: 'assistant',
+            text: `Earlier conversation summary (${earlier.length} turns):\n${earlierDigest.slice(0, 1800)}`,
+          });
+          for (const m of cleanMsgs.slice(-8)) {
+            recentChatHistory.push({ role: m.role, text: m.text.trim().slice(0, 1400) });
+          }
+        } else {
+          recentChatHistory = cleanMsgs.map((m) => ({ role: m.role, text: m.text.trim().slice(0, 1400) }));
+        }
       }
     } catch {
       // non-fatal
@@ -562,6 +579,33 @@ export class AiService implements OnModuleInit {
 
     const fallback = await this.analyzeInvestigation(investigationId, dto, user);
     return { ...fallback, actions: [], boardMutated: false, viaPythonAgent: false };
+  }
+
+  async emitAgentProgress(
+    investigationId: string,
+    payload: {
+      iteration?: number;
+      phase: 'thinking' | 'tool_start' | 'tool_done' | 'synthesizing';
+      tool?: string;
+      summary: string;
+      ok?: boolean;
+    },
+    user: SessionUser,
+  ): Promise<{ ok: boolean }> {
+    const allowed = await this.accessControl.canAccessInvestigation(user, investigationId);
+    if (!allowed) throw new ForbiddenException('Access denied to this investigation');
+    try {
+      if (this.events?.server) {
+        this.events.emitToRoom(`investigation:${investigationId}`, 'ai.progress', {
+          investigationId,
+          ...payload,
+          at: Date.now(),
+        });
+      }
+    } catch {
+      // non-fatal
+    }
+    return { ok: true };
   }
 
   private chatStorageKey(investigationId: string): string {

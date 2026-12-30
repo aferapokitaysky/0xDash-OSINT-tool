@@ -67,6 +67,11 @@ MUTATING_TOOLS = {
     "arrange_board_layout",
     "move_board_cards",
     "update_entity_card",
+    "add_text_block",
+    "bulk_investigate_board",
+    "extract_iocs_to_board",
+    "manage_board_visibility",
+    "generate_executive_brief",
 }
 
 VALID_CARD_COLORS = {"none", "red", "amber", "emerald", "blue", "violet"}
@@ -687,6 +692,120 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 },
             },
             "required": ["entity_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "add_text_block",
+        "description": (
+            "Create a clean, spacious visual Text Info Block on the whiteboard (kind='text-block', NOT a sticky note) "
+            "ideal for presenting web-search findings, OSINT dossiers, timelines, or analytical conclusions with an optional "
+            "source URL (renders site favicon on the board) and category tag. Optionally link it to an existing card."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Clear headline for the info block."},
+                "content": {"type": "string", "description": "Rich Markdown body (headings, bullets, bold facts, links)."},
+                "category": {
+                    "type": "string",
+                    "enum": ["Веб-справка", "Досье", "Вывод", "Хронология", "Гипотеза", "Утечка"],
+                    "description": "Visual category badge on the block header. Default 'Веб-справка'.",
+                },
+                "source_url": {"type": "string", "description": "Optional public http(s) URL of the web source (displays site favicon & clickable link)."},
+                "linked_card_id": {"type": "string", "description": "Optional existing card ID to anchor beside and connect with an edge."},
+                "x": {"type": "number", "description": "Optional explicit X coordinate."},
+                "y": {"type": "number", "description": "Optional explicit Y coordinate."},
+            },
+            "required": ["title", "content"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "bulk_investigate_board",
+        "description": (
+            "Run a coordinated multi-entity deep OSINT sweep across up to 5 key/unenriched cards on the board in one step, "
+            "then run hidden-link correlation. Ideal for 'full investigation' missions."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "entity_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional explicit list of entity IDs to sweep (max 5). Omit to auto-pick top unenriched cards.",
+                },
+                "max_entities": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 5,
+                    "description": "Max entities to enrich in this sweep (default 3, max 5).",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "analyze_graph_topology",
+        "description": (
+            "Analyze the investigation graph structure: compute degree centrality (key hubs/bridges), "
+            "connected components, isolated nodes, and optionally find the shortest path between `source_id` and `target_id`."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "source_id": {"type": "string", "description": "Optional start node ID for shortest path."},
+                "target_id": {"type": "string", "description": "Optional end node ID for shortest path."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "extract_iocs_to_board",
+        "description": (
+            "Extract all IOCs (IPs, domains, emails, URLs, EVM/BTC/TRX crypto wallets, hashes, phones) from raw text, "
+            "logs, or webpage excerpts and add them neatly onto the board (optionally linked to `source_card_id`)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Raw text or excerpt to extract IOCs from."},
+                "source_card_id": {"type": "string", "description": "Optional parent card ID to connect extracted IOCs to."},
+                "max_items": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Max IOCs to add (default 12)."},
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "manage_board_visibility",
+        "description": (
+            "Pin/unpin key cards (so layout never moves them) or hide confirmed noise cards on the whiteboard."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "card_ids": {"type": "array", "items": {"type": "string"}, "description": "Card IDs to update."},
+                "action": {"type": "string", "enum": ["pin", "unpin", "hide"], "description": "Visibility/pin action."},
+            },
+            "required": ["card_ids", "action"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "generate_executive_brief",
+        "description": (
+            "Generate a structured case-wide executive brief summarizing all board entities, top risk findings, "
+            "clusters, and key relations, and append it cleanly to the living AI Journal."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "language": {"type": "string", "enum": ["ru", "en"], "description": "Report language (default 'ru')."},
+            },
+            "required": [],
         },
     },
 ]
@@ -1426,6 +1545,29 @@ class OxDashToolkit:
             if existing_idx is not None:
                 target = dict(notes[existing_idx])
                 prev_body = str(target.get("body") or "").rstrip()
+
+                # Smart deduplication: never append the same information twice to the AI Journal!
+                def _tok(s: str) -> set[str]:
+                    return set(re.findall(r"[\w.-]{3,}", s.lower(), re.UNICODE))
+
+                new_tokens = _tok(clean_body)
+                if prev_body and new_tokens:
+                    for existing_sec in prev_body.split("\n\n---\n\n"):
+                        sec_body = re.sub(r"^###[^\n]*\n+", "", existing_sec.strip())
+                        sec_tokens = _tok(sec_body or existing_sec)
+                        if not sec_tokens:
+                            continue
+                        inter = len(new_tokens & sec_tokens)
+                        union = len(new_tokens | sec_tokens)
+                        if union > 0 and (inter / union) >= 0.72:
+                            return {
+                                "ok": True,
+                                "appended": False,
+                                "deduplicated": True,
+                                "note": target,
+                                "message": "Identical or near-duplicate section already exists in AI Journal; skipped duplicate append.",
+                            }
+
                 merged_body = f"{prev_body}\n\n---\n\n{section}" if prev_body else section
                 target["body"] = merged_body
                 target["kind"] = "ai-report"
@@ -2305,9 +2447,342 @@ class OxDashToolkit:
         self.board_mutated = True
         return {"ok": True, "entity": updated}
 
+    async def add_text_block(
+        self,
+        title: str,
+        content: str = "",
+        category: str = "Веб-справка",
+        source_url: str | None = None,
+        linked_card_id: str | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        body: str | None = None,
+    ) -> dict[str, Any]:
+        clean_title = str(title or "Инфо-блок").strip()[:160]
+        clean_content = str(content or body or "").strip()[:8000]
+        if not clean_content:
+            raise ValueError("content cannot be empty")
+        clean_cat = str(category or "Веб-справка").strip()[:40]
+        clean_src: str | None = None
+        if source_url and str(source_url).strip():
+            raw_u = str(source_url).strip()
+            if re.match(r"^https?://", raw_u, re.IGNORECASE):
+                clean_src = raw_u[:500]
+
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        if not isinstance(graph, dict):
+            raise ValueError("Could not load investigation graph")
+        persistable = _extract_persistable_graph_data(graph)
+        notes = list(persistable.get("notes") or []) if isinstance(persistable.get("notes"), list) else []
+        positions = dict(persistable.get("positions") or {}) if isinstance(persistable.get("positions"), dict) else {}
+
+        line_count = max(clean_content.count("\n") + 1, len(clean_content) // 52 + 1)
+        frame_w = 460
+        frame_h = int(min(540, max(260, 110 + line_count * 20)))
+
+        linked_id = str(linked_card_id or "").strip()
+        if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+            bx, by = round(float(x), 1), round(float(y), 1)
+        else:
+            anchor: tuple[float, float] | None = None
+            if linked_id and isinstance(positions.get(linked_id), dict):
+                lp = positions[linked_id]
+                if isinstance(lp.get("x"), (int, float)) and isinstance(lp.get("y"), (int, float)):
+                    anchor = (float(lp["x"]) + 360.0, float(lp["y"]))
+            bx, by = compute_free_note_position(persistable, card_w=float(frame_w), card_h=float(frame_h), padding=52.0, anchor=anchor)
+
+        block_id = f"txt-{uuid.uuid4().hex[:8]}"
+        block_obj: dict[str, Any] = {
+            "id": block_id,
+            "title": clean_title,
+            "body": clean_content,
+            "x": bx,
+            "y": by,
+            "w": frame_w,
+            "h": frame_h,
+            "kind": "text-block",
+            "category": clean_cat,
+            "color": "#38bdf8",
+        }
+        if clean_src:
+            block_obj["sourceUrl"] = clean_src
+
+        notes.append(block_obj)
+        positions[block_id] = {"x": bx, "y": by}
+        persistable["notes"] = notes
+        persistable["positions"] = positions
+
+        if linked_id:
+            manual_edges = list(persistable.get("manualEdges") or []) if isinstance(persistable.get("manualEdges"), list) else []
+            manual_edges.append({
+                "id": f"m-{linked_id}-{block_id}-{uuid.uuid4().hex[:6]}",
+                "source": linked_id,
+                "target": block_id,
+                "relation": clean_cat.lower(),
+                "sourceName": "ai-copilot",
+            })
+            persistable["manualEdges"] = manual_edges
+
+        await self._mark_ai_created([block_id], persistable)
+        await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+        self.board_mutated = True
+        return {"ok": True, "block": block_obj, "aiMarked": True}
+
+    async def bulk_investigate_board(
+        self,
+        entity_ids: list[str] | None = None,
+        max_entities: int = 3,
+    ) -> dict[str, Any]:
+        limit = max(1, min(int(max_entities or 3), 5))
+        board = await self.get_board_state()
+        nodes = [n for n in (board.get("nodes") or []) if isinstance(n, dict) and n.get("id")]
+        if entity_ids:
+            targets = [str(e).strip() for e in entity_ids if str(e).strip()][:limit]
+        else:
+            # Prioritize entities with the fewest provider results first
+            ranked = sorted(nodes, key=lambda n: (len(n.get("providerResults") or []), -(n.get("riskScore") or 0)))
+            targets = [str(n["id"]) for n in ranked[:limit]]
+
+        summaries: list[dict[str, Any]] = []
+        for eid in targets:
+            try:
+                res = await self.investigate_entity_deep(eid, force_refresh=False)
+                summaries.append({
+                    "entityId": eid,
+                    "value": res.get("value"),
+                    "kind": res.get("kind"),
+                    "providersExecuted": res.get("providersExecuted"),
+                    "findingsCount": res.get("findingsCount", 0),
+                })
+            except Exception as exc:  # noqa: BLE001
+                summaries.append({"entityId": eid, "error": str(exc)})
+
+        self.board_mutated = True
+        return {"ok": True, "sweptCount": len(summaries), "results": summaries}
+
+    async def analyze_graph_topology(
+        self,
+        source_id: str | None = None,
+        target_id: str | None = None,
+    ) -> dict[str, Any]:
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        if not isinstance(graph, dict):
+            raise ValueError("Could not load investigation graph")
+        nodes = {str(n["id"]): n for n in (graph.get("nodes") or []) if isinstance(n, dict) and n.get("id")}
+        edges = [
+            e for e in [*(graph.get("edges") or []), *(graph.get("manualEdges") or [])]
+            if isinstance(e, dict) and str(e.get("source")) in nodes and str(e.get("target")) in nodes
+        ]
+        adj: dict[str, list[tuple[str, str]]] = {nid: [] for nid in nodes}
+        for e in edges:
+            s, t, rel = str(e["source"]), str(e["target"]), str(e.get("relation") or "linked")
+            if s == t:
+                continue
+            adj[s].append((t, rel))
+            adj[t].append((s, rel))
+
+        hubs = sorted(
+            [
+                {"id": nid, "label": nodes[nid].get("label"), "kind": nodes[nid].get("kind"), "degree": len(adj[nid])}
+                for nid in nodes
+            ],
+            key=lambda x: -x["degree"],
+        )
+        isolated = [h for h in hubs if h["degree"] == 0]
+
+        # Connected components count
+        seen: set[str] = set()
+        comp_count = 0
+        for nid in nodes:
+            if nid in seen:
+                continue
+            comp_count += 1
+            q = [nid]
+            seen.add(nid)
+            for cur in q:
+                for nb, _ in adj[cur]:
+                    if nb not in seen:
+                        seen.add(nb)
+                        q.append(nb)
+
+        shortest_path: list[dict[str, Any]] | None = None
+        if source_id and target_id and source_id in nodes and target_id in nodes:
+            prev: dict[str, tuple[str, str] | None] = {source_id: None}
+            q = [source_id]
+            found = source_id == target_id
+            for cur in q:
+                if found:
+                    break
+                for nb, rel in adj[cur]:
+                    if nb not in prev:
+                        prev[nb] = (cur, rel)
+                        if nb == target_id:
+                            found = True
+                            break
+                        q.append(nb)
+            if found:
+                path_steps: list[dict[str, Any]] = []
+                trace: str | None = target_id
+                while trace is not None:
+                    parent_info = prev.get(trace)
+                    path_steps.append({
+                        "id": trace,
+                        "label": nodes[trace].get("label"),
+                        "kind": nodes[trace].get("kind"),
+                        "viaRelation": parent_info[1] if parent_info else None,
+                    })
+                    trace = parent_info[0] if parent_info else None
+                path_steps.reverse()
+                shortest_path = path_steps
+
+        return {
+            "ok": True,
+            "nodeCount": len(nodes),
+            "edgeCount": len(edges),
+            "componentCount": comp_count,
+            "topHubs": hubs[:8],
+            "isolatedCount": len(isolated),
+            "shortestPath": shortest_path,
+        }
+
+    async def extract_iocs_to_board(
+        self,
+        text: str,
+        source_card_id: str | None = None,
+        max_items: int = 12,
+    ) -> dict[str, Any]:
+        raw = str(text or "")
+        limit = max(1, min(int(max_items or 12), 20))
+        candidates: list[tuple[str, str]] = []
+        seen: set[str] = set()
+
+        def _push(kind: str, val: str) -> None:
+            clean = val.strip().rstrip(".,;:)")
+            k = f"{kind}:{clean.lower()}"
+            if clean and k not in seen and len(candidates) < limit:
+                seen.add(k)
+                candidates.append((kind, clean))
+
+        for em in re.findall(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b", raw):
+            _push("EMAIL", em)
+        for w in re.findall(r"\b(?:0x[a-fA-F0-9]{40}|bc1[a-zA-HJ-NP-Z0-9]{25,62}|T[1-9A-HJ-NP-Za-km-z]{33})\b", raw):
+            _push("CRYPTO_WALLET", w)
+        for ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", raw):
+            parts = [int(p) for p in ip.split(".")]
+            if all(0 <= p <= 255 for p in parts):
+                _push("IP", ip)
+        for url in re.findall(r"https?://[^\s\"'<>]+", raw, re.IGNORECASE):
+            _push("URL", url)
+        for dom in re.findall(r"\b(?:[a-zA-Z0-9-]{1,63}\.)+(?:com|net|org|io|ru|ua|de|nl|uk|xyz|co|me|dev|app|ai|gov|edu|info)\b", raw, re.IGNORECASE):
+            if not any(k == "EMAIL" and v.lower().endswith(f"@{dom.lower()}") for k, v in candidates):
+                _push("DOMAIN", dom.lower())
+
+        added: list[dict[str, Any]] = []
+        for kind, val in candidates:
+            try:
+                res = await self.add_entity_to_board(
+                    kind=kind,
+                    value=val,
+                    parent_id=source_card_id,
+                    relation="extracted_ioc" if source_card_id else None,
+                )
+                added.append({"id": res.get("entityId"), "kind": kind, "value": val})
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("IOC add skipped for %s: %s", val, exc)
+
+        return {"ok": True, "extractedCount": len(candidates), "addedCount": len(added), "added": added}
+
+    async def manage_board_visibility(
+        self,
+        card_ids: list[str],
+        action: str,
+    ) -> dict[str, Any]:
+        clean_action = str(action or "").strip().lower()
+        if clean_action not in {"pin", "unpin", "hide"}:
+            raise ValueError("action must be one of: pin, unpin, hide")
+        clean_ids = [str(c).strip() for c in (card_ids or []) if str(c).strip()]
+        if not clean_ids:
+            raise ValueError("card_ids must be non-empty")
+
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        if not isinstance(graph, dict):
+            raise ValueError("Could not load investigation graph")
+        persistable = _extract_persistable_graph_data(graph)
+
+        if clean_action in {"pin", "unpin"}:
+            pinned = list(persistable.get("pinnedIds") or [])
+            if clean_action == "pin":
+                pinned = list(dict.fromkeys([*pinned, *clean_ids]))
+            else:
+                rm = set(clean_ids)
+                pinned = [p for p in pinned if p not in rm]
+            persistable["pinnedIds"] = pinned
+        else:
+            hidden = list(persistable.get("hiddenIds") or [])
+            persistable["hiddenIds"] = list(dict.fromkeys([*hidden, *clean_ids]))
+
+        await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+        self.board_mutated = True
+        return {"ok": True, "action": clean_action, "count": len(clean_ids)}
+
+    async def generate_executive_brief(self, language: str = "ru") -> dict[str, Any]:
+        board = await self.get_board_state()
+        topo = await self.analyze_graph_topology()
+        nodes = board.get("nodes") or []
+        is_ru = str(language or "ru").lower().startswith("ru")
+
+        high_risk = [n for n in nodes if (n.get("riskScore") or 0) > 0]
+        lines = [
+            f"- **Объектов на доске:** {board.get('nodeCount', 0)} · **Связей:** {board.get('edgeCount', 0)} · **Кластеров:** {board.get('clusterCount', 0)}"
+            if is_ru
+            else f"- **Board entities:** {board.get('nodeCount', 0)} · **Edges:** {board.get('edgeCount', 0)} · **Clusters:** {board.get('clusterCount', 0)}",
+        ]
+        if topo.get("topHubs"):
+            hub_str = ", ".join(f"`{h['label']}` ({h['degree']})" for h in topo["topHubs"][:5])
+            lines.append(f"- **Ключевые хабы:** {hub_str}" if is_ru else f"- **Key hubs:** {hub_str}")
+        if high_risk:
+            risk_str = ", ".join(f"`{n['label']}` (риск {n['riskScore']})" for n in high_risk[:6])
+            lines.append(f"- **Индикаторы с риском:** {risk_str}" if is_ru else f"- **Risk indicators:** {risk_str}")
+
+        brief_body = "\n".join(lines)
+        title = "Сводка кейса (Executive Brief)" if is_ru else "Case Executive Brief"
+        note_res = await self.add_board_note(title=title, body=brief_body, mode="append")
+        return {"ok": True, "brief": brief_body, "journal": note_res}
+
     # ------------------------------------------------------------------
-    # Dispatcher & action trace recorder
+    # Live WebSocket Progress Emitter & Dispatcher
     # ------------------------------------------------------------------
+
+    async def _emit_progress(
+        self,
+        *,
+        iteration: int,
+        phase: str,
+        summary: str,
+        tool: str | None = None,
+        ok: bool | None = None,
+    ) -> None:
+        if self._client is None or self._external_client is not None:
+            return
+        try:
+            payload: dict[str, Any] = {
+                "iteration": iteration,
+                "phase": phase,
+                "summary": summary[:280],
+            }
+            if tool:
+                payload["tool"] = tool
+            if ok is not None:
+                payload["ok"] = ok
+            await self._client.request(
+                "POST",
+                f"/ai/investigations/{self.investigation_id}/progress",
+                headers=self._headers(),
+                json=payload,
+                timeout=1.5,
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     @staticmethod
     def _summarize_tool_result(name: str, arguments: dict[str, Any], result: dict[str, Any], ok: bool) -> str:
@@ -2388,6 +2863,18 @@ class OxDashToolkit:
             return f"Moved {result.get('movedCount', 0)} card(s) to custom coordinates"
         if name == "update_entity_card":
             return f"Updated entity card {arguments.get('entity_id', '')}"
+        if name == "add_text_block":
+            return f"Created info block '{arguments.get('title', '')}' ({arguments.get('category', 'Веб-справка')})"
+        if name == "bulk_investigate_board":
+            return f"Bulk deep OSINT swept {result.get('sweptCount', 0)} board entities"
+        if name == "analyze_graph_topology":
+            return f"Analyzed graph topology: {result.get('nodeCount', 0)} nodes, {result.get('componentCount', 0)} component(s)"
+        if name == "extract_iocs_to_board":
+            return f"Extracted & added {result.get('addedCount', 0)} IOC(s) to board"
+        if name == "manage_board_visibility":
+            return f"Applied '{arguments.get('action')}' to {result.get('count', 0)} card(s)"
+        if name == "generate_executive_brief":
+            return "Generated executive case brief into AI Journal"
         return f"Executed {name}"
 
     async def execute_tool(
@@ -2427,6 +2914,12 @@ class OxDashToolkit:
             "arrange_board_layout": self.arrange_board_layout,
             "move_board_cards": self.move_board_cards,
             "update_entity_card": self.update_entity_card,
+            "add_text_block": self.add_text_block,
+            "bulk_investigate_board": self.bulk_investigate_board,
+            "analyze_graph_topology": self.analyze_graph_topology,
+            "extract_iocs_to_board": self.extract_iocs_to_board,
+            "manage_board_visibility": self.manage_board_visibility,
+            "generate_executive_brief": self.generate_executive_brief,
         }
 
         handler = dispatch.get(name)
@@ -2443,6 +2936,12 @@ class OxDashToolkit:
             )
             return err_res
 
+        await self._emit_progress(
+            iteration=iteration,
+            phase="tool_start",
+            tool=name,
+            summary=f"Выполняю: {name}",
+        )
         try:
             result = await handler(**args)
             ok = True
@@ -2454,13 +2953,21 @@ class OxDashToolkit:
         if ok and name in MUTATING_TOOLS:
             self.board_mutated = True
 
+        summary_text = self._summarize_tool_result(name, args, result, ok)
         self.actions.append(
             {
                 "iteration": iteration,
                 "tool": name,
                 "arguments": args,
-                "summary": self._summarize_tool_result(name, args, result, ok),
+                "summary": summary_text,
                 "ok": ok,
             }
+        )
+        await self._emit_progress(
+            iteration=iteration,
+            phase="tool_done",
+            tool=name,
+            summary=summary_text,
+            ok=ok,
         )
         return result

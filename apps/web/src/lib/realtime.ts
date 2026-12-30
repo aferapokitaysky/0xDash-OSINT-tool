@@ -98,6 +98,16 @@ export interface BoardUpdatedEvent {
   at?: number;
 }
 
+export interface AiProgressEvent {
+  investigationId: string;
+  iteration?: number;
+  phase: 'thinking' | 'tool_start' | 'tool_done' | 'synthesizing';
+  tool?: string;
+  summary: string;
+  ok?: boolean;
+  at?: number;
+}
+
 export function useBoardLiveUpdates(
   investigationId: string | undefined,
   entityIds: string[],
@@ -106,6 +116,7 @@ export function useBoardLiveUpdates(
     onEnrichmentCompleted?: (event: EnrichmentUpdate) => void;
     onAlertCreated?: (event: LiveAlertEvent) => void;
     onBoardUpdated?: (event: BoardUpdatedEvent) => void;
+    onAiProgress?: (event: AiProgressEvent) => void;
   },
 ) {
   const [connected, setConnected] = useState(false);
@@ -185,6 +196,9 @@ export function useBoardLiveUpdates(
     });
     socket.on('board.updated', (ev: BoardUpdatedEvent) => {
       handlersRef.current.onBoardUpdated?.(ev);
+    });
+    socket.on('ai.progress', (ev: AiProgressEvent) => {
+      handlersRef.current.onAiProgress?.(ev);
     });
 
     return () => {
