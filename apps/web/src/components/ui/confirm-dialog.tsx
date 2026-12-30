@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useId, useRef, type RefObject } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { Button } from './primitives';
 
@@ -55,21 +55,34 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const titleId = useId();
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
 
   useEffect(() => {
     if (!open) return;
+    const prevActive = document.activeElement as HTMLElement | null;
     cancelBtnRef.current?.focus();
+    return () => {
+      prevActive?.focus?.();
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        if (!loading) onCancel();
+        if (!loadingRef.current) onCancelRef.current();
       }
     }
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [open, loading, onCancel]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -77,7 +90,7 @@ export function ConfirmDialog({
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="confirm-dialog-title"
+      aria-labelledby={titleId}
       className="fixed inset-0 z-[120] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !loading) onCancel();
@@ -96,7 +109,7 @@ export function ConfirmDialog({
               <AlertTriangle className="h-4 w-4" />
             </div>
             <div>
-              <h3 id="confirm-dialog-title" className="text-sm font-semibold text-white">
+              <h3 id={titleId} className="text-sm font-semibold text-white">
                 {title}
               </h3>
               {description && (

@@ -128,7 +128,7 @@ export class GraphService {
     // Track undirected pairs to suppress redundant reciprocal edges (e.g. Domain -> IP when IP -> Domain already exists)
     const pairDirection = new Map<string, { source: string; target: string }>();
 
-    for (let hop = 0; hop < MAX_HOPS && frontier.length > 0 && visited.size < MAX_NODES; hop++) {
+    for (let hop = 0; hop < MAX_HOPS && frontier.length > 0; hop++) {
       const relations = await this.prisma.entityRelation.findMany({
         where: {
           OR: [{ fromId: { in: frontier } }, { toId: { in: frontier } }],
@@ -145,7 +145,7 @@ export class GraphService {
         const toIn = visited.has(rel.toId);
         const pairKey = rel.fromId < rel.toId ? `${rel.fromId}|${rel.toId}` : `${rel.toId}|${rel.fromId}`;
 
-        // Add newly discovered neighbor if under cap
+        // Add newly discovered neighbor only if under node cap
         if (!toIn && visited.size < MAX_NODES) {
           visited.add(rel.toId);
           nextFrontier.push(rel.toId);
@@ -162,30 +162,19 @@ export class GraphService {
           continue;
         }
         if (!existingDir) {
-          // Prefer direction going outward from already-known (earlier-hop) node
-          const src = fromIn || !toIn ? rel.fromId : rel.toId;
-          const tgt = src === rel.fromId ? rel.toId : rel.fromId;
-          pairDirection.set(pairKey, { source: src, target: tgt });
-          edgeMap.set(rel.id, {
-            id: rel.id,
-            source: src,
-            target: tgt,
-            relation: rel.relation,
-            confidence: rel.confidence,
-            sourceName: rel.source,
-          });
-        } else {
-          edgeMap.set(rel.id, {
-            id: rel.id,
-            source: existingDir.source,
-            target: existingDir.target,
-            relation: rel.relation,
-            confidence: rel.confidence,
-            sourceName: rel.source,
-          });
+          // Always preserve original directed relation semantics (fromId -> toId)
+          pairDirection.set(pairKey, { source: rel.fromId, target: rel.toId });
         }
+        edgeMap.set(rel.id, {
+          id: rel.id,
+          source: rel.fromId,
+          target: rel.toId,
+          relation: rel.relation,
+          confidence: rel.confidence,
+          sourceName: rel.source,
+        });
       }
-      frontier = nextFrontier;
+      frontier = visited.size < MAX_NODES ? nextFrontier : [];
     }
 
     const entities = visited.size

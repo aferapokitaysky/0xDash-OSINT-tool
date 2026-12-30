@@ -862,6 +862,37 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(len(chunks), 2)
             self.assertTrue(any("UNIQUE_TAIL_MARKER_999" in c.text for c in chunks))
 
+            # 6. add_text_block strips internal SSRF source_url and ignores unknown linked_card_id
+            ssrf_tb = await toolkit.execute_tool(6, "add_text_block", {
+                "title": "SSRF check",
+                "content": "Testing URL validation",
+                "source_url": "http://127.0.0.1:4000/internal",
+                "linked_card_id": "non-existent-card",
+            })
+            self.assertTrue(ssrf_tb["ok"])
+            self.assertFalse(ssrf_tb["block"].get("sourceUrl"))
+            self.assertFalse(any(e["source"] == "non-existent-card" for e in state["manualEdges"]))
+
+            # 7. bulk_investigate_board rejects off-board entity_ids
+            bulk_res = await toolkit.execute_tool(7, "bulk_investigate_board", {
+                "entity_ids": ["foreign-entity-999"],
+            })
+            self.assertTrue(bulk_res["ok"])
+            self.assertEqual(bulk_res["sweptCount"], 0)
+            self.assertEqual(bulk_res["results"], [])
+
+    def test_localized_progress_labels_ru_uk_en(self) -> None:
+        self.assertIn("доск", OxDashToolkit._describe_tool_start("get_board_state", {}, "ru").lower())
+        self.assertIn("дошк", OxDashToolkit._describe_tool_start("get_board_state", {}, "uk").lower())
+        self.assertIn("board", OxDashToolkit._describe_tool_start("get_board_state", {}, "en").lower())
+
+        summary_ru = OxDashToolkit._summarize_tool_result("get_board_state", {}, {"nodeCount": 6, "edgeCount": 4, "noteCount": 1}, True, "ru")
+        self.assertIn("6", summary_ru)
+        self.assertIn("4", summary_ru)
+
+        summary_en = OxDashToolkit._summarize_tool_result("bulk_investigate_board", {}, {"sweptCount": 3}, True, "en")
+        self.assertIn("3", summary_en)
+
 
 if __name__ == "__main__":
     unittest.main()

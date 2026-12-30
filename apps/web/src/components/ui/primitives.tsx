@@ -74,11 +74,11 @@ export function GlassSelect({
 
   useEffect(() => {
     if (!open) return;
-    function onDocClick(e: MouseEvent) {
+    function onDocPointer(e: PointerEvent) {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     }
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('pointerdown', onDocPointer);
+    return () => document.removeEventListener('pointerdown', onDocPointer);
   }, [open]);
 
   useEffect(() => {
@@ -89,7 +89,16 @@ export function GlassSelect({
   }, [focusIdx, open]);
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (!open) return;
+    if (!open) {
+      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && options.length > 0) {
+        event.preventDefault();
+        const cur = options.findIndex((o) => o.value === value);
+        scrollByKeyboardRef.current = true;
+        setFocusIdx(cur >= 0 ? cur : 0);
+        setOpen(true);
+      }
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -169,7 +178,10 @@ export function GlassSelect({
                   id={`${listId}-option-${idx}`}
                   tabIndex={-1}
                   aria-selected={active}
-                  onMouseEnter={() => setFocusIdx(idx)}
+                  onMouseEnter={() => {
+                    scrollByKeyboardRef.current = false;
+                    setFocusIdx(idx);
+                  }}
                   onClick={() => {
                     onChange(opt.value);
                     setOpen(false);

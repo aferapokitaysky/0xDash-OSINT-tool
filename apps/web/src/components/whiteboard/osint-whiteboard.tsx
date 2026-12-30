@@ -1097,9 +1097,14 @@ export function OsintWhiteboard({
       return kept;
     }
     const computed = routeBoardEdges(allEdges, geometries, appliedLayoutFlow);
-    lastEdgeRoutesRef.current = computed;
     return computed;
   }, [allEdges, geometries, appliedLayoutFlow, draggingCardIds]);
+
+  useEffect(() => {
+    if (draggingCardIds.length === 0) {
+      lastEdgeRoutesRef.current = edgeRoutes;
+    }
+  }, [edgeRoutes, draggingCardIds.length]);
 
   // Mutations
   const addEntityMut = useMutation({
@@ -1421,8 +1426,9 @@ export function OsintWhiteboard({
     const nextPositions = { ...resolvedPositions };
     let createdCount = 0;
     let updatedCount = 0;
+    let cursorY = basePos.y;
 
-    blocks.forEach((blk, idx) => {
+    blocks.forEach((blk) => {
       const factId = `note-fact-${entityId}-${blk.categoryKey}`;
       const bodyText = blk.items.map((it) => `${it.label}: ${it.value}`).join('\n');
       const cardW = 256;
@@ -1447,10 +1453,11 @@ export function OsintWhiteboard({
       } else {
         const desired = {
           x: basePos.x + (baseGeom?.w ?? 244) + 72,
-          y: basePos.y + idx * (cardH + 18),
+          y: cursorY,
         };
         const spot = findFreeSpot(desired, cardW, cardH, occupied, 24, 6, 'vertical');
         occupied.push({ id: factId, x: spot.x, y: spot.y, w: cardW, h: cardH });
+        cursorY = spot.y + cardH + 18;
         nextNotes.push({
           id: factId,
           title: blk.title,
@@ -1473,17 +1480,19 @@ export function OsintWhiteboard({
       nextEdges = addUniqueEdge(nextEdges, entityId, factId, blk.relation);
     });
 
+    const factIdSet = new Set(blocks.map((b) => `note-fact-${entityId}-${b.categoryKey}`));
+    const nextHidden = hiddenIds.filter((id) => !factIdSet.has(id));
     setNotes(nextNotes);
     setManualEdges(nextEdges);
     setPositions(nextPositions);
-    setHiddenIds((prev) => prev.filter((id) => !blocks.some((b) => `note-fact-${entityId}-${b.categoryKey}` === id)));
-    scheduleSave({ notes: nextNotes, manualEdges: nextEdges, positions: nextPositions });
+    setHiddenIds(nextHidden);
+    scheduleSave({ notes: nextNotes, manualEdges: nextEdges, positions: nextPositions, hiddenIds: nextHidden });
     showToast(
       createdCount > 0
         ? `Вынесено на граф: ${createdCount} инфо-блок(а)${updatedCount > 0 ? `, обновлено: ${updatedCount}` : ''}`
         : `Обновлено инфо-блоков: ${updatedCount}`,
     );
-  }, [graph.nodes, graph.edges, manualEdges, pushHistory, geometries, resolvedPositions, notes, scheduleSave, showToast]);
+  }, [graph.nodes, graph.edges, manualEdges, hiddenIds, pushHistory, geometries, resolvedPositions, notes, scheduleSave, showToast]);
 
   const addMapCard = useCallback((nearId?: string, atPos?: { x: number; y: number }) => {
     pushHistory();
@@ -1899,19 +1908,25 @@ export function OsintWhiteboard({
         }
         return;
       }
-      if (isTyping(e.target)) return;
+      if (isTyping(e.target) || isTyping(document.activeElement)) return;
 
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'z') {
+      const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+      if (mod && e.code === 'KeyZ') {
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
         return;
       }
-      if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
-      if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); setSelectedIds(Object.keys(geometries)); return; }
-      if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelectedNotes(); return; }
-      if (mod && e.key.toLowerCase() === 'c' && selectedIds.length > 0) {
+      if (mod && e.code === 'KeyY') { e.preventDefault(); redo(); return; }
+      if (mod && e.code === 'KeyA') {
+        e.preventDefault();
+        e.stopPropagation();
+        window.getSelection()?.removeAllRanges();
+        setSelectedIds(Object.keys(geometries));
+        return;
+      }
+      if (mod && e.code === 'KeyD') { e.preventDefault(); duplicateSelectedNotes(); return; }
+      if (mod && e.code === 'KeyC' && selectedIds.length > 0) {
         const labels = selectedIds
           .map((id) => graph.nodes.find((n) => n.id === id)?.label ?? notes.find((n) => n.id === id)?.body)
           .filter(Boolean);
@@ -1921,20 +1936,21 @@ export function OsintWhiteboard({
         }
         return;
       }
-      if (mod && e.key.toLowerCase() === 'v') { e.preventDefault(); void pasteFromClipboard(); return; }
-      if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen((v) => !v); return; }
+      if (mod && e.code === 'KeyV') { e.preventDefault(); void pasteFromClipboard(); return; }
+      if (mod && e.code === 'KeyK') { e.preventDefault(); setSearchOpen((v) => !v); return; }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedIds.length > 0) { e.preventDefault(); hideCardsOnBoard(selectedIds); }
         else if (selectedEdgeId) { e.preventDefault(); removeManualEdge(selectedEdgeId); }
         return;
       }
-      if (e.key.toLowerCase() === 'v') setTool('select');
-      else if (e.key.toLowerCase() === 'h') setTool('pan');
-      else if (e.key.toLowerCase() === 'c') setTool('connect');
-      else if (e.key.toLowerCase() === 'p') setTool('draw');
-      else if (e.key.toLowerCase() === 'n') addNoteCard(primarySelectedId ?? undefined);
-      else if (e.key.toLowerCase() === 'm') setShowMinimap((v) => !v);
-      else if (e.key.toLowerCase() === 'f') fitToView(selectedIds.length > 0);
+      if (mod || e.altKey) return;
+      if (e.code === 'KeyV') setTool('select');
+      else if (e.code === 'KeyH') setTool('pan');
+      else if (e.code === 'KeyC') setTool('connect');
+      else if (e.code === 'KeyP') setTool('draw');
+      else if (e.code === 'KeyN') addNoteCard(primarySelectedId ?? undefined);
+      else if (e.code === 'KeyM') setShowMinimap((v) => !v);
+      else if (e.code === 'KeyF') fitToView(selectedIds.length > 0);
       else if (e.key === '=' || e.key === '+') setZoom((z) => Math.min(2.2, z * 1.15));
       else if (e.key === '-') setZoom((z) => Math.max(0.25, z * 0.85));
       else if (e.key === '0') { setZoom(1); setPan({ x: 140, y: 110 }); }
@@ -3848,7 +3864,7 @@ export function OsintWhiteboard({
                     </div>
                   </div>
                   {!isCollapsedFact && (
-                    <div className="space-y-1.5 px-3 py-2 text-[11px]">
+                    <div className="wb-scroll max-h-[200px] space-y-1.5 overflow-y-auto px-3 py-2 text-[11px]">
                       {factItems.length > 0 ? (
                         factItems.map((it, i) => {
                           const toneCls =

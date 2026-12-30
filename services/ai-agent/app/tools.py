@@ -1611,7 +1611,7 @@ class OxDashToolkit:
 
         persistable["notes"] = notes
         persistable["positions"] = positions
-        if linked_id:
+        if linked_id and linked_id in available_ids:
             manual_edges = list(persistable.get("manualEdges") or []) if isinstance(persistable.get("manualEdges"), list) else []
             manual_edges.append({"id": f"m-{uuid.uuid4().hex}", "source": linked_id, "target": note_id, "relation": "заметка", "sourceName": "ai-copilot"})
             persistable["manualEdges"] = manual_edges
@@ -2470,11 +2470,26 @@ class OxDashToolkit:
         if source_url and str(source_url).strip():
             raw_u = str(source_url).strip()
             if re.match(r"^https?://", raw_u, re.IGNORECASE):
-                clean_src = raw_u[:500]
+                parsed_u = urllib.parse.urlparse(raw_u)
+                host = (parsed_u.hostname or "").lower()
+                is_private_ip = False
+                if host:
+                    try:
+                        is_private_ip = _is_non_public_ip(ipaddress.ip_address(host))
+                    except ValueError:
+                        is_private_ip = False
+                if host and "." in host and not host.endswith(".local") and not host.endswith(".internal") and not is_private_ip:
+                    clean_src = raw_u[:500]
 
         graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
         if not isinstance(graph, dict):
             raise ValueError("Could not load investigation graph")
+        available_ids = {
+            item["id"]
+            for key in ("nodes", "notes", "maps")
+            for item in (graph.get(key) if isinstance(graph.get(key), list) else [])
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        }
         persistable = _extract_persistable_graph_data(graph)
         notes = list(persistable.get("notes") or []) if isinstance(persistable.get("notes"), list) else []
         positions = dict(persistable.get("positions") or {}) if isinstance(persistable.get("positions"), dict) else {}
@@ -2515,7 +2530,7 @@ class OxDashToolkit:
         persistable["notes"] = notes
         persistable["positions"] = positions
 
-        if linked_id:
+        if linked_id and linked_id in available_ids:
             manual_edges = list(persistable.get("manualEdges") or []) if isinstance(persistable.get("manualEdges"), list) else []
             manual_edges.append({
                 "id": f"m-{linked_id}-{block_id}-{uuid.uuid4().hex[:6]}",
@@ -2539,17 +2554,20 @@ class OxDashToolkit:
         limit = max(1, min(int(max_entities or 3), 5))
         board = await self.get_board_state()
         nodes = [n for n in (board.get("nodes") or []) if isinstance(n, dict) and n.get("id")]
+        board_node_ids = {str(n["id"]) for n in nodes}
         if entity_ids:
-            targets = [str(e).strip() for e in entity_ids if str(e).strip()][:limit]
+            targets = [str(e).strip() for e in entity_ids if str(e).strip() in board_node_ids][:limit]
         else:
             # Prioritize entities with the fewest provider results first
             ranked = sorted(nodes, key=lambda n: (len(n.get("providerResults") or []), -(n.get("riskScore") or 0)))
             targets = [str(n["id"]) for n in ranked[:limit]]
 
         summaries: list[dict[str, Any]] = []
+        succeeded = 0
         for eid in targets:
             try:
                 res = await self.investigate_entity_deep(eid, force_refresh=False)
+                succeeded += 1
                 summaries.append({
                     "entityId": eid,
                     "value": res.get("value"),
@@ -2560,8 +2578,9 @@ class OxDashToolkit:
             except Exception as exc:  # noqa: BLE001
                 summaries.append({"entityId": eid, "error": str(exc)})
 
-        self.board_mutated = True
-        return {"ok": True, "sweptCount": len(summaries), "results": summaries}
+        if succeeded > 0:
+            self.board_mutated = True
+        return {"ok": True, "sweptCount": succeeded, "results": summaries}
 
     async def analyze_graph_topology(
         self,

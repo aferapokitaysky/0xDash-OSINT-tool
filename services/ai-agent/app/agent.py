@@ -8,6 +8,7 @@ against `OxDashToolkit` up to `max_iterations` (default 6, capped at 10).
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import json
 import logging
 import os
@@ -484,17 +485,32 @@ async def _run_generate_content_tool_loop(
             kwargs["thinking_config"] = thinking
         return genai_types.GenerateContentConfig(**kwargs)
 
-    # Hydrate multi-turn conversation memory so the agent never repeats itself or forgets prior turns
-    contents: list[Any] = []
+    # Hydrate multi-turn conversation memory with strict role alternation (user/model)
+    # so Gemini generate_content never rejects consecutive identical roles or a leading model turn.
+    raw_turns: list[tuple[str, str]] = []
     if chat_history:
         for item in chat_history[-10:]:
             if not isinstance(item, dict):
                 continue
             role = "model" if item.get("role") == "assistant" else "user"
             txt = str(item.get("text") or "").strip()[:1400]
-            if txt:
-                contents.append(genai_types.Content(role=role, parts=[genai_types.Part.from_text(text=txt)]))
-    contents.append(genai_types.Content(role="user", parts=[genai_types.Part.from_text(text=str(user_input))]))
+            if not txt:
+                continue
+            if not raw_turns and role == "model":
+                continue
+            if raw_turns and raw_turns[-1][0] == role:
+                raw_turns[-1] = (role, f"{raw_turns[-1][1]}\n\n{txt}"[:2400])
+            else:
+                raw_turns.append((role, txt))
+    if raw_turns and raw_turns[-1][0] == "user":
+        raw_turns[-1] = ("user", f"{raw_turns[-1][1]}\n\n{str(user_input)}")
+    else:
+        raw_turns.append(("user", str(user_input)))
+
+    contents: list[Any] = [
+        genai_types.Content(role=r, parts=[genai_types.Part.from_text(text=t)])
+        for r, t in raw_turns
+    ]
 
     model_chain = _build_model_chain(model)
     active_model = model_chain[0]
@@ -605,7 +621,8 @@ def _build_refusal_response(
     }
 
 
-_LAST_BOARD_FINGERPRINT: dict[str, dict[str, Any]] = {}
+_LAST_BOARD_FINGERPRINT: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
+_MAX_FINGERPRINT_ENTRIES = 256
 
 
 async def run_gemini_agent(
@@ -693,11 +710,23 @@ async def run_gemini_agent(
                     "noteCount": digest.get("noteCount", 0),
                     "resultsSum": sum(int(n.get("results") or 0) for n in compact_nodes),
                 }
-                prev_fp = _LAST_BOARD_FINGERPRINT.get(investigation_id)
-                _LAST_BOARD_FINGERPRINT[investigation_id] = cur_fp
+                fp_key = (hash(auth_header or ""), investigation_id)
+                prev_fp = _LAST_BOARD_FINGERPRINT.get(fp_key)
+                _LAST_BOARD_FINGERPRINT[fp_key] = cur_fp
+                _LAST_BOARD_FINGERPRINT.move_to_end(fp_key)
+                while len(_LAST_BOARD_FINGERPRINT) > _MAX_FINGERPRINT_ENTRIES:
+                    _LAST_BOARD_FINGERPRINT.popitem(last=False)
 
+                # Only omit full digest when continuing a stateful Interactions API session
+                # (stateless generate_content turns do not carry Turn-1 digest in chatHistory).
+                use_stateful_skip = (
+                    bool(previous_interaction_id)
+                    and not _should_skip_interactions_api(resolved_model)
+                    and prev_fp is not None
+                    and prev_fp == cur_fp
+                )
                 has_prior_chat = bool(chat_history and len(chat_history) > 0)
-                if has_prior_chat and prev_fp is not None and prev_fp == cur_fp:
+                if use_stateful_skip:
                     user_input = (
                         f"{user_input}\n\n"
                         f"[SYSTEM NOTE: Board state is UNCHANGED since your previous turn "
@@ -870,9 +899,15 @@ async def run_gemini_agent(
             }
             if last_interaction_id:
                 synthesis_kwargs["previous_interaction_id"] = last_interaction_id
-            final_interaction = await asyncio.to_thread(client.interactions.create, **synthesis_kwargs)
-            last_interaction_id = getattr(final_interaction, "id", None) or last_interaction_id
-            final_text = getattr(final_interaction, "output_text", "") or ""
+            try:
+                final_interaction = await asyncio.to_thread(client.interactions.create, **synthesis_kwargs)
+                last_interaction_id = getattr(final_interaction, "id", None) or last_interaction_id
+                final_text = getattr(final_interaction, "output_text", "") or ""
+            except Exception as synth_exc:  # noqa: BLE001
+                if _is_rate_limit_error(synth_exc) and toolkit.actions:
+                    final_text = _build_partial_quota_json(toolkit, language)
+                else:
+                    raise
 
         parsed = extract_structured_json(final_text)
         return {

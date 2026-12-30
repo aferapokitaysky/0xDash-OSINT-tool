@@ -9,7 +9,8 @@
 **/.env
 **/.env.*
 !.env.example
-OSINT-dashboard-frontend
-index.css
-index.js
-main.js
+.playwright-cli
+.pnpm-store
+apps/api/storage
+.osint-provider-keys.json
+**/__pycache__

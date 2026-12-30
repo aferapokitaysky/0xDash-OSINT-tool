@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test src/components/whiteboard/*.test.mjs src/lib/*.test.mjs"
   },
   "dependencies": {
     "@osint/plugin-sdk": "workspace:*",

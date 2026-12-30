@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { ArrowUpRight, Search, X } from 'lucide-react';
-import { api, type Entity, type EntityKind } from '@/lib/api';
+import { api, type EntityKind } from '@/lib/api';
 import { Badge, Button, EmptyState, GlassSelect, QueryError, Skeleton } from '@/components/ui/primitives';
 
 const kinds: EntityKind[] = ['IP', 'DOMAIN', 'URL', 'EMAIL', 'HASH', 'USERNAME', 'PHONE', 'CRYPTO_WALLET', 'ASN', 'PERSON', 'COMPANY', 'SOCIAL_PROFILE'];
@@ -13,51 +13,33 @@ export default function EntitiesPage() {
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [kind, setKind] = useState<string>('ALL');
-  const [extraItems, setExtraItems] = useState<Entity[]>([]);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
     return () => window.clearTimeout(timer);
   }, [query]);
 
-  const buildQueryStr = (cursor?: string | null) => {
-    const params = new URLSearchParams();
-    params.set('limit', '50');
-    if (debouncedQuery) params.set('q', debouncedQuery);
-    if (kind !== 'ALL') params.set('kind', kind);
-    if (cursor) params.set('cursor', cursor);
-    return `?${params.toString()}`;
-  };
-
-  const entities = useQuery({
+  const entities = useInfiniteQuery({
     queryKey: ['entities', debouncedQuery, kind],
-    queryFn: () => api.entities(buildQueryStr()),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams();
+      params.set('limit', '50');
+      if (debouncedQuery) params.set('q', debouncedQuery);
+      if (kind !== 'ALL') params.set('kind', kind);
+      if (pageParam) params.set('cursor', pageParam);
+      return api.entities(`?${params.toString()}`);
+    },
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   });
 
-  useEffect(() => {
-    setExtraItems([]);
-    setNextCursor(entities.data?.nextCursor ?? null);
-  }, [entities.data, debouncedQuery, kind]);
-
-  async function loadMore() {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const page = await api.entities(buildQueryStr(nextCursor));
-      setExtraItems((prev) => {
-        const seen = new Set([...(entities.data?.items ?? []).map((i) => i.id), ...prev.map((i) => i.id)]);
-        return [...prev, ...page.items.filter((i) => !seen.has(i.id))];
-      });
-      setNextCursor(page.nextCursor ?? null);
-    } finally {
-      setLoadingMore(false);
-    }
-  }
-
-  const items = [...(entities.data?.items ?? []), ...extraItems];
-  const totalCount = entities.data?.total ?? items.length;
+  const seenIds = new Set<string>();
+  const items = (entities.data?.pages ?? []).flatMap((p) => p.items).filter((item) => {
+    if (seenIds.has(item.id)) return false;
+    seenIds.add(item.id);
+    return true;
+  });
+  const totalCount = entities.data?.pages[0]?.total ?? items.length;
   const hasFilters = Boolean(query.trim() || kind !== 'ALL');
 
   const kindOptions = [
@@ -103,7 +85,7 @@ export default function EntitiesPage() {
             </button>
           )}
         </label>
-        <GlassSelect value={kind} onChange={setKind} options={kindOptions} ariaLabel="Фильтр по типу сущности" />
+        <GlassSelect value={kind} onChange={setKind} options={kindOptions} ariaLabel="Тип сущности" />
         {hasFilters && (
           <Button
             variant="ghost"
@@ -158,9 +140,13 @@ export default function EntitiesPage() {
         </section>
       )}
 
-      {nextCursor && (
+      {entities.hasNextPage && (
         <div className="flex justify-center pt-2">
-          <Button variant="secondary" loading={loadingMore} onClick={() => void loadMore()}>
+          <Button
+            variant="secondary"
+            loading={entities.isFetchingNextPage}
+            onClick={() => void entities.fetchNextPage()}
+          >
             Загрузить ещё
           </Button>
         </div>

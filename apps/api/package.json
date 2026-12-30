@@ -14,7 +14,7 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:studio": "prisma studio",
-    "test": "ts-node ./test/pagination.test.ts && ts-node ./test/providers.test.ts && ts-node ./test/pivot.test.ts && ts-node ./test/system-settings.test.ts && ts-node ./test/graph-cleanup.test.ts && ts-node ./test/access-control.test.ts"
+    "test": "ts-node ./test/pagination.test.ts && ts-node ./test/providers.test.ts && ts-node ./test/pivot.test.ts && ts-node ./test/system-settings.test.ts && ts-node ./test/graph-cleanup.test.ts && ts-node ./test/access-control.test.ts && ts-node ./test/graph-bfs.test.ts && ts-node ./test/wallet-monitor.test.ts && ts-node ./test/wallet-monitor-service.test.ts"
   },
   "dependencies": {
     "@nestjs/bullmq": "^10.2.0",

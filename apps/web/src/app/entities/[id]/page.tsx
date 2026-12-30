@@ -26,8 +26,15 @@ export default function EntityDossierPage() {
     },
   });
 
+  const completedJobIds = new Set(
+    updates
+      .filter((u) => Boolean(u.completedAt) || u.status === 'completed' || u.status === 'partial' || u.status === 'failed')
+      .map((u) => u.jobId),
+  );
   const latestProgress = [...updates].reverse().find((u) => typeof u.completed === 'number' && typeof u.total === 'number');
-  const isRunning = latestProgress && latestProgress.completed! < latestProgress.total!;
+  const isRunning = Boolean(
+    latestProgress && !completedJobIds.has(latestProgress.jobId) && latestProgress.completed! < latestProgress.total!,
+  );
 
   const enrich = useMutation({
     mutationFn: () => api.enrich(params.id, undefined, forceRefresh),

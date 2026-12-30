@@ -54,7 +54,6 @@ function str(v: unknown): string {
 }
 
 function cleanCpe(cpe: string): string {
-  // cpe:/a:openbsd:openssh:9.6p1 -> OpenSSH 9.6p1
   const parts = cpe.replace(/^cpe:2\.3:/i, '').replace(/^cpe:\//i, '').split(':').filter(Boolean);
   if (parts.length >= 4) {
     const product = parts[2].replace(/_/g, ' ');
@@ -68,11 +67,19 @@ function cleanCpe(cpe: string): string {
   return cpe;
 }
 
+export function normalizeGraphValue(val: string): string {
+  return val
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/+$/, '')
+    .replace(/\.+$/, '');
+}
+
 function isAlreadyOnGraph(val: string, connectedValues: Set<string>): boolean {
-  const norm = val.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  const norm = normalizeGraphValue(val);
   if (!norm) return true;
-  if (connectedValues.has(norm)) return true;
-  return false;
+  return connectedValues.has(norm);
 }
 
 function pushUnique(items: FactItem[], label: string, value: string, tone: FactTone = 'neutral') {
@@ -80,6 +87,13 @@ function pushUnique(items: FactItem[], label: string, value: string, tone: FactT
   if (!cleanVal) return;
   if (items.some((i) => i.label === label && i.value.toLowerCase() === cleanVal.toLowerCase())) return;
   items.push({ label, value: cleanVal, tone });
+}
+
+function parseValidPort(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return null;
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 1 || num > 65535) return null;
+  return num;
 }
 
 /**
@@ -94,8 +108,25 @@ export function extractEntityFactBlocks(
   const okResults = (node.results ?? []).filter((r) => r.status === 'OK' && r.data);
   if (okResults.length === 0) return [];
 
-  const portsSet = new Set<string>();
+  // Normalize connected values set defensively (strips trailing dots, schemes, slashes)
+  const normalizedConnected = new Set<string>();
+  connectedValues.forEach((v) => {
+    const n = normalizeGraphValue(v);
+    if (n) normalizedConnected.add(n);
+  });
+
+  const portsByNum = new Map<number, string>();
   const cpeSet = new Set<string>();
+  const techSet = new Set<string>();
+  const trackerSet = new Set<string>();
+  const missingSecSet = new Set<string>();
+  const sanSet = new Set<string>();
+  const nsSet = new Set<string>();
+  const mxSet = new Set<string>();
+  const vulnSet = new Set<string>();
+  const endpointSet = new Set<string>();
+  const flagSet = new Set<string>();
+
   const stackItems: FactItem[] = [];
   const sslItems: FactItem[] = [];
   const dnsItems: FactItem[] = [];
@@ -114,15 +145,20 @@ export function extractEntityFactBlocks(
           ? d.openPorts
           : [];
     for (const p of rawPorts) {
-      if (typeof p === 'number' && Number.isFinite(p)) {
-        const svc = PORT_SERVICE_NAMES[p];
-        portsSet.add(svc ? `${p}/${svc}` : `${p}/TCP`);
+      if (typeof p === 'number' || typeof p === 'string') {
+        const num = parseValidPort(p);
+        if (num !== null) {
+          const svc = PORT_SERVICE_NAMES[num] ?? 'TCP';
+          const prev = portsByNum.get(num);
+          if (!prev || prev === 'TCP') portsByNum.set(num, svc);
+        }
       } else if (p && typeof p === 'object') {
         const po = p as Record<string, unknown>;
-        const num = Number(po.port);
-        if (Number.isFinite(num)) {
-          const svc = str(po.service ?? po.banner) || PORT_SERVICE_NAMES[num] || 'TCP';
-          portsSet.add(`${num}/${svc.slice(0, 18)}`);
+        const num = parseValidPort(po.port);
+        if (num !== null) {
+          const svc = (str(po.service ?? po.banner) || PORT_SERVICE_NAMES[num] || 'TCP').slice(0, 18);
+          const prev = portsByNum.get(num);
+          if (!prev || prev === 'TCP') portsByNum.set(num, svc);
         }
       }
     }
@@ -153,46 +189,43 @@ export function extractEntityFactBlocks(
       : Array.isArray(d.detected_technologies)
         ? d.detected_technologies
         : [];
-    const techNames = techs
-      .map((t) => (typeof t === 'string' ? t : str(asObj(t).name)))
-      .filter(Boolean);
-    if (techNames.length > 0) {
-      pushUnique(stackItems, 'Технологии', Array.from(new Set(techNames)).slice(0, 8).join(', '), 'violet');
+    for (const t of techs) {
+      const name = typeof t === 'string' ? t.trim() : str(asObj(t).name);
+      if (name) techSet.add(name);
     }
     const trackers = Array.isArray(d.trackers) ? d.trackers : [];
-    const trackerNames = trackers
-      .map((t) => (typeof t === 'string' ? t : str(asObj(t).id ?? asObj(t).value ?? asObj(t).name)))
-      .filter(Boolean);
-    if (trackerNames.length > 0) {
-      pushUnique(stackItems, 'Трекеры', Array.from(new Set(trackerNames)).slice(0, 5).join(', '), 'amber');
+    for (const t of trackers) {
+      const name = typeof t === 'string' ? t.trim() : str(asObj(t).id ?? asObj(t).value ?? asObj(t).name);
+      if (name) trackerSet.add(name);
     }
     const missingSec = Array.isArray(d.missing_security_headers) ? d.missing_security_headers : [];
-    if (missingSec.length > 0) {
-      pushUnique(stackItems, 'Нет заголовков', missingSec.slice(0, 4).join(', '), 'amber');
+    for (const h of missingSec) {
+      const hs = str(h);
+      if (hs) missingSecSet.add(hs);
     }
 
     // 3. SSL / TLS
-    const issuer = str(d.issuer ?? asObj(d.issuer).O ?? asObj(d.issuer).CN);
-    if (issuer && !isAlreadyOnGraph(issuer, connectedValues)) {
+    const issuerObj = asObj(d.issuer);
+    const issuer = str(d.issuer) || str(issuerObj.O) || str(issuerObj.CN);
+    if (issuer && !isAlreadyOnGraph(issuer, normalizedConnected)) {
       pushUnique(sslItems, 'Издатель', issuer.slice(0, 60), 'emerald');
     }
-    const subjectCn = str(d.subject_cn ?? d.common_name ?? asObj(d.subject).CN);
-    if (subjectCn && !isAlreadyOnGraph(subjectCn, connectedValues)) {
+    const subjectObj = asObj(d.subject);
+    const subjectCn = str(d.subject_cn ?? d.common_name) || str(subjectObj.CN);
+    if (subjectCn && !isAlreadyOnGraph(subjectCn, normalizedConnected)) {
       pushUnique(sslItems, 'CN', subjectCn, 'blue');
     }
     const validTo = str(d.valid_to ?? d.not_after ?? d.expires_at);
     if (validTo) pushUnique(sslItems, 'Действует до', validTo.slice(0, 16), 'neutral');
     const sans = Array.isArray(d.sans) ? d.sans : Array.isArray(d.alt_names) ? d.alt_names : [];
-    const unseenSans = sans
-      .map((s) => str(s))
-      .filter((s) => s && !isAlreadyOnGraph(s, connectedValues));
-    if (unseenSans.length > 0) {
-      pushUnique(sslItems, 'SAN', Array.from(new Set(unseenSans)).slice(0, 5).join(', '), 'blue');
+    for (const s of sans) {
+      const sv = str(s);
+      if (sv && !isAlreadyOnGraph(sv, normalizedConnected)) sanSet.add(sv);
     }
 
     // 4. DNS, NETWORK & GEO (strictly skipping values already linked on the graph!)
     const prefix = str(d.announced_prefix ?? d.cidr ?? d.prefix);
-    if (prefix && !isAlreadyOnGraph(prefix, connectedValues)) {
+    if (prefix && !isAlreadyOnGraph(prefix, normalizedConnected)) {
       pushUnique(dnsItems, 'Подсеть', prefix, 'blue');
     }
     const country = str(d.country ?? d.country_name);
@@ -201,23 +234,24 @@ export function extractEntityFactBlocks(
       pushUnique(dnsItems, 'Локация', [city, country].filter(Boolean).join(', '), 'neutral');
     }
     const isp = str(d.isp ?? d.org ?? d.holder);
-    if (isp && !isAlreadyOnGraph(isp, connectedValues)) {
+    if (isp && !isAlreadyOnGraph(isp, normalizedConnected)) {
       pushUnique(dnsItems, 'Провайдер', isp.slice(0, 56), 'neutral');
     }
-    const flags: string[] = [];
-    if (d.is_vpn === true || d.vpn === true) flags.push('VPN');
-    if (d.is_proxy === true || d.proxy === true) flags.push('Proxy');
-    if (d.is_tor === true || d.tor === true) flags.push('Tor');
-    if (d.is_hosting === true || d.hosting === true || d.is_datacenter === true) flags.push('Hosting/VPS');
-    if (flags.length > 0) {
-      pushUnique(dnsItems, 'Тип сети', flags.join(' · '), flags.includes('Tor') ? 'rose' : 'amber');
+    if (d.is_vpn === true || d.vpn === true) flagSet.add('VPN');
+    if (d.is_proxy === true || d.proxy === true) flagSet.add('Proxy');
+    if (d.is_tor === true || d.tor === true) flagSet.add('Tor');
+    if (d.is_hosting === true || d.hosting === true || d.is_datacenter === true) flagSet.add('Hosting/VPS');
+
+    const nsRecords = Array.isArray(d.ns ?? d.ns_records) ? ((d.ns ?? d.ns_records) as unknown[]) : [];
+    for (const n of nsRecords) {
+      const nv = str(n).replace(/\.+$/, '');
+      if (nv && !isAlreadyOnGraph(nv, normalizedConnected)) nsSet.add(nv);
     }
-    const nsRecords = Array.isArray(d.ns ?? d.ns_records) ? (d.ns ?? d.ns_records) as unknown[] : [];
-    const cleanNs = nsRecords.map(str).filter((v) => v && !isAlreadyOnGraph(v, connectedValues));
-    if (cleanNs.length > 0) pushUnique(dnsItems, 'NS', Array.from(new Set(cleanNs)).slice(0, 4).join(', '), 'neutral');
-    const mxRecords = Array.isArray(d.mx ?? d.mx_records) ? (d.mx ?? d.mx_records) as unknown[] : [];
-    const cleanMx = mxRecords.map((m) => (typeof m === 'string' ? m : str(asObj(m).exchange ?? asObj(m).host))).filter((v) => v && !isAlreadyOnGraph(v, connectedValues));
-    if (cleanMx.length > 0) pushUnique(dnsItems, 'MX', Array.from(new Set(cleanMx)).slice(0, 3).join(', '), 'neutral');
+    const mxRecords = Array.isArray(d.mx ?? d.mx_records) ? ((d.mx ?? d.mx_records) as unknown[]) : [];
+    for (const m of mxRecords) {
+      const mv = (typeof m === 'string' ? m.trim() : str(asObj(m).exchange ?? asObj(m).host)).replace(/\.+$/, '');
+      if (mv && !isAlreadyOnGraph(mv, normalizedConnected)) mxSet.add(mv);
+    }
     const spf = str(d.spf);
     if (spf) pushUnique(dnsItems, 'SPF', spf.slice(0, 56), 'emerald');
     const dmarc = str(d.dmarc);
@@ -225,12 +259,13 @@ export function extractEntityFactBlocks(
 
     // 5. THREATS, CVEs & REPUTATION
     const vulns = Array.isArray(d.vulns) ? d.vulns : Array.isArray(d.cves) ? d.cves : [];
-    const vulnList = vulns.map((v) => (typeof v === 'string' ? v : str(asObj(v).id ?? asObj(v).cve))).filter(Boolean);
-    if (vulnList.length > 0) {
-      pushUnique(threatItems, 'CVE / Уязвимости', Array.from(new Set(vulnList)).slice(0, 6).join(', '), 'rose');
+    for (const v of vulns) {
+      const vv = typeof v === 'string' ? v.trim() : str(asObj(v).id ?? asObj(v).cve);
+      if (vv) vulnSet.add(vv);
     }
-    if (typeof d.blacklisted_count === 'number') {
-      const checked = Number(d.checked_lists ?? 8);
+    if (typeof d.blacklisted_count === 'number' && Number.isFinite(d.blacklisted_count)) {
+      const rawChecked = Number(d.checked_lists);
+      const checked = Number.isFinite(rawChecked) && rawChecked > 0 ? rawChecked : 8;
       pushUnique(
         threatItems,
         'DNSBL / RBL',
@@ -239,8 +274,11 @@ export function extractEntityFactBlocks(
       );
     }
     if (Array.isArray(d.breaches) && d.breaches.length > 0) {
-      const bNames = d.breaches.map((b) => (typeof b === 'string' ? b : str(asObj(b).name ?? asObj(b).title))).filter(Boolean);
-      pushUnique(threatItems, 'Утечки', `${d.breaches.length} баз: ${bNames.slice(0, 4).join(', ')}`, 'rose');
+      const bNames = d.breaches
+        .map((b) => (typeof b === 'string' ? b.trim() : str(asObj(b).name ?? asObj(b).title)))
+        .filter(Boolean);
+      const summary = bNames.length > 0 ? `${d.breaches.length} баз: ${bNames.slice(0, 4).join(', ')}` : `${d.breaches.length} баз`;
+      pushUnique(threatItems, 'Утечки', summary, 'rose');
     }
     if (typeof d.stealer_logs_count === 'number' && d.stealer_logs_count > 0) {
       pushUnique(threatItems, 'Стиллеры', `${d.stealer_logs_count} лог(ов)`, 'rose');
@@ -251,10 +289,10 @@ export function extractEntityFactBlocks(
     if (Number.isFinite(wbSnapshots) && wbSnapshots > 0) {
       pushUnique(archiveItems, 'Wayback снимки', String(wbSnapshots), 'blue');
     }
-    const jsEndpoints = Array.isArray(d.endpoints ?? d.api_endpoints) ? (d.endpoints ?? d.api_endpoints) as unknown[] : [];
-    const cleanEndpoints = jsEndpoints.map(str).filter(Boolean);
-    if (cleanEndpoints.length > 0) {
-      pushUnique(archiveItems, 'JS-эндпоинты', cleanEndpoints.slice(0, 4).join(', '), 'violet');
+    const jsEndpoints = Array.isArray(d.endpoints ?? d.api_endpoints) ? ((d.endpoints ?? d.api_endpoints) as unknown[]) : [];
+    for (const ep of jsEndpoints) {
+      const es = str(ep);
+      if (es) endpointSet.add(es);
     }
     const subCount = Number(d.subdomains_count ?? (Array.isArray(d.subdomains) ? d.subdomains.length : 0));
     if (Number.isFinite(subCount) && subCount > 0) {
@@ -262,12 +300,46 @@ export function extractEntityFactBlocks(
     }
   }
 
+  // Emit merged array facts (deduplicated across all providers)
+  if (techSet.size > 0) {
+    pushUnique(stackItems, 'Технологии', Array.from(techSet).slice(0, 8).join(', '), 'violet');
+  }
+  if (trackerSet.size > 0) {
+    pushUnique(stackItems, 'Трекеры', Array.from(trackerSet).slice(0, 5).join(', '), 'amber');
+  }
+  if (missingSecSet.size > 0) {
+    pushUnique(stackItems, 'Нет заголовков', Array.from(missingSecSet).slice(0, 4).join(', '), 'amber');
+  }
+  if (sanSet.size > 0) {
+    pushUnique(sslItems, 'SAN', Array.from(sanSet).slice(0, 5).join(', '), 'blue');
+  }
+  if (flagSet.size > 0) {
+    const flags = Array.from(flagSet);
+    pushUnique(dnsItems, 'Тип сети', flags.join(' · '), flags.includes('Tor') ? 'rose' : 'amber');
+  }
+  if (nsSet.size > 0) {
+    pushUnique(dnsItems, 'NS', Array.from(nsSet).slice(0, 4).join(', '), 'neutral');
+  }
+  if (mxSet.size > 0) {
+    pushUnique(dnsItems, 'MX', Array.from(mxSet).slice(0, 3).join(', '), 'neutral');
+  }
+  if (vulnSet.size > 0) {
+    pushUnique(threatItems, 'CVE / Уязвимости', Array.from(vulnSet).slice(0, 6).join(', '), 'rose');
+  }
+  if (endpointSet.size > 0) {
+    pushUnique(archiveItems, 'JS-эндпоинты', Array.from(endpointSet).slice(0, 4).join(', '), 'violet');
+  }
+
   const blocks: ExtractedFactBlock[] = [];
 
-  if (portsSet.size > 0 || cpeSet.size > 0) {
+  if (portsByNum.size > 0 || cpeSet.size > 0) {
     const portItems: FactItem[] = [];
-    if (portsSet.size > 0) {
-      pushUnique(portItems, 'Открытые порты', Array.from(portsSet).join(' · '), 'amber');
+    if (portsByNum.size > 0) {
+      const sortedPorts = Array.from(portsByNum.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([num, svc]) => `${num}/${svc}`);
+      const capped = sortedPorts.length > 20 ? `${sortedPorts.slice(0, 20).join(' · ')} +${sortedPorts.length - 20}` : sortedPorts.join(' · ');
+      pushUnique(portItems, 'Открытые порты', capped, 'amber');
     }
     if (cpeSet.size > 0) {
       pushUnique(portItems, 'ПО и ОС', Array.from(cpeSet).slice(0, 6).join(', '), 'blue');

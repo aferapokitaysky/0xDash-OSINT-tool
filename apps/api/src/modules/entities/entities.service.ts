@@ -58,17 +58,12 @@ export class EntitiesService {
     kind?: string,
   ) {
     const take = parseLimit(limit);
-    const cleanQ = q?.trim();
+    const cleanQ = q?.trim().slice(0, 200);
     const validKind = kind && Object.values(EntityKind).includes(kind as EntityKind) ? (kind as EntityKind) : undefined;
     const entityFilter: Prisma.EntityWhereInput = {
       ...(validKind ? { kind: validKind } : {}),
       ...(cleanQ
-        ? {
-            OR: [
-              { value: { contains: cleanQ, mode: 'insensitive' } },
-              { normalized: { contains: cleanQ.toLowerCase(), mode: 'insensitive' } },
-            ],
-          }
+        ? { normalized: { contains: cleanQ.toLowerCase(), mode: 'insensitive' } }
         : {}),
     };
 

@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { extractEntityFactBlocks, normalizeGraphValue } from './osint-fact-blocks.ts';
+
+test('normalizeGraphValue strips protocol, trailing dot, trailing slash, and whitespace', () => {
+  assert.equal(normalizeGraphValue('  HTTPS://Example.COM./  '), 'example.com');
+  assert.equal(normalizeGraphValue('ns1.cloudflare.com.'), 'ns1.cloudflare.com');
+  assert.equal(normalizeGraphValue('http://Sub.Domain.Org/path/'), 'sub.domain.org/path');
+});
+
+test('extractEntityFactBlocks validates ports (1..65535), deduplicates, sorts ascending, and cleans CPEs', () => {
+  const node = {
+    id: 'n-ip',
+    label: '153.75.81.200',
+    kind: 'IP',
+    riskScore: 0,
+    results: [
+      {
+        id: 'r1',
+        provider: 'shodan_internetdb',
+        status: 'OK',
+        data: {
+          ports: [443, 0, -5, 70000, '22', null, 80, 443],
+          cpes: ['cpe:2.3:a:nginx:nginx:1.27.5', 'cpe:/a:openbsd:openssh:9.6p1'],
+          vulns: ['CVE-2024-1234'],
+        },
+      },
+      {
+        id: 'r2',
+        provider: 'port_scanner',
+        status: 'OK',
+        data: {
+          open_ports: [{ port: 22, service: 'OpenSSH' }, { port: 8080, service: 'Proxy' }, { port: 0, service: 'Bogus' }],
+        },
+      },
+    ],
+  };
+
+  const blocks = extractEntityFactBlocks(node, new Set());
+  const portsBlock = blocks.find((b) => b.categoryKey === 'ports');
+  assert.ok(portsBlock, 'Expected ports fact block');
+
+  // Invalid ports 0, -5, 70000, null must be rejected; remaining sorted 22, 80, 443, 8080
+  const openPortsItem = portsBlock.items.find((i) => i.label === 'Открытые порты');
+  assert.ok(openPortsItem);
+  assert.equal(openPortsItem.value, '22/SSH · 80/HTTP · 443/HTTPS · 8080/Proxy');
+
+  // CPEs cleaned
+  const cpeItem = portsBlock.items.find((i) => i.label === 'ПО и ОС');
+  assert.ok(cpeItem);
+  assert.ok(cpeItem.value.includes('Nginx 1.27.5'));
+  assert.ok(cpeItem.value.includes('Openssh 9.6p1'));
+});
+
+test('extractEntityFactBlocks extracts object SSL issuer, merges cross-provider arrays, and suppresses already-connected values', () => {
+  const node = {
+    id: 'n-dom',
+    label: 'shoevents.org',
+    kind: 'DOMAIN',
+    riskScore: 10,
+    results: [
+      {
+        id: 'r-ssl',
+        provider: 'ssl_tls',
+        status: 'OK',
+        data: {
+          issuer: { O: "Let's Encrypt", CN: 'R11' },
+          subject: { CN: 'shoevents.org' },
+          valid_to: '2026-08-01',
+          sans: ['shoevents.org', 'www.shoevents.org', 'admin.shoevents.org'],
+        },
+      },
+      {
+        id: 'r-dns',
+        provider: 'dns_records',
+        status: 'OK',
+        data: {
+          ns: ['ns1.example.net.', 'ns2.example.net.'],
+          mx: ['mail.shoevents.org.'],
+          spf: 'v=spf1 include:_spf.google.com ~all',
+          dmarc: 'v=DMARC1; p=reject',
+        },
+      },
+      {
+        id: 'r-http1',
+        provider: 'http_headers',
+        status: 'OK',
+        data: {
+          server: 'nginx/1.27.5',
+          technologies: ['Nginx', 'React'],
+          missing_security_headers: ['CSP', 'HSTS'],
+        },
+      },
+      {
+        id: 'r-http2',
+        provider: 'tech_fingerprint',
+        status: 'OK',
+        data: {
+          technologies: ['React', 'Tailwind'],
+        },
+      },
+      {
+        id: 'r-dnsbl',
+        provider: 'dnsbl',
+        status: 'OK',
+        data: {
+          listed_count: 0,
+          checked_lists: 'not-a-number',
+        },
+      },
+    ],
+  };
+
+  // Mark self, www.shoevents.org, and ns1.example.net as already on the graph
+  const connected = new Set(['shoevents.org', 'www.shoevents.org', 'ns1.example.net']);
+  const blocks = extractEntityFactBlocks(node, connected);
+
+  const sslBlock = blocks.find((b) => b.categoryKey === 'ssl');
+  assert.ok(sslBlock, 'Expected SSL block');
+  assert.ok(sslBlock.items.some((i) => i.label === 'Издатель' && i.value === "Let's Encrypt"));
+  // SAN list should exclude self ('shoevents.org') and connected ('www.shoevents.org'), keeping only 'admin.shoevents.org'
+  const sanItem = sslBlock.items.find((i) => i.label === 'SAN');
+  assert.ok(sanItem);
+  assert.equal(sanItem.value, 'admin.shoevents.org');
+
+  const dnsBlock = blocks.find((b) => b.categoryKey === 'dns');
+  assert.ok(dnsBlock, 'Expected DNS block');
+  // ns1.example.net. should be filtered out via trailing-dot normalization, leaving ns2.example.net
+  const nsItem = dnsBlock.items.find((i) => i.label === 'NS');
+  assert.ok(nsItem);
+  assert.equal(nsItem.value, 'ns2.example.net');
+
+  const stackBlock = blocks.find((b) => b.categoryKey === 'stack');
+  assert.ok(stackBlock, 'Expected Stack block');
+  const techItem = stackBlock.items.find((i) => i.label === 'Технологии');
+  assert.ok(techItem);
+  // Merged across both providers without duplicates
+  assert.equal(techItem.value, 'Nginx, React, Tailwind');
+  const secItem = stackBlock.items.find((i) => i.label === 'Нет заголовков');
+  assert.ok(secItem);
+  assert.equal(secItem.value, 'CSP, HSTS');
+
+  const threatBlock = blocks.find((b) => b.categoryKey === 'threats');
+  // NaN checked_lists with listed_count=0 must be ignored rather than rendering '0 / NaN'
+  assert.equal(threatBlock, undefined);
+});
