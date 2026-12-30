@@ -3936,8 +3936,17 @@ export function OsintWhiteboard({
                         }}
                         className="h-full w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-200 outline-none placeholder:text-zinc-600 select-text"
                       />
-                    ) : (
+                    ) : note.body.trim() ? (
                       renderAiReportMarkdown(note.body, toggleTaskLine)
+                    ) : (
+                      <button
+                        type="button"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={() => setEditingNoteIds((previous) => previous.includes(note.id) ? previous : [...previous, note.id])}
+                        className="rounded-md text-left text-xs text-zinc-500 transition-colors hover:text-zinc-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#6c8cd5]"
+                      >
+                        Добавить текст
+                      </button>
                     )}
                   </div>
                 )}
