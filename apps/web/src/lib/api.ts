@@ -361,7 +361,18 @@ async function requestOnce<T>(path: string, init: RequestInit, canRefresh: boole
   }
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as ApiErrorShape | null;
-    throw new ApiError(response.status, payload?.error?.code ?? `HTTP_${response.status}`, payload?.error?.message ?? 'Request failed. Please try again.', payload?.error?.correlationId);
+    const rawMsg = payload?.error?.message;
+    const localized =
+      rawMsg === 'Invalid credentials'
+        ? 'Неверный email или пароль'
+        : rawMsg === 'Unauthorized'
+          ? 'Требуется авторизация'
+          : rawMsg === 'Forbidden'
+            ? 'Недостаточно прав для этого действия'
+            : response.status === 429 && !rawMsg
+              ? 'Слишком много запросов. Повторите через несколько секунд.'
+              : rawMsg ?? 'Ошибка запроса. Попробуйте ещё раз.';
+    throw new ApiError(response.status, payload?.error?.code ?? `HTTP_${response.status}`, localized, payload?.error?.correlationId);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;

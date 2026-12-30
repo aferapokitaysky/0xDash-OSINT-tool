@@ -54,23 +54,46 @@ export function GlassSelect({
   options,
   placeholder = 'Выберите значение…',
   className,
+  compact = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   options: SelectOption[];
   placeholder?: string;
   className?: string;
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [focusIdx, setFocusIdx] = useState<number>(-1);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
+    const currentIdx = options.findIndex((o) => o.value === value);
+    setFocusIdx(currentIdx >= 0 ? currentIdx : 0);
     function onDocClick(e: MouseEvent) {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setFocusIdx((i) => (options.length ? (i + 1) % options.length : -1));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setFocusIdx((i) => (options.length ? (i - 1 + options.length) % options.length : -1));
+      } else if (e.key === 'Enter') {
+        setFocusIdx((i) => {
+          if (i >= 0 && i < options.length) {
+            e.preventDefault();
+            onChange(options[i].value);
+            setOpen(false);
+          }
+          return i;
+        });
+      }
     }
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKey);
@@ -78,7 +101,7 @@ export function GlassSelect({
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, options, value, onChange]);
 
   const current = options.find((o) => o.value === value);
 
@@ -86,9 +109,12 @@ export function GlassSelect({
     <div ref={rootRef} className={cn('relative', className)}>
       <button
         type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className={cn(
-          'flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-[13px] outline-none transition-colors',
+          'flex w-full items-center justify-between gap-2 rounded-lg border text-left outline-none transition-colors',
+          compact ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-[13px]',
           open
             ? 'border-[#6c8cd5] bg-[#111113] text-white'
             : 'border-white/[0.14] bg-[#111113] text-zinc-100 hover:border-white/25',
@@ -101,23 +127,30 @@ export function GlassSelect({
       </button>
 
       {open && (
-        <div className="wb-select-pop wb-scroll absolute left-0 right-0 top-[calc(100%+6px)] z-50 max-h-64 overflow-y-auto rounded-xl border border-white/[0.09] bg-[#1c1c20] p-1.5 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]">
+        <div
+          role="listbox"
+          className="wb-select-pop wb-scroll absolute left-0 right-0 top-[calc(100%+6px)] z-50 max-h-64 overflow-y-auto rounded-xl border border-white/[0.09] bg-[#1c1c20] p-1.5 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]"
+        >
           {options.length === 0 ? (
             <p className="px-3 py-2 text-xs text-zinc-500">Нет доступных вариантов</p>
           ) : (
-            options.map((opt) => {
+            options.map((opt, idx) => {
               const active = opt.value === value;
+              const focused = idx === focusIdx;
               return (
                 <button
                   key={opt.value}
                   type="button"
+                  role="option"
+                  aria-selected={active}
+                  onMouseEnter={() => setFocusIdx(idx)}
                   onClick={() => {
                     onChange(opt.value);
                     setOpen(false);
                   }}
                   className={cn(
                     'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors',
-                    active
+                    active || focused
                       ? 'bg-[#27272c] text-white font-medium'
                       : 'text-zinc-300 hover:bg-[#27272c]/70 hover:text-white',
                   )}

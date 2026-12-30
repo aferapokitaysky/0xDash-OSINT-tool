@@ -90,12 +90,18 @@ export default function Home() {
         </button>
       </div>
 
-      {/* 0xDash Hero Banner — exact natural aspect ratio, zero cropping */}
-      <div className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0c0d10] shadow-[0_16px_40px_-20px_rgba(0,0,0,0.85)]">
+      {createQuickBoard.isError && (
+        <QueryError
+          error={createQuickBoard.error instanceof Error ? createQuickBoard.error : new Error('Не удалось создать доску')}
+        />
+      )}
+
+      {/* Compact 0xDash Hero Banner — keeps KPI widgets & boards above the fold */}
+      <div className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0c0d10] shadow-[0_14px_36px_-18px_rgba(0,0,0,0.85)]">
         <img
           src="/banner-0xdash.jpg"
           alt="0xDash — OSINT Workspace"
-          className="block h-auto w-full select-none"
+          className="block max-h-[148px] w-full select-none object-cover object-center"
         />
       </div>
 

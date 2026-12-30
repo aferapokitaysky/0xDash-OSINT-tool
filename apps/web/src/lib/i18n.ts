@@ -6,10 +6,18 @@ import { loadUiPrefs, type UiPrefs } from '@/components/dashboard/settings-modal
 export type UiLang = UiPrefs['lang']; // 'RU' | 'UA' | 'EN'
 
 export function useUiLang(): UiLang {
-  const [lang, setLang] = useState<UiLang>(() => loadUiPrefs().lang);
+  // SSR-safe default ('RU'), synced with localStorage on mount to prevent hydration mismatches
+  const [lang, setLang] = useState<UiLang>('RU');
 
   useEffect(() => {
-    const sync = () => setLang(loadUiPrefs().lang);
+    const sync = () => {
+      const next = loadUiPrefs().lang;
+      setLang(next);
+      if (typeof document !== 'undefined') {
+        document.documentElement.lang = next === 'UA' ? 'uk' : next === 'EN' ? 'en' : 'ru';
+      }
+    };
+    sync();
     window.addEventListener('osint:prefs-changed', sync);
     window.addEventListener('storage', sync);
     return () => {

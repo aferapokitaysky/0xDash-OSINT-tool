@@ -5,6 +5,44 @@ import Link from 'next/link';
 import { RotateCcw, TriangleAlert } from 'lucide-react';
 
 export default function GlobalError({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
-  useEffect(() => { console.error('Route error', error); }, [error]);
-  return <main className="grid min-h-screen place-items-center bg-brand-black p-6 text-white"><section className="max-w-lg border border-red-400/20 bg-red-500/[.05] p-8"><TriangleAlert className="h-6 w-6 text-red-300"/><p className="mt-6 text-[10px] font-bold uppercase tracking-widest text-red-200">Workspace interruption</p><h1 className="mt-2 font-serif text-4xl">This view couldn’t load.</h1><p className="mt-4 text-sm leading-6 text-brand-gray-100">No investigation data was changed. Try loading the view again, or return to the command center.</p><div className="mt-7 flex flex-wrap gap-3"><button onClick={reset} className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-3 text-xs font-bold uppercase tracking-widest text-black"><RotateCcw className="h-4 w-4"/>Try again</button><Link href="/" className="rounded-xl border border-white/15 px-4 py-3 text-xs font-bold uppercase tracking-widest hover:border-white/35">Command center</Link></div>{error.digest && <p className="mt-6 font-mono text-[10px] text-brand-gray-200">Reference {error.digest}</p>}</section></main>;
+  useEffect(() => {
+    console.error('Route error', error);
+  }, [error]);
+
+  return (
+    <main className="grid min-h-screen place-items-center bg-[#141416] p-6 text-[#ececef]">
+      <section className="w-full max-w-lg rounded-2xl border border-rose-500/25 bg-[#18181b] p-8 shadow-2xl">
+        <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300">
+          <TriangleAlert className="h-5 w-5" />
+        </div>
+        <p className="mt-5 font-mono text-[10.5px] font-semibold uppercase tracking-widest text-rose-300">
+          Сбой интерфейса
+        </p>
+        <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-white">
+          Не удалось отобразить страницу
+        </h1>
+        <p className="mt-3 text-xs leading-6 text-zinc-400">
+          Данные расследований не затронуты. Попробуйте перезагрузить экран или вернуться на главную.
+        </p>
+        <div className="mt-6 flex flex-wrap gap-2.5">
+          <button
+            type="button"
+            onClick={reset}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#6c8cd5] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#7d9be0]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" /> Повторить
+          </button>
+          <Link
+            href="/"
+            className="rounded-lg border border-white/[0.1] bg-[#202024] px-4 py-2.5 text-xs font-medium text-zinc-200 transition hover:bg-[#27272c] hover:text-white"
+          >
+            На главную
+          </Link>
+        </div>
+        {error.digest && (
+          <p className="mt-5 font-mono text-[10px] text-zinc-500">Код ошибки: {error.digest}</p>
+        )}
+      </section>
+    </main>
+  );
 }

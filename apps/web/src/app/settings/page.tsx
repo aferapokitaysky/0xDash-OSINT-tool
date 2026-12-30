@@ -19,7 +19,7 @@ import {
 import { safeHttpUrl } from '@/lib/utils';
 import { api, type Provider } from '@/lib/api';
 import { useAuth } from '@/components/providers';
-import { Badge, Button, QueryError, Skeleton } from '@/components/ui/primitives';
+import { Badge, Button, GlassSelect, QueryError, Skeleton } from '@/components/ui/primitives';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   ENTITY_KIND_LABELS,
@@ -455,19 +455,20 @@ function SettingsPageContent() {
               />
             </div>
 
-            <select
-              value={entityFilter}
-              onChange={(e) => setEntityFilter(e.target.value)}
-              aria-label="Фильтр по типу сущности"
-              className="rounded-lg border border-white/[0.08] bg-[#141416] px-3 py-2 text-xs text-zinc-200 outline-none focus:border-[#6c8cd5]"
-            >
-              <option value="all">Все типы ({entityCounts.total})</option>
-              {entityCounts.availableKinds.map((kind) => (
-                <option key={kind} value={kind}>
-                  {ENTITY_KIND_LABELS[kind] ?? kind} ({entityCounts.map.get(kind) ?? 0})
-                </option>
-              ))}
-            </select>
+            <div className="w-full sm:w-52">
+              <GlassSelect
+                value={entityFilter}
+                onChange={setEntityFilter}
+                options={[
+                  { value: 'all', label: `Все типы (${entityCounts.total})` },
+                  ...entityCounts.availableKinds.map((kind) => ({
+                    value: kind,
+                    label: `${ENTITY_KIND_LABELS[kind] ?? kind} (${entityCounts.map.get(kind) ?? 0})`,
+                  })),
+                ]}
+                compact
+              />
+            </div>
 
             {groupedBlocks.length > 1 && (
               <button
