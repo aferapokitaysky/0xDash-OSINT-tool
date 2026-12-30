@@ -3784,6 +3784,7 @@ export function OsintWhiteboard({
                     ) : (
                       <input
                         value={note.title}
+                        aria-label="Название заметки"
                         onPointerDown={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           const next = notes.map((n) => (n.id === note.id ? { ...n, title: e.target.value } : n));
@@ -3882,8 +3883,11 @@ export function OsintWhiteboard({
                     {sourceHost && <SiteFavicon hostname={sourceHost} size={14} />}
                     {isEditing ? (
                       <input
+                        type="url"
                         value={note.sourceUrl ?? ''}
-                        placeholder="Источник (https://...)"
+                        aria-label="Ссылка на источник"
+                        placeholder="Ссылка на источник"
+                        autoComplete="url"
                         onChange={(e) => {
                           const next = notes.map((n) => (n.id === note.id ? { ...n, sourceUrl: e.target.value } : n));
                           setNotes(next);
