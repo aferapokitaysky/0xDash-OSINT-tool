@@ -5287,12 +5287,12 @@ export function OsintWhiteboard({
           {notifications.map((n) => {
             const accent =
               n.tone === 'success'
-                ? 'border-l-emerald-400 bg-emerald-500/[0.08]'
+                ? 'border-l-emerald-400'
                 : n.tone === 'error'
-                  ? 'border-l-rose-400 bg-rose-500/[0.09]'
+                  ? 'border-l-rose-400'
                   : n.tone === 'loading'
-                    ? 'border-l-[#6c8cd5] bg-[#6c8cd5]/[0.09]'
-                    : 'border-l-[#98aee2] bg-[#16161b]/90';
+                    ? 'border-l-[#6c8cd5]'
+                    : 'border-l-[#98aee2]';
             return (
               <div
                 key={n.id}
