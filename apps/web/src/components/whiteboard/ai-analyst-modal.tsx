@@ -992,7 +992,7 @@ export function AiAnalystModal({
                     )}
                   >
                     {msg.role === 'user' ? (
-                      <div className="max-w-[88%] space-y-1.5 rounded-2xl rounded-tr-sm border border-[#6c8cd5]/30 bg-[#6c8cd5]/15 px-3.5 py-2.5 text-xs text-zinc-100">
+                      <div className="max-w-[90%] space-y-1.5 rounded-xl rounded-tr-sm border border-white/[0.1] bg-[#25272e] px-3.5 py-2.5 text-xs text-zinc-100">
                         {msg.pinned && msg.pinned.length > 0 && (
                           <div className="flex flex-wrap gap-1 border-b border-white/10 pb-1.5">
                             {msg.pinned.map((p) => (
@@ -1367,7 +1367,7 @@ export function AiAnalystModal({
 
               <div
                 ref={modelPopoverRef}
-                className="relative rounded-2xl border border-white/[0.09] bg-[#16161b] p-2 shadow-[0_8px_28px_rgba(0,0,0,0.4)] transition-all focus-within:border-[#6c8cd5]/50 focus-within:shadow-[0_0_0_3px_rgba(108,140,213,0.12)]"
+                className="relative rounded-xl border border-white/[0.09] bg-[#16161b] p-2 shadow-[0_8px_28px_rgba(0,0,0,0.25)] transition-[border-color,box-shadow] focus-within:border-[#6c8cd5]/50 focus-within:shadow-[0_0_0_3px_rgba(108,140,213,0.12)]"
               >
                 {/* Compact Antigravity-style Gemini Model Picker Popover (anchored cleanly above pill, NOT full width) */}
                 {modelMenuOpen && (
