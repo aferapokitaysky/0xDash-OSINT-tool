@@ -29,6 +29,7 @@ jobs:
       - name: Run Node unit tests (file intel, SSRF, providers, whiteboard, 3D physics)
         run: >-
           node --experimental-strip-types --test
+          apps/api/src/common/normalize-entity.test.mjs
           apps/api/src/modules/evidence/file-metadata.util.test.mjs
           apps/api/src/modules/providers/integrations/ssrf.util.test.mjs
           apps/api/src/modules/providers/integrations/new-providers.test.mjs

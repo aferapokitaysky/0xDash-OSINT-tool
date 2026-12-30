@@ -1,4 +1,5 @@
 import { parseLimit, sliceCursorPage } from '../../common/pagination';
+import { normalizeEntityValue } from '../../common/normalize-entity';
 import { BadRequestException, Injectable, ForbiddenException, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccessControlService } from '../../common/access-control.service';
@@ -191,7 +192,7 @@ export class InvestigationsService {
       throw new ForbiddenException('Access denied to this investigation');
     }
 
-    const normalized = dto.value.trim().toLowerCase();
+    const normalized = normalizeEntityValue(dto.kind, dto.value);
     const entity = await this.prisma.entity.upsert({
       where: { kind_normalized: { kind: dto.kind as any, normalized } },
       update: {},
@@ -205,7 +206,7 @@ export class InvestigationsService {
 
     const link = await this.prisma.investigationEntity.upsert({
       where: { investigationId_entityId: { investigationId, entityId: entity.id } },
-      update: { notes: dto.notes, tags: dto.tags ?? [] },
+      update: { notes: dto.notes, tags: dto.tags },
       create: {
         investigationId,
         entityId: entity.id,
