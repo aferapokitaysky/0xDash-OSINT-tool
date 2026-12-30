@@ -571,3 +571,45 @@ test('computeCascadeTreeLayout в режиме vertical ставит корен�
   assert.ok(resXs.size >= 3 && resXs.size <= 6, `expected 3..6 columns, got ${resXs.size}`);
   assert.ok(resYs.size >= 2, `expected multi-row grid, got ${resYs.size} rows`);
 });
+
+test('каскад сохраняет направление и группирует INFO-блоки по владельцам', () => {
+  const params = {
+    nodes: [{ id: 'a', kind: 'PHONE' }, { id: 'b', kind: 'PHONE' }],
+    edges: [{ source: 'a', target: 'b' }],
+    resultCards: [], allMaps: [], hiddenIds: [],
+    notes: [
+      { id: 'a-info', kind: 'info-fact', sourceEntityId: 'a' },
+      { id: 'a-messenger', kind: 'info-fact', sourceEntityId: 'a' },
+      { id: 'b-info', kind: 'info-fact', sourceEntityId: 'b' },
+    ],
+  };
+  const horizontal = computeCascadeTreeLayout({ ...params, orientation: 'horizontal' });
+  assert.ok(horizontal['a-info'].x > Math.max(horizontal.a.x, horizontal.b.x));
+  assert.equal(horizontal['a-info'].x, horizontal['a-messenger'].x);
+  assert.ok(horizontal['b-info'].y > horizontal['a-messenger'].y);
+  const vertical = computeCascadeTreeLayout({ ...params, orientation: 'vertical' });
+  assert.ok(vertical['a-info'].y > Math.max(vertical.a.y, vertical.b.y));
+  assert.ok(vertical['b-info'].x > vertical['a-messenger'].x);
+});
+
+test('равнозначные сущности выстраиваются на одном уровне над своими данными', () => {
+  const params = {
+    nodes: [{ id: 'a', kind: 'PHONE' }, { id: 'b', kind: 'PHONE' }],
+    edges: [{ source: 'a', target: 'b' }],
+    resultCards: [], allMaps: [], hiddenIds: [],
+    notes: [
+      { id: 'a1', kind: 'info-fact', sourceEntityId: 'a' },
+      { id: 'a2', kind: 'info-fact', sourceEntityId: 'a' },
+      { id: 'b1', kind: 'info-fact', sourceEntityId: 'b' },
+      { id: 'b2', kind: 'info-fact', sourceEntityId: 'b' },
+    ],
+    dimensions: Object.fromEntries(['a','b'].map((id) => [id, { w: 200, h: 100 }]).concat(['a1','a2','b1','b2'].map((id) => [id, { w: 240, h: 180 }]))),
+  };
+  const down = computeCascadeTreeLayout({ ...params, orientation: 'vertical' });
+  assert.equal(down.a.y, down.b.y);
+  assert.equal(down.a.x + 100, (down.a1.x + down.a2.x + 240) / 2);
+  assert.equal(down.b.x + 100, (down.b1.x + down.b2.x + 240) / 2);
+  const right = computeCascadeTreeLayout({ ...params, orientation: 'horizontal' });
+  assert.equal(right.a.x, right.b.x);
+  assert.ok(right.a1.x > right.a.x);
+});

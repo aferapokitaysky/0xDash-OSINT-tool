@@ -844,10 +844,16 @@ export function computeCascadeTreeLayout(params: {
     }
 
     // 2. Строим остовное дерево BFS от корня (приоритет исходящих связей)
+    const infoOwners = new Set((params.notes as Array<{ kind?: string; sourceEntityId?: string }>)
+      .filter((note) => note.kind === 'info-fact' && note.sourceEntityId && !hidden.has((note as { id?: string }).id ?? ''))
+      .map((note) => note.sourceEntityId));
+    const peers = !params.rootId && component.length > 1 && component.every((id) =>
+      byId.get(id)?.kind === byId.get(root)?.kind && (infoOwners.has(id) || results.has(id) || maps.has(id)))
+      ? component.slice().sort() : [root];
     const children = new Map<string, string[]>(component.map((id) => [id, []]));
-    const depth = new Map<string, number>([[root, 0]]);
-    const visited = new Set<string>([root]);
-    const bfsQueue: string[] = [root];
+    const depth = new Map<string, number>(peers.map((id) => [id, 0]));
+    const visited = new Set<string>(peers);
+    const bfsQueue: string[] = [...peers];
 
     for (let i = 0; i < bfsQueue.length; i++) {
       const parent = bfsQueue[i];
@@ -876,7 +882,7 @@ export function computeCascadeTreeLayout(params: {
       subtreeCount.set(id, total);
       return total;
     };
-    countSubtree(root);
+    peers.forEach(countSubtree);
 
     for (const [, kids] of Array.from(children.entries())) {
       kids.sort((a, b) => {
@@ -912,7 +918,17 @@ export function computeCascadeTreeLayout(params: {
 
       const subtreeWidth = new Map<string, number>();
       const measureWidth = (id: string): number => {
-        const ownW = sizeOf(id, 'entity').w;
+        const detailIds = [
+          ...(params.notes as Array<{ id: string; kind?: string; sourceEntityId?: string }>)
+            .filter((note) => note.kind === 'info-fact' && note.sourceEntityId === id && !hidden.has(note.id))
+            .map((note) => ({ id: note.id, kind: 'note' as const })),
+          ...(results.get(id) ?? []).map((card) => ({ id: card.id, kind: 'result' as const })),
+          ...(maps.get(id) ?? []).map((map) => ({ id: map.id, kind: 'map' as const })),
+        ];
+        const detailWidth = detailIds.length
+          ? Math.min(3, detailIds.length) * (Math.max(...detailIds.map((item) => sizeOf(item.id, item.kind).w)) + NODE_GAP_X) - NODE_GAP_X
+          : 0;
+        const ownW = Math.max(sizeOf(id, 'entity').w, detailWidth);
         const kids = children.get(id) ?? [];
         if (kids.length === 0) {
           subtreeWidth.set(id, ownW);
@@ -923,7 +939,7 @@ export function computeCascadeTreeLayout(params: {
         subtreeWidth.set(id, total);
         return total;
       };
-      measureWidth(root);
+      peers.forEach(measureWidth);
 
       const placeVertical = (id: string, leftX: number) => {
         const d = depth.get(id) ?? 0;
@@ -942,7 +958,11 @@ export function computeCascadeTreeLayout(params: {
           childLeft += kw + NODE_GAP_X;
         }
       };
-      placeVertical(root, START_X);
+      let rootLeft = START_X;
+      for (const peer of peers) {
+        placeVertical(peer, rootLeft);
+        rootLeft += (subtreeWidth.get(peer) ?? sizeOf(peer, 'entity').w) + NODE_GAP_X;
+      }
     } else {
       // Слева → направо: главный блок слева по центру, справа столбцом его ветки, ещё правее — их ветки
       const colMaxW = new Map<number, number>();
@@ -971,7 +991,7 @@ export function computeCascadeTreeLayout(params: {
         subtreeHeight.set(id, total);
         return total;
       };
-      const totalCompH = measureHeight(root);
+      const totalCompH = peers.reduce((sum, peer, index) => sum + measureHeight(peer) + (index ? NODE_GAP_Y : 0), 0);
 
       const placeHorizontal = (id: string, topY: number) => {
         const d = depth.get(id) ?? 0;
@@ -990,7 +1010,11 @@ export function computeCascadeTreeLayout(params: {
           childTop += kh + NODE_GAP_Y;
         }
       };
-      placeHorizontal(root, cursorY);
+      let rootTop = cursorY;
+      for (const peer of peers) {
+        placeHorizontal(peer, rootTop);
+        rootTop += (subtreeHeight.get(peer) ?? sizeOf(peer, 'entity').h) + NODE_GAP_Y;
+      }
       compBottom = Math.max(compBottom, cursorY + totalCompH);
     }
 
@@ -1014,20 +1038,40 @@ export function computeCascadeTreeLayout(params: {
       for (const map of maps.get(id) ?? []) detailItems.push({ id: map.id, kind: 'map', ownerX: ox, ownerId: id });
     }
     if (detailItems.length > 0) {
-      detailItems.sort((a, b) => a.ownerX - b.ownerX || a.ownerId.localeCompare(b.ownerId));
-      const gridCols = Math.min(6, Math.max(3, Math.ceil(Math.sqrt(detailItems.length * 1.35))));
-      const cellW = Math.max(...detailItems.map((it) => sizeOf(it.id, it.kind).w)) + 34;
-      const cellH = Math.max(...detailItems.map((it) => sizeOf(it.id, it.kind).h)) + 34;
-      const shelfTopY = compBottom + 84;
-      detailItems.forEach((item, idx) => {
-        const col = idx % gridCols;
-        const row = Math.floor(idx / gridCols);
-        commit(item.id, START_X + col * cellW, shelfTopY + row * cellH);
-        const placed = output[item.id];
-        if (placed) {
-          compBottom = Math.max(compBottom, placed.y + sizeOf(item.id, item.kind).h);
+      const owners = component.filter((id) => detailItems.some((item) => item.ownerId === id))
+        .sort((a, b) => orientation === 'horizontal'
+          ? output[a].y - output[b].y || output[a].x - output[b].x
+          : output[a].x - output[b].x || output[a].y - output[b].y);
+      if (orientation === 'horizontal') {
+        const detailX = Math.max(...component.map((id) => output[id].x + sizeOf(id, 'entity').w)) + COL_GAP_X;
+        let nextY = cursorY;
+        for (const owner of owners) {
+          const items = detailItems.filter((item) => item.ownerId === owner);
+          let y = Math.max(nextY, output[owner].y);
+          for (const item of items) {
+            commit(item.id, detailX, y);
+            y = output[item.id].y + sizeOf(item.id, item.kind).h + NODE_GAP_Y;
+            compBottom = Math.max(compBottom, y);
+          }
+          nextY = y + NODE_GAP_Y;
         }
-      });
+      } else {
+        const detailY = compBottom + ROW_GAP_Y;
+        let nextX = START_X;
+        for (const owner of owners) {
+          const items = detailItems.filter((item) => item.ownerId === owner);
+          const cellWidth = Math.max(...items.map((item) => sizeOf(item.id, item.kind).w)) + NODE_GAP_X;
+          const cellHeight = Math.max(...items.map((item) => sizeOf(item.id, item.kind).h)) + NODE_GAP_Y;
+          const columns = Math.min(3, items.length);
+          const width = columns * cellWidth - NODE_GAP_X;
+          const x = Math.max(nextX, output[owner].x + (sizeOf(owner, 'entity').w - width) / 2);
+          items.forEach((item, index) => {
+            commit(item.id, x + (index % columns) * cellWidth, detailY + Math.floor(index / columns) * cellHeight);
+            compBottom = Math.max(compBottom, output[item.id].y + sizeOf(item.id, item.kind).h);
+          });
+          nextX = x + width + NODE_GAP_X;
+        }
+      }
     }
 
     cursorY = compBottom + COMPONENT_GAP_Y;
