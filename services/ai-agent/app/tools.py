@@ -1069,6 +1069,7 @@ class OxDashToolkit:
         auth_header: str | None = None,
         rag_engine: HybridRagEngine | None = None,
         http_client: Any | None = None,
+        language: str = "ru",
     ) -> None:
         self.api_base_url = api_base_url.rstrip("/")
         self.investigation_id = validate_safe_id(investigation_id, "investigation_id")
@@ -1076,6 +1077,8 @@ class OxDashToolkit:
         self.rag_engine = rag_engine or HybridRagEngine(api_base_url=self.api_base_url)
         self._external_client = http_client
         self._client: Any = http_client
+        norm_lang = str(language or "ru").strip().lower()
+        self.language = "uk" if norm_lang in ("uk", "ua") else ("en" if norm_lang == "en" else "ru")
         self.actions: list[dict[str, Any]] = []
         self.board_mutated: bool = False
 
@@ -2785,97 +2788,186 @@ class OxDashToolkit:
             pass
 
     @staticmethod
-    def _summarize_tool_result(name: str, arguments: dict[str, Any], result: dict[str, Any], ok: bool) -> str:
+    def _describe_tool_start(name: str, arguments: dict[str, Any], lang: str = "ru") -> str:
+        def _t(ru: str, uk: str, en: str) -> str:
+            return uk if lang == "uk" else (en if lang == "en" else ru)
+
+        q = str(arguments.get("query") or "")[:40]
+        title = str(arguments.get("title") or "")[:40]
+        val = str(arguments.get("value") or "")[:40]
+        cl_name = str(arguments.get("name") or "")[:40]
+        url = str(arguments.get("url") or "")[:48]
+        mapping: dict[str, str] = {
+            "get_board_state": _t("Получаю состояние доски…", "Отримую стан дошки…", "Loading board state…"),
+            "rag_search_database": _t(f"Ищу в базе расследований «{q}»…", f"Шукаю в базі розслідувань «{q}»…", f"Searching case database for '{q}'…"),
+            "add_entity_to_board": _t(f"Добавляю на доску «{val}»…", f"Додаю на дошку «{val}»…", f"Adding '{val}' to board…"),
+            "run_osint_enrichment": _t("Запускаю OSINT-провайдеры по карточке…", "Запускаю OSINT-провайдери по картці…", "Running OSINT providers on entity…"),
+            "investigate_entity_deep": _t("Провожу глубокую OSINT-проверку объекта…", "Проводжу глибоку OSINT-перевірку об'єкта…", "Running deep OSINT sweep on entity…"),
+            "bulk_investigate_board": _t("Запускаю пакетную OSINT-проверку доски…", "Запускаю пакетну OSINT-перевірку дошки…", "Running bulk OSINT sweep across board…"),
+            "add_graph_relation": _t("Связываю карточки на графе…", "Зв'язую картки на графі…", "Connecting cards on graph…"),
+            "add_board_note": _t(f"Записываю новые факты в AI-журнал…", "Записую нові факти в AI-журнал…", "Appending new findings to AI Journal…"),
+            "add_text_block": _t(f"Создаю инфо-блок «{title or 'Справка'}»…", f"Створюю інфо-блок «{title or 'Довідка'}»…", f"Creating info block '{title or 'Brief'}'…"),
+            "correlate_hidden_links": _t("Ищу скрытые связи между объектами…", "Шукаю приховані зв'язки між об'єктами…", "Correlating hidden links across graph…"),
+            "analyze_graph_topology": _t("Анализирую топологию графа и ключевые хабы…", "Аналізую топологію графа та ключові хаби…", "Analyzing graph topology and key hubs…"),
+            "extract_iocs_to_board": _t("Извлекаю индикаторы (IOC) на доску…", "Витягую індикатори (IOC) на дошку…", "Extracting IOCs onto board…"),
+            "create_or_update_cluster": _t(f"Группирую карточки в кластер «{cl_name}»…", f"Групую картки в кластер «{cl_name}»…", f"Grouping cards into cluster '{cl_name}'…"),
+            "set_card_confidence": _t("Проставляю уровень уверенности на карточках…", "Проставляю рівень впевненості на картках…", "Updating card confidence scores…"),
+            "set_card_color": _t("Выделяю ключевые карточки цветами…", "Виділяю ключові картки кольорами…", "Highlighting key cards with colors…"),
+            "add_geo_map_card": _t("Добавляю гео-карту на доску…", "Додаю гео-карту на дошку…", "Pinning geo map card…"),
+            "arrange_board_layout": _t("Красиво расставляю карточки на доске…", "Акуратно розставляю картки на дошці…", "Arranging board layout…"),
+            "move_board_cards": _t("Перемещаю карточки на доске…", "Переміщую картки на дошці…", "Repositioning cards on board…"),
+            "update_entity_card": _t("Обновляю данные карточки…", "Оновлюю дані картки…", "Updating entity card…"),
+            "manage_board_visibility": _t("Обновляю видимость карточек…", "Оновлюю видимість карток…", "Updating card visibility…"),
+            "cleanup_board": _t("Проверяю доску на дубли и ошибки…", "Перевіряю дошку на дублі та помилки…", "Auditing board for duplicates & errors…"),
+            "generate_executive_brief": _t("Формирую итоговый аналитический отчёт…", "Формую підсумковий аналітичний звіт…", "Generating executive case brief…"),
+            "web_search_osint": _t(f"Ищу в интернете «{q}»…", f"Шукаю в інтернеті «{q}»…", f"Searching web for '{q}'…"),
+            "fetch_webpage_osint": _t(f"Читаю веб-страницу {url}…", f"Читаю веб-сторінку {url}…", f"Reading webpage {url}…"),
+            "get_entity_dossier": _t("Загружаю полное досье объекта…", "Завантажую повне досьє об'єкта…", "Loading full entity dossier…"),
+            "list_available_providers": _t("Проверяю доступные OSINT-провайдеры…", "Перевіряю доступні OSINT-провайдери…", "Checking available OSINT providers…"),
+            "trace_crypto_wallet": _t("Трассирую переводы криптокошелька…", "Трасую перекази криптогаманця…", "Tracing crypto wallet flows…"),
+            "run_osint_playbook": _t("Запускаю OSINT-плейбук…", "Запускаю OSINT-плейбук…", "Running OSINT playbook…"),
+            "run_pivot_scan": _t("Выполняю глубокий Pivot-поиск связей…", "Виконую глибокий Pivot-пошук зв'язків…", "Running deep pivot scan…"),
+            "get_case_timeline_and_correlations": _t("Изучаю таймлайн и пересечения с другими кейсами…", "Вивчаю таймлайн та перетини з іншими кейсами…", "Loading timeline & cross-case overlaps…"),
+            "create_watchlist_rule": _t("Создаю правило мониторинга Watchlist…", "Створюю правило моніторингу Watchlist…", "Creating Watchlist monitoring rule…"),
+            "start_wallet_monitor": _t("Подключаю мониторинг кошелька…", "Підключаю моніторинг гаманця…", "Starting wallet monitor…"),
+            "list_wallet_monitors": _t("Проверяю статус мониторинга кошельков…", "Перевіряю статус моніторингу гаманців…", "Checking wallet monitors…"),
+            "get_wallet_monitor_history": _t("Загружаю историю транзакций кошелька…", "Завантажую історію транзакцій гаманця…", "Loading wallet transaction history…"),
+            "add_wallet_transaction_to_graph": _t("Наношу транзакцию кошелька на граф…", "Наношу транзакцію гаманця на граф…", "Adding wallet transaction to graph…"),
+        }
+        return mapping.get(name, _t("Выполняю OSINT-операцию…", "Виконую OSINT-операцію…", f"Running {name}…"))
+
+    @staticmethod
+    def _summarize_tool_result(
+        name: str,
+        arguments: dict[str, Any],
+        result: dict[str, Any],
+        ok: bool,
+        lang: str = "ru",
+    ) -> str:
+        def _t(ru: str, uk: str, en: str) -> str:
+            return uk if lang == "uk" else (en if lang == "en" else ru)
+
         if not ok:
-            return f"{name} failed: {result.get('error', 'unknown error')}"
+            err = result.get("error", "unknown error")
+            return _t(f"Ошибка шага: {err}", f"Помилка кроку: {err}", f"{name} failed: {err}")
         if name == "rag_search_database":
             cnt = len(result.get("results") or [])
-            mode = "vector+bm25" if result.get("usedEmbeddings") else "bm25"
-            return f"RAG search '{arguments.get('query', '')}' returned {cnt} chunks ({mode})"
+            q = arguments.get("query", "")
+            return _t(f"Поиск по базе «{q}»: найдено {cnt} фрагм.", f"Пошук по базі «{q}»: знайдено {cnt} фрагм.", f"Database search '{q}': {cnt} matches")
         if name == "get_board_state":
-            return (
-                f"Loaded board state: {result.get('nodeCount', 0)} entities, "
-                f"{result.get('edgeCount', 0)} edges, {result.get('noteCount', 0)} notes"
+            n, e, nt = result.get("nodeCount", 0), result.get("edgeCount", 0), result.get("noteCount", 0)
+            return _t(
+                f"Получил состояние доски: {n} сущностей, {e} связей, {nt} заметок",
+                f"Отримав стан дошки: {n} сутностей, {e} зв'язків, {nt} нотаток",
+                f"Board state loaded: {n} entities, {e} edges, {nt} notes",
             )
         if name == "add_entity_to_board":
-            return f"Added {arguments.get('kind')} '{arguments.get('value')}' (id={result.get('entityId')})"
+            return _t(
+                f"Добавил {arguments.get('kind')} «{arguments.get('value')}» на доску",
+                f"Додав {arguments.get('kind')} «{arguments.get('value')}» на дошку",
+                f"Added {arguments.get('kind')} '{arguments.get('value')}' to board",
+            )
         if name == "run_osint_enrichment":
             ent = result.get("entity") or {}
-            return (
-                f"Enriched {ent.get('value') or arguments.get('entity_id')} "
-                f"(status={result.get('jobStatus')}, findings={ent.get('findingsCount', 0)})"
-            )
+            lbl = ent.get("value") or arguments.get("entity_id")
+            fc = ent.get("findingsCount", 0)
+            return _t(f"Проверил «{lbl}»: находок {fc}", f"Перевірив «{lbl}»: знахідок {fc}", f"Enriched '{lbl}': {fc} findings")
         if name == "add_graph_relation":
-            return f"Linked {arguments.get('source_id')} -[{arguments.get('relation')}]-> {arguments.get('target_id')}"
+            rel = arguments.get("relation") or "linked"
+            return _t(f"Связал карточки ({rel})", f"Зв'язав картки ({rel})", f"Linked cards ({rel})")
         if name == "add_board_note":
-            return f"Pinned board note '{arguments.get('title')}'"
+            if result.get("deduplicated"):
+                return _t("Дубль в AI-журнале пропущен", "Дубль в AI-журналі пропущено", "Skipped duplicate AI Journal entry")
+            ttl = arguments.get("title") or "AI-журнал"
+            return _t(f"Обновил AI-журнал: «{ttl}»", f"Оновив AI-журнал: «{ttl}»", f"Updated AI Journal: '{ttl}'")
         if name == "correlate_hidden_links":
-            return "Ran hidden-link correlation engine on investigation"
+            return _t("Проверил скрытые связи на графе", "Перевірив приховані зв'язки на графі", "Correlated hidden links across graph")
         if name == "create_watchlist_rule":
-            return f"Created watchlist rule '{arguments.get('name')}' ({arguments.get('trigger')})"
+            return _t(f"Создал правило Watchlist «{arguments.get('name')}»", f"Створив правило Watchlist «{arguments.get('name')}»", f"Created watchlist rule '{arguments.get('name')}'")
         if name == "start_wallet_monitor":
-            return f"Started {arguments.get('chain')} wallet monitoring; history is collected in the background"
+            return _t(f"Запустил мониторинг кошелька ({arguments.get('chain')})", f"Запустив моніторинг гаманця ({arguments.get('chain')})", f"Started {arguments.get('chain')} wallet monitoring")
         if name == "list_wallet_monitors":
-            return "Checked wallet monitoring status"
+            return _t("Проверил статус мониторинга кошельков", "Перевірив статус моніторингу гаманців", "Checked wallet monitoring status")
         if name == "get_wallet_monitor_history":
-            return f"Read {len(result.get('items') or [])} saved wallet transaction(s)"
+            cnt = len(result.get("items") or [])
+            return _t(f"Загрузил {cnt} транзакций кошелька", f"Завантажив {cnt} транзакцій гаманця", f"Loaded {cnt} wallet transaction(s)")
         if name == "add_wallet_transaction_to_graph":
-            return "Added a saved UTXO transaction and its input/output connections to the board"
+            return _t("Добавил транзакцию и связи на граф", "Додав транзакцію та зв'язки на граф", "Added wallet transaction to graph")
         if name == "list_available_providers":
-            return f"Listed {result.get('count', 0)} available OSINT providers"
+            cnt = result.get("count", 0)
+            return _t(f"Доступно {cnt} OSINT-провайдеров", f"Доступно {cnt} OSINT-провайдерів", f"Listed {cnt} available OSINT providers")
         if name == "get_entity_dossier":
-            return f"Loaded full dossier for {result.get('value') or arguments.get('entity_id')} ({result.get('findingsCount', 0)} findings)"
+            lbl = result.get("value") or arguments.get("entity_id")
+            fc = result.get("findingsCount", 0)
+            return _t(f"Изучил досье «{lbl}» (находок: {fc})", f"Вивчив досьє «{lbl}» (знахідок: {fc})", f"Loaded dossier for '{lbl}' ({fc} findings)")
         if name == "create_or_update_cluster":
             cl = result.get("cluster") or {}
-            return f"Cluster '{cl.get('name')}' ({len(cl.get('cardIds') or [])} cards)"
+            cnt = len(cl.get("cardIds") or [])
+            return _t(f"Кластер «{cl.get('name')}» ({cnt} карт.)", f"Кластер «{cl.get('name')}» ({cnt} карт.)", f"Cluster '{cl.get('name')}' ({cnt} cards)")
         if name == "set_card_confidence":
-            return f"Updated confidence on {len(result.get('updated') or {})} card(s)"
+            cnt = len(result.get("updated") or {})
+            return _t(f"Проставил уверенность на {cnt} карт.", f"Проставив впевненість на {cnt} карт.", f"Updated confidence on {cnt} card(s)")
         if name == "set_card_color":
-            return f"Tagged {len(result.get('updated') or {})} card(s) with accent color"
+            cnt = len(result.get("updated") or {})
+            return _t(f"Выделил цветом {cnt} карт.", f"Виділив кольором {cnt} карт.", f"Tagged {cnt} card(s) with accent color")
         if name == "add_geo_map_card":
-            return f"Pinned geo map card '{arguments.get('label')}'"
+            return _t(f"Добавил гео-карту «{arguments.get('label')}»", f"Додав гео-карту «{arguments.get('label')}»", f"Pinned geo map card '{arguments.get('label')}'")
         if name == "trace_crypto_wallet":
             tr = result.get("trace") or {}
-            return f"Traced {tr.get('chain', 'crypto')} wallet: +{tr.get('nodesAdded', 0)} wallets, +{tr.get('edgesAdded', 0)} flows"
+            na, ea = tr.get("nodesAdded", 0), tr.get("edgesAdded", 0)
+            return _t(f"Трассировка {tr.get('chain', 'крипто')}: +{na} кошельков, +{ea} потоков", f"Трасування {tr.get('chain', 'крипто')}: +{na} гаманців, +{ea} потоків", f"Traced {tr.get('chain', 'crypto')}: +{na} wallets, +{ea} flows")
         if name == "run_osint_playbook":
-            return f"OSINT playbook '{arguments.get('playbook_id') or 'list'}'"
+            pb = arguments.get("playbook_id") or "список"
+            return _t(f"Выполнил плейбук «{pb}»", f"Виконав плейбук «{pb}»", f"Ran OSINT playbook '{pb}'")
         if name == "run_pivot_scan":
-            return f"Ran deep pivot scan on {arguments.get('entity_id')}"
+            return _t("Завершил глубокий Pivot-поиск связей", "Завершив глибокий Pivot-пошук зв'язків", "Completed deep pivot scan")
         if name == "get_case_timeline_and_correlations":
-            return "Loaded case timeline, evidence, and cross-case correlations"
+            return _t("Загрузил таймлайн, улики и пересечения", "Завантажив таймлайн, докази та перетини", "Loaded timeline, evidence & cross-case overlaps")
         if name == "web_search_osint":
-            return f"Web search '{arguments.get('query', '')}' returned {result.get('count', 0)} results"
+            q = arguments.get("query", "")
+            cnt = result.get("count", 0)
+            return _t(f"Веб-поиск «{q}»: найдено {cnt} рез.", f"Веб-пошук «{q}»: знайдено {cnt} рез.", f"Web search '{q}': {cnt} results")
         if name == "fetch_webpage_osint":
-            return f"Read webpage {arguments.get('url', '')} (HTTP {result.get('statusCode', '?')})"
+            return _t(f"Прочитал страницу (HTTP {result.get('statusCode', '?')})", f"Прочитав сторінку (HTTP {result.get('statusCode', '?')})", f"Read webpage (HTTP {result.get('statusCode', '?')})")
         if name == "cleanup_board":
             c = result.get("cleanup") or {}
-            mode = "Previewed" if result.get("dryRun", True) else "Cleaned"
-            return (
-                f"{mode} board junk: {c.get('deduplicatedResults', 0)} dupes, "
-                f"{c.get('removedFailedResults', 0)} failed, {c.get('prunedGraphKeys', 0)} ghosts"
+            d, f_cnt, g = c.get("deduplicatedResults", 0), c.get("removedFailedResults", 0), c.get("prunedGraphKeys", 0)
+            return _t(
+                f"Аудит доски: {d} дублей, {f_cnt} ошибок, {g} призраков",
+                f"Аудит дошки: {d} дублів, {f_cnt} помилок, {g} привидів",
+                f"Board cleanup: {d} dupes, {f_cnt} failed, {g} ghosts",
             )
         if name == "investigate_entity_deep":
             provs = result.get("providersExecuted") or []
-            return f"Deep OSINT sweep on {result.get('value') or arguments.get('entity_id')}: ran {len(provs)} providers, {result.get('findingsCount', 0)} findings"
+            lbl = result.get("value") or arguments.get("entity_id")
+            fc = result.get("findingsCount", 0)
+            return _t(f"Глубокая проверка «{lbl}»: {len(provs)} пров., {fc} находок", f"Глибока перевірка «{lbl}»: {len(provs)} пров., {fc} знахідок", f"Deep sweep on '{lbl}': {len(provs)} providers, {fc} findings")
         if name == "arrange_board_layout":
-            return f"Arranged {result.get('arrangedCount', 0)} board cards in '{result.get('mode', 'cascade')}' layout"
+            cnt = result.get("arrangedCount", 0)
+            return _t(f"Расставил {cnt} карточек на доске", f"Розставив {cnt} карток на дошці", f"Arranged {cnt} cards on board")
         if name == "move_board_cards":
-            return f"Moved {result.get('movedCount', 0)} card(s) to custom coordinates"
+            cnt = result.get("movedCount", 0)
+            return _t(f"Переместил {cnt} карт.", f"Перемістив {cnt} карт.", f"Moved {cnt} card(s)")
         if name == "update_entity_card":
-            return f"Updated entity card {arguments.get('entity_id', '')}"
+            return _t("Обновил карточку сущности", "Оновив картку сутності", "Updated entity card")
         if name == "add_text_block":
-            return f"Created info block '{arguments.get('title', '')}' ({arguments.get('category', 'Веб-справка')})"
+            ttl = arguments.get("title", "")
+            return _t(f"Добавил инфо-блок «{ttl}»", f"Додав інфо-блок «{ttl}»", f"Created info block '{ttl}'")
         if name == "bulk_investigate_board":
-            return f"Bulk deep OSINT swept {result.get('sweptCount', 0)} board entities"
+            cnt = result.get("sweptCount", 0)
+            return _t(f"Пакетная проверка завершена: {cnt} сущностей", f"Пакетну перевірку завершено: {cnt} сутностей", f"Bulk OSINT sweep completed: {cnt} entities")
         if name == "analyze_graph_topology":
-            return f"Analyzed graph topology: {result.get('nodeCount', 0)} nodes, {result.get('componentCount', 0)} component(s)"
+            n, comp = result.get("nodeCount", 0), result.get("componentCount", 0)
+            return _t(f"Топология графа: {n} узлов, {comp} групп(ы)", f"Топологія графа: {n} вузлів, {comp} груп(и)", f"Graph topology: {n} nodes, {comp} component(s)")
         if name == "extract_iocs_to_board":
-            return f"Extracted & added {result.get('addedCount', 0)} IOC(s) to board"
+            cnt = result.get("addedCount", 0)
+            return _t(f"Извлёк и добавил {cnt} IOC на доску", f"Витягнув та додав {cnt} IOC на дошку", f"Extracted & added {cnt} IOC(s) to board")
         if name == "manage_board_visibility":
-            return f"Applied '{arguments.get('action')}' to {result.get('count', 0)} card(s)"
+            cnt = result.get("count", 0)
+            return _t(f"Обновил видимость {cnt} карт.", f"Оновив видимість {cnt} карт.", f"Updated visibility of {cnt} card(s)")
         if name == "generate_executive_brief":
-            return "Generated executive case brief into AI Journal"
-        return f"Executed {name}"
+            return _t("Сформировал сводный отчёт в AI-журнал", "Сформував зведений звіт в AI-журнал", "Generated executive brief into AI Journal")
+        return _t("Шаг выполнен", "Крок виконано", f"Completed {name}")
 
     async def execute_tool(
         self,
@@ -2940,7 +3032,7 @@ class OxDashToolkit:
             iteration=iteration,
             phase="tool_start",
             tool=name,
-            summary=f"Выполняю: {name}",
+            summary=self._describe_tool_start(name, args, self.language),
         )
         try:
             result = await handler(**args)
@@ -2953,7 +3045,7 @@ class OxDashToolkit:
         if ok and name in MUTATING_TOOLS:
             self.board_mutated = True
 
-        summary_text = self._summarize_tool_result(name, args, result, ok)
+        summary_text = self._summarize_tool_result(name, args, result, ok, self.language)
         self.actions.append(
             {
                 "iteration": iteration,

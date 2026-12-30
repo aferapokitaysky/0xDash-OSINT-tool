@@ -1192,15 +1192,23 @@ export function AiAnalystModal({
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />
                       <span className="font-medium text-zinc-100">
                         {liveProgress.length > 0
-                          ? `Ассистент работает (шагов: ${liveProgress.filter((p) => p.phase === 'tool_done').length})…`
-                          : 'Ассистент изучает доску и планирует проверки…'}
+                          ? language === 'en'
+                            ? `Working (steps: ${liveProgress.filter((p) => p.phase === 'tool_done').length})…`
+                            : `Ассистент работает (шагов: ${liveProgress.filter((p) => p.phase === 'tool_done').length})…`
+                          : messages.length > 1
+                            ? language === 'en'
+                              ? 'Checking board updates and continuing…'
+                              : 'Сверяю обновления доски и продолжаю…'
+                            : language === 'en'
+                              ? 'Analyzing request and board context…'
+                              : 'Анализирую запрос и контекст доски…'}
                       </span>
                     </div>
                   </div>
                   {liveProgress.length > 0 && (
                     <div role="status" aria-live="polite" className="wb-scroll max-h-36 space-y-1 overflow-y-auto border-t border-white/[0.06] pt-1.5">
                       {liveProgress.slice(-8).map((ev, idx) => (
-                        <div key={`${ev.at ?? idx}-${idx}`} className="flex items-start gap-1.5 font-mono text-[10px] leading-4 text-zinc-400">
+                        <div key={`${ev.at ?? idx}-${idx}`} className="flex items-start gap-1.5 text-[11px] leading-4 text-zinc-300">
                           <span
                             className={cn(
                               'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full',
