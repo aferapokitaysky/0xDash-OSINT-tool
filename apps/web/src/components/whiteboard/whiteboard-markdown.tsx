@@ -25,7 +25,7 @@ export function renderInlineMarkdown(text: string): React.ReactNode[] {
     }
     if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
       return (
-        <code key={i} className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-[11px] text-[#b4c8f5]">
+        <code key={i} className="break-all rounded bg-white/[0.08] px-1 py-0.5 font-mono text-[11px] text-[#b4c8f5]">
           {tok.slice(1, -1)}
         </code>
       );
@@ -40,7 +40,7 @@ export function renderInlineMarkdown(text: string): React.ReactNode[] {
             target="_blank"
             rel="noopener noreferrer"
             onPointerDown={(e) => e.stopPropagation()}
-            className="text-[#8cb0f8] underline decoration-[#8cb0f8]/40 underline-offset-2 hover:text-white"
+            className="break-all rounded-sm text-[#8cb0f8] underline decoration-[#8cb0f8]/40 underline-offset-2 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6c8cd5]"
           >
             {tok}
           </a>
