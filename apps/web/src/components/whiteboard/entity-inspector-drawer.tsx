@@ -186,8 +186,11 @@ export function EntityInspectorDrawer({
         : null;
     const googleDorks: Array<{ label: string; url: string }> = rawDorks
       ? rawDorks
-          .map((d: any) => ({ label: String(d?.label || 'Google'), url: safeHttpUrl(d?.url) }))
-          .filter((d: any): d is { label: string; url: string } => Boolean(d.url))
+          .map((entry: unknown) => {
+            const d = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+            return { label: typeof d.label === 'string' && d.label ? d.label : 'Google', url: typeof d.url === 'string' ? safeHttpUrl(d.url) : null };
+          })
+          .filter((d: { label: string; url: string | null }): d is { label: string; url: string } => Boolean(d.url))
       : isSocialTarget
         ? [
             { label: `Google: "${handle}"`, url: `https://www.google.com/search?q=${encodeURIComponent(`"${handle}"`)}` },
