@@ -30,6 +30,7 @@ import { SiteFavicon, extractSiteMeta } from './site-favicon';
 import { flattenEntries } from './whiteboard-geometry';
 import { extractEntityIntel, shortProviderName, type IntelTone } from './osint-result-summary';
 import { cn, safeHttpUrl } from '@/lib/utils';
+import { GlassSelect } from '@/components/ui/primitives';
 
 function drawerChipClasses(tone: IntelTone): string {
   switch (tone) {
@@ -97,10 +98,12 @@ export function EntityInspectorDrawer({
     const usernameRes = resList.find((r) => r.provider === 'username-osint' && r.status === 'OK');
     const deepRes = resList.find((r) => r.provider === 'social-profiles-deep' && r.status === 'OK');
     const personRes = resList.find((r) => r.provider === 'person-public-intel' && r.status === 'OK');
-    const uData = (usernameRes?.data ?? {}) as Record<string, any>;
-    const dData = (deepRes?.data ?? {}) as Record<string, any>;
-    const pData = (personRes?.data ?? {}) as Record<string, any>;
+    const uData = (usernameRes?.data ?? {}) as Record<string, unknown>;
+    const dData = (deepRes?.data ?? {}) as Record<string, unknown>;
+    const pData = (personRes?.data ?? {}) as Record<string, unknown>;
 
+    const wikipedia = pData.wikipedia && typeof pData.wikipedia === 'object'
+      ? pData.wikipedia as Record<string, unknown> : {};
     const profiles: Array<{
       platform: string;
       url: string;
@@ -115,23 +118,28 @@ export function EntityInspectorDrawer({
       ...(Array.isArray(uData.details) ? uData.details : []),
       ...(Array.isArray(dData.profiles) ? dData.profiles : []),
       ...(Array.isArray(pData.github_profiles)
-        ? pData.github_profiles.map((g: any) => ({ platform: 'GitHub', url: g.url, name: g.username, category: 'dev' }))
+        ? pData.github_profiles.map((entry: unknown) => {
+            const g = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+            return { platform: 'GitHub', url: g.url, name: g.username, category: 'dev' };
+          })
         : []),
       ...(Array.isArray(pData.orcid_profiles)
-        ? pData.orcid_profiles.map((o: any) => ({
-            platform: 'ORCID',
-            url: o.url,
-            name: o.name || o.credit_name,
-            bio: Array.isArray(o.institutions) ? o.institutions.join(', ') : undefined,
-            category: 'academic',
-          }))
+        ? pData.orcid_profiles.map((entry: unknown) => {
+            const o = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+            return {
+              platform: 'ORCID', url: o.url, name: o.name || o.credit_name,
+              bio: Array.isArray(o.institutions) ? o.institutions.filter((value): value is string => typeof value === 'string').join(', ') : undefined,
+              category: 'academic',
+            };
+          })
         : []),
-      ...(pData.wikipedia?.url
-        ? [{ platform: 'Wikipedia', url: pData.wikipedia.url, name: pData.wikipedia.title, bio: pData.wikipedia.extract, category: 'bio' }]
+      ...(wikipedia.url
+        ? [{ platform: 'Wikipedia', url: wikipedia.url, name: wikipedia.title, bio: wikipedia.extract, category: 'bio' }]
         : []),
     ];
-    for (const p of rawProfiles) {
-      if (!p || typeof p.url !== 'string') continue;
+    for (const entry of rawProfiles) {
+      const p: Record<string, unknown> = entry && typeof entry === 'object' ? entry : {};
+      if (typeof p.url !== 'string') continue;
       const safe = safeHttpUrl(p.url);
       if (!safe) continue;
       const key = safe.replace(/\/+$/, '').toLowerCase();
@@ -149,7 +157,7 @@ export function EntityInspectorDrawer({
         hostname,
         name: typeof p.name === 'string' ? p.name : typeof p.display_name === 'string' ? p.display_name : typeof p.full_name === 'string' ? p.full_name : undefined,
         bio: typeof p.bio === 'string' ? p.bio : undefined,
-        followers: p.followers,
+        followers: typeof p.followers === 'number' || typeof p.followers === 'string' ? p.followers : undefined,
         category: typeof p.category === 'string' ? p.category : undefined,
       });
     }
@@ -165,7 +173,8 @@ export function EntityInspectorDrawer({
       ...(Array.isArray(uData.web_mentions) ? uData.web_mentions : []),
       ...(Array.isArray(pData.web_mentions) ? pData.web_mentions : []),
     ];
-    for (const m of rawMentions) {
+    for (const entry of rawMentions) {
+      const m: Record<string, unknown> = entry && typeof entry === 'object' ? entry : {};
       const safe = typeof m?.url === 'string' ? safeHttpUrl(m.url) : null;
       if (!safe || !m?.title) continue;
       webMentions.push({
@@ -185,8 +194,11 @@ export function EntityInspectorDrawer({
         : null;
     const googleDorks: Array<{ label: string; url: string }> = rawDorks
       ? rawDorks
-          .map((d: any) => ({ label: String(d?.label || 'Google'), url: safeHttpUrl(d?.url) }))
-          .filter((d: any): d is { label: string; url: string } => Boolean(d.url))
+          .map((entry: unknown) => {
+            const d = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+            return { label: typeof d.label === 'string' && d.label ? d.label : 'Google', url: typeof d.url === 'string' ? safeHttpUrl(d.url) : null };
+          })
+          .filter((d: { label: string; url: string | null }): d is { label: string; url: string } => Boolean(d.url))
       : isSocialTarget
         ? [
             { label: `Google: "${handle}"`, url: `https://www.google.com/search?q=${encodeURIComponent(`"${handle}"`)}` },
@@ -195,7 +207,8 @@ export function EntityInspectorDrawer({
           ]
         : [];
 
-    const avatarUrl = safeHttpUrl(uData.avatar_url || dData.avatar_url || pData.avatar_url);
+    const avatarCandidate = uData.avatar_url || dData.avatar_url || pData.avatar_url;
+    const avatarUrl = typeof avatarCandidate === 'string' ? safeHttpUrl(avatarCandidate) : null;
     const names = Array.from(new Set([...(Array.isArray(uData.discovered_names) ? uData.discovered_names : []), ...(typeof pData.transliterated_name === 'string' ? [pData.transliterated_name] : [])].filter((x): x is string => typeof x === 'string')));
     const emails = Array.from(new Set([...(Array.isArray(uData.discovered_emails) ? uData.discovered_emails : [])].filter((x): x is string => typeof x === 'string')));
     const locations = Array.from(new Set([...(Array.isArray(uData.discovered_locations) ? uData.discovered_locations : [])].filter((x): x is string => typeof x === 'string')));
@@ -234,7 +247,6 @@ export function EntityInspectorDrawer({
   const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
   const [rawProviders, setRawProviders] = useState<Record<string, boolean>>({});
   const [copiedMain, setCopiedMain] = useState(false);
-  const [hoveredHint, setHoveredHint] = useState<string | null>(null);
   const [editingHeader, setEditingHeader] = useState(false);
   const [editValue, setEditValue] = useState(node.label);
   const [editKind, setEditKind] = useState<string>(node.kind);
@@ -424,18 +436,13 @@ export function EntityInspectorDrawer({
         {editingHeader ? (
           <div className="mt-2.5 space-y-2 rounded-xl border border-[#6c8cd5]/45 bg-[#0f0f13] p-2.5">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-[140px_1fr]">
-              <select
+              <GlassSelect
                 value={editKind}
-                onChange={(e) => setEditKind(e.target.value)}
-                aria-label="Тип сущности"
-                className="rounded-lg border border-white/[0.1] bg-[#17171d] px-2 py-1.5 font-mono text-[11px] text-zinc-100 outline-none focus:border-[#6c8cd5]"
-              >
-                {EDITABLE_KINDS.map(([val, lbl]) => (
-                  <option key={val} value={val} className="bg-[#17171d] text-zinc-100">
-                    {lbl}
-                  </option>
-                ))}
-              </select>
+                onChange={setEditKind}
+                ariaLabel="Тип сущности"
+                compact
+                options={EDITABLE_KINDS.map(([value, label]) => ({ value, label }))}
+              />
               <input
                 type="text"
                 value={editValue}
@@ -516,14 +523,14 @@ export function EntityInspectorDrawer({
         {/* Quick Actions — strict monochrome surfaces + single primary accent + instant hover hint */}
         <div
           className="mt-3 space-y-1.5"
-          onMouseLeave={() => setHoveredHint(null)}
+
         >
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               disabled={isEnriching}
               onClick={() => onEnrich(node.id)}
-              onMouseEnter={() => setHoveredHint('Запустить активные OSINT-провайдеры и обновить данные по объекту')}
+
               title="Запустить активные OSINT-провайдеры и обновить данные по объекту"
               className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#5c7ec9] px-3 py-2 text-[11.5px] font-semibold text-white transition hover:bg-[#6d8fd9] disabled:opacity-50"
             >
@@ -534,7 +541,7 @@ export function EntityInspectorDrawer({
               <button
                 type="button"
                 onClick={() => onOpenCryptoTrace(node)}
-                onMouseEnter={() => setHoveredHint('Граф переводов (1–3 хопа), поиск бирж/миксеров и трекинг кошелька')}
+
                 title="Граф переводов (1–3 хопа), поиск бирж/миксеров и трекинг кошелька"
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-[11.5px] font-medium text-zinc-100 transition hover:border-white/[0.18] hover:bg-white/[0.08]"
               >
@@ -544,7 +551,7 @@ export function EntityInspectorDrawer({
               <button
                 type="button"
                 onClick={() => onPivot(node.id)}
-                onMouseEnter={() => setHoveredHint('Автоматически извлечь связанные сущности из отчётов на граф')}
+
                 title="Автоматически извлечь связанные сущности из отчётов на граф"
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-[11.5px] font-medium text-zinc-100 transition hover:border-white/[0.18] hover:bg-white/[0.08]"
               >
@@ -558,7 +565,7 @@ export function EntityInspectorDrawer({
               <button
                 type="button"
                 onClick={() => onPivot(node.id)}
-                onMouseEnter={() => setHoveredHint('Pivot: автоматически вытащить контрагентов и связи из отчётов на доску')}
+
                 title="Pivot: автоматически вытащить контрагентов и связи из отчётов на доску"
                 className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
               >
@@ -568,7 +575,7 @@ export function EntityInspectorDrawer({
             <button
               type="button"
               onClick={() => onOpenPlaybook(node)}
-              onMouseEnter={() => setHoveredHint('Запустить пошаговый OSINT-сценарий (плейбук) для глубокого анализа')}
+
               title="Запустить пошаговый OSINT-сценарий (плейбук) для глубокого анализа"
               className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
             >
@@ -577,7 +584,7 @@ export function EntityInspectorDrawer({
             <button
               type="button"
               onClick={() => onPinToAi(node)}
-              onMouseEnter={() => setHoveredHint('Закрепить объект в контексте AI-ассистента Gemini для расследования')}
+
               title="Закрепить объект в контексте AI-ассистента Gemini для расследования"
               className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
             >
@@ -585,7 +592,7 @@ export function EntityInspectorDrawer({
             </button>
             <Link
               href={`/entities/${node.id}`}
-              onMouseEnter={() => setHoveredHint('Открыть полную страницу-досье сущности с историей и отчётами')}
+
               title="Открыть полную страницу-досье сущности с историей и отчётами"
               className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
             >
@@ -593,11 +600,6 @@ export function EntityInspectorDrawer({
             </Link>
           </div>
 
-          <div className="flex min-h-[22px] items-center rounded-md bg-white/[0.025] px-2.5 py-1 text-[10.5px] leading-tight text-zinc-400">
-            <span className="truncate">
-              {hoveredHint ?? 'Наведите на кнопку, чтобы увидеть пояснение'}
-            </span>
-          </div>
         </div>
       </div>
 
@@ -920,9 +922,9 @@ export function EntityInspectorDrawer({
                 )}
 
                 {intelSummary.highlights.length > 0 && (
-                  <dl className="space-y-1.5 border-t border-white/[0.06] pt-2">
+                  <dl className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
                     {intelSummary.highlights.slice(0, 6).map((h, i) => (
-                      <div key={`${h.key}-${i}`} className="group/h flex items-start justify-between gap-2 text-xs">
+                      <div key={`${h.key}-${i}`} className="group/h flex items-start justify-between gap-3 py-2.5 text-xs">
                         <div className="min-w-0 flex-1">
                           <dt className="flex items-center gap-1.5 font-mono text-[9.5px] text-zinc-500">
                             <span>{h.label}</span>
@@ -930,7 +932,7 @@ export function EntityInspectorDrawer({
                               {shortProviderName(h.provider)}
                             </span>
                           </dt>
-                          <dd className="mt-0.5 break-all font-mono text-[11.5px] text-zinc-100">
+                          <dd className="mt-1 break-words font-mono text-[11.5px] leading-relaxed text-zinc-100">
                             {h.href ? (
                               <a
                                 href={h.href}
@@ -949,7 +951,7 @@ export function EntityInspectorDrawer({
                           type="button"
                           onClick={() => onCopy(h.href ?? h.value, h.label)}
                           title="Скопировать значение"
-                          className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/h:opacity-100"
+                          className="mt-0.5 shrink-0 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-white group-hover/h:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#6c8cd5]"
                         >
                           <Copy className="h-3 w-3" />
                         </button>

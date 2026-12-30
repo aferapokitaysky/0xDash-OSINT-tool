@@ -103,7 +103,7 @@ export default function EntitiesPage() {
             </button>
           )}
         </label>
-        <GlassSelect value={kind} onChange={setKind} options={kindOptions} />
+        <GlassSelect value={kind} onChange={setKind} options={kindOptions} ariaLabel="Фильтр по типу сущности" />
         {hasFilters && (
           <Button
             variant="ghost"

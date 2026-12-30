@@ -1,4 +1,4 @@
-import type { BoardMapCard, BoardNote, BoardStroke, GraphEdge, GraphNode, ProviderResult } from '@/lib/api';
+import type { BoardMapCard, BoardNote, GraphEdge, GraphNode, ProviderResult } from '@/lib/api';
 
 export type HandleSide = 'top' | 'right' | 'bottom' | 'left';
 

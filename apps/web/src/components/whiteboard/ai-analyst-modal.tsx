@@ -346,16 +346,19 @@ export function AiAnalystModal({
     staleTime: 30_000,
   });
 
-  // Reset local chat state and abort any in-flight request when switching investigations
+  const clearLiveProgressRef = useRef(onClearLiveProgress);
+  clearLiveProgressRef.current = onClearLiveProgress;
+
+  // Reset local chat state and abort any in-flight request ONLY when switching investigations
   useEffect(() => {
     abortRef.current?.abort();
     abortRef.current = null;
-    onClearLiveProgress?.();
+    clearLiveProgressRef.current?.();
     hydratedInvRef.current = null;
     setMessages([]);
     setInteractionId(null);
     setNotedMsgIds(new Set());
-  }, [investigationId, onClearLiveProgress]);
+  }, [investigationId]);
 
   // Hydrate messages & interactionId from PostgreSQL once loaded for the current investigation
   useEffect(() => {
@@ -761,7 +764,6 @@ export function AiAnalystModal({
   return (
     <aside
       aria-label="Gemini AI"
-      aria-hidden={!open}
       onPointerDown={(e) => e.stopPropagation()}
       style={{ width: open ? paneWidth : 0 }}
       className={cn(
@@ -793,12 +795,7 @@ export function AiAnalystModal({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h2 className="truncate text-[13px] font-semibold tracking-tight text-white">Gemini AI</h2>
-                {status && !neitherConfigured && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-300">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                    Онлайн
-                  </span>
-                )}
+
               </div>
               <p className="truncate text-[10px] text-zinc-500">{investigationTitle}</p>
             </div>
@@ -928,7 +925,7 @@ export function AiAnalystModal({
         ) : (
           <>
             {/* Chat Messages Feed */}
-            <div ref={feedRef} className="wb-scroll flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
+            <div ref={feedRef} className="wb-scroll min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto px-4 py-4">
               {chatHistoryQuery.isLoading && messages.length === 0 ? (
                 <div className="space-y-3 py-4">
                   <Skeleton className="h-12 w-3/4" />
@@ -936,16 +933,16 @@ export function AiAnalystModal({
                   <Skeleton className="h-20 w-5/6" />
                 </div>
               ) : messages.length === 0 ? (
-                <div className="flex h-full flex-col justify-center space-y-5 py-6">
+                <div className="flex h-full flex-col justify-center gap-6 py-6">
                   <div className="text-center">
-                    <div className="relative mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-white/[0.09] bg-gradient-to-br from-[#4285F4]/15 via-[#18181f] to-[#34A853]/12 shadow-[0_12px_32px_rgba(66,133,244,0.12)]">
+                    <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03]">
                       <GeminiStarIcon className="h-6 w-6" />
                     </div>
                     <h3 className="mt-3.5 text-sm font-semibold tracking-tight text-white">
-                      Чем помочь с доской?
+                      Что нужно проверить?
                     </h3>
                     <p className="mx-auto mt-1 max-w-[260px] text-[11px] leading-4 text-zinc-500">
-                      Закрепите карточку или кластер снизу — ассистент проверит связи и нанесёт выводы прямо на граф.
+                      Задайте вопрос или прикрепите карточку, чтобы добавить её в контекст.
                     </p>
                   </div>
 
@@ -970,9 +967,9 @@ export function AiAnalystModal({
                       <button
                         key={q.label}
                         type="button"
-                        disabled={sendMut.isPending}
+                        disabled={sendMut.isPending || neitherConfigured || !selectedProviderConfigured}
                         onClick={() => submitMessage(q.label, q.mode)}
-                        className="group flex w-full items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2.5 text-left transition-all hover:border-[#6c8cd5]/35 hover:bg-[#6c8cd5]/[0.07]"
+                        className="group flex w-full items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2.5 text-left transition-colors hover:border-[#6c8cd5]/35 hover:bg-[#6c8cd5]/[0.07] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6c8cd5] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-medium text-zinc-200 transition group-hover:text-white">
@@ -990,12 +987,12 @@ export function AiAnalystModal({
                   <div
                     key={msg.id}
                     className={cn(
-                      'flex flex-col gap-1.5',
+                      'animate-fade-up flex min-w-0 flex-col gap-1.5',
                       msg.role === 'user' ? 'items-end' : 'items-start',
                     )}
                   >
                     {msg.role === 'user' ? (
-                      <div className="max-w-[88%] space-y-1.5 rounded-2xl rounded-tr-sm border border-[#6c8cd5]/30 bg-[#6c8cd5]/15 px-3.5 py-2.5 text-xs text-zinc-100">
+                      <div className="max-w-[90%] space-y-1.5 rounded-xl rounded-tr-sm border border-white/[0.1] bg-[#25272e] px-3.5 py-2.5 text-xs text-zinc-100">
                         {msg.pinned && msg.pinned.length > 0 && (
                           <div className="flex flex-wrap gap-1 border-b border-white/10 pb-1.5">
                             {msg.pinned.map((p) => (
@@ -1176,7 +1173,7 @@ export function AiAnalystModal({
                             )}
 
                             {expandedReportId === msg.id && msg.result?.reportMarkdown && (
-                              <pre className="wb-scroll max-h-56 overflow-auto whitespace-pre-wrap rounded-xl border border-white/[0.06] bg-[#101014] p-2.5 font-mono text-[10.5px] leading-5 text-zinc-300">
+                              <pre className="wb-scroll max-h-56 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-xl border border-white/[0.06] bg-[#101014] p-2.5 font-mono text-[10.5px] leading-5 text-zinc-300">
                                 {msg.result.reportMarkdown}
                               </pre>
                             )}
@@ -1195,15 +1192,23 @@ export function AiAnalystModal({
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />
                       <span className="font-medium text-zinc-100">
                         {liveProgress.length > 0
-                          ? `Ассистент работает (шагов: ${liveProgress.filter((p) => p.phase === 'tool_done').length})…`
-                          : 'Ассистент изучает доску и планирует проверки…'}
+                          ? language === 'en'
+                            ? `Working (steps: ${liveProgress.filter((p) => p.phase === 'tool_done').length})…`
+                            : `Ассистент работает (шагов: ${liveProgress.filter((p) => p.phase === 'tool_done').length})…`
+                          : messages.length > 1
+                            ? language === 'en'
+                              ? 'Checking board updates and continuing…'
+                              : 'Сверяю обновления доски и продолжаю…'
+                            : language === 'en'
+                              ? 'Analyzing request and board context…'
+                              : 'Анализирую запрос и контекст доски…'}
                       </span>
                     </div>
                   </div>
                   {liveProgress.length > 0 && (
-                    <div className="wb-scroll max-h-36 space-y-1 overflow-y-auto border-t border-white/[0.06] pt-1.5">
+                    <div role="status" aria-live="polite" className="wb-scroll max-h-36 space-y-1 overflow-y-auto border-t border-white/[0.06] pt-1.5">
                       {liveProgress.slice(-8).map((ev, idx) => (
-                        <div key={`${ev.at ?? idx}-${idx}`} className="flex items-start gap-1.5 font-mono text-[10px] leading-4 text-zinc-400">
+                        <div key={`${ev.at ?? idx}-${idx}`} className="flex items-start gap-1.5 text-[11px] leading-4 text-zinc-300">
                           <span
                             className={cn(
                               'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full',
@@ -1370,7 +1375,7 @@ export function AiAnalystModal({
 
               <div
                 ref={modelPopoverRef}
-                className="relative rounded-2xl border border-white/[0.09] bg-[#16161b] p-2 shadow-[0_8px_28px_rgba(0,0,0,0.4)] transition-all focus-within:border-[#6c8cd5]/50 focus-within:shadow-[0_0_0_3px_rgba(108,140,213,0.12)]"
+                className="relative rounded-xl border border-white/[0.09] bg-[#16161b] p-2 shadow-[0_8px_28px_rgba(0,0,0,0.25)] transition-[border-color,box-shadow] focus-within:border-[#6c8cd5]/50 focus-within:shadow-[0_0_0_3px_rgba(108,140,213,0.12)]"
               >
                 {/* Compact Antigravity-style Gemini Model Picker Popover (anchored cleanly above pill, NOT full width) */}
                 {modelMenuOpen && (
@@ -1524,7 +1529,7 @@ export function AiAnalystModal({
                 )}
 
                 {/* 1-Click Autonomous OSINT Mission Presets */}
-                <div className="mb-1.5 flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+                <div className="mb-1.5 flex flex-wrap items-center gap-1 pb-0.5">
                   {(
                     [
                       ['Полный разбор', 'Проведи полное расследование всех ключевых карточек через bulk_investigate_board и веб-поиск, создай текстовые инфо-блоки с источниками, сгруппируй в кластеры, проставь цвета и уверенность, и красиво расставь доску каскадом.'],
@@ -1540,7 +1545,7 @@ export function AiAnalystModal({
                       type="button"
                       disabled={sendMut.isPending || neitherConfigured || !selectedProviderConfigured}
                       onClick={() => submitMessage(promptText)}
-                      className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-zinc-300 transition hover:border-[#6c8cd5]/50 hover:bg-[#6c8cd5]/15 hover:text-white disabled:opacity-40"
+                      className="shrink-0 rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-zinc-300 transition hover:border-[#6c8cd5]/50 hover:bg-[#6c8cd5]/15 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6c8cd5] disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {label}
                     </button>
@@ -1553,12 +1558,13 @@ export function AiAnalystModal({
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
                       submitMessage();
                     }
                   }}
-                  placeholder="Спросите или поставьте задачу… (Enter)"
+                  placeholder="Задайте вопрос о доске…"
+                  aria-label="Сообщение ассистенту"
                   className="max-h-28 min-h-[34px] w-full resize-none bg-transparent px-1.5 py-1 text-xs leading-5 text-zinc-100 outline-none placeholder:text-zinc-500"
                 />
 
@@ -1572,6 +1578,8 @@ export function AiAnalystModal({
                         setModelMenuOpen(false);
                       }}
                       title="Прикрепить карточку или кластер"
+                      aria-label="Прикрепить карточку или кластер"
+                      aria-expanded={pickerOpen}
                       className={cn(
                         'flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition',
                         pickerOpen ? 'bg-[#6c8cd5]/25 text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white',
@@ -1591,6 +1599,7 @@ export function AiAnalystModal({
                         }
                       }}
                       title="Выбрать модель Gemini"
+                      aria-expanded={modelMenuOpen}
                       className={cn(
                         'inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition',
                         modelMenuOpen
@@ -1641,7 +1650,7 @@ export function AiAnalystModal({
                       onClick={() => submitMessage()}
                       title={selectedProviderConfigured ? 'Отправить (Enter)' : 'Сначала настройте API-ключ выбранного провайдера'}
                       aria-label="Отправить сообщение"
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#6c8cd5] text-white shadow-sm transition hover:bg-[#7d9ce0] active:scale-95 disabled:opacity-35"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#6c8cd5] text-white shadow-sm transition hover:bg-[#7d9ce0] active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6c8cd5] disabled:opacity-35"
                     >
                       <Send className="h-3.5 w-3.5" />
                     </button>

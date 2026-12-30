@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { safeHttpUrl } from '@/lib/utils';
-import { ENTITY_KIND_LABELS, groupProvidersIntoBlocks } from '@/lib/provider-blocks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -21,6 +20,8 @@ import {
   Check,
   Maximize2,
   ShieldAlert,
+  Info,
+  CircleAlert,
   ZoomIn,
   ZoomOut,
   Search,
@@ -51,8 +52,8 @@ import {
   Layers,
   Eraser,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
+  ChevronRight,
   EyeOff,
   MessageSquare,
   Signal,
@@ -60,7 +61,6 @@ import {
   Database,
   FileText,
   BookOpen,
-  Zap,
   GitBranch,
   History,
   Compass,
@@ -137,6 +137,7 @@ import {
   shortProviderName,
   type EntityIntelSummary,
 } from './osint-result-summary';
+import { extractEntityFactBlocks } from './osint-fact-blocks';
 import { intelChipClasses, renderAiReportMarkdown } from './whiteboard-markdown';
 import { UnifiedReportCard } from './unified-report-card';
 
@@ -275,6 +276,10 @@ export function OsintWhiteboard({
   const [notes, setNotes] = useState<BoardNote[]>(() => graph.notes ?? []);
   const [editingNoteIds, setEditingNoteIds] = useState<string[]>([]);
   const [aiLiveProgress, setAiLiveProgress] = useState<AiProgressEvent[]>([]);
+  const clearAiLiveProgress = useCallback(
+    () => setAiLiveProgress((prev) => (prev.length === 0 ? prev : [])),
+    [],
+  );
   const [maps, setMaps] = useState<BoardMapCard[]>(() => graph.maps ?? []);
   const [manualEdges, setManualEdges] = useState<GraphEdge[]>(() => graph.manualEdges ?? []);
   const [hiddenIds, setHiddenIds] = useState<string[]>(() => graph.hiddenIds ?? []);
@@ -289,7 +294,6 @@ export function OsintWhiteboard({
   const [ctxConfidenceOpen, setCtxConfidenceOpen] = useState(false);
   const [ctxClusterOpen, setCtxClusterOpen] = useState(false);
   const [ctxQueriesOpen, setCtxQueriesOpen] = useState(false);
-  const [ctxCollapsedBlocks, setCtxCollapsedBlocks] = useState<Record<string, boolean>>({});
   const [clusterNameDraft, setClusterNameDraft] = useState('Кластер 1');
   const [clusterColorDraft, setClusterColorDraft] = useState(CLUSTER_COLORS[0]);
   const [iocModalOpen, setIocModalOpen] = useState(false);
@@ -481,8 +485,18 @@ export function OsintWhiteboard({
   const [enrichingIds, setEnrichingIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const [notifications, setNotifications] = useState<Array<{ id: string; text: string; tone: 'info' | 'loading' | 'success' | 'error' }>>([]);
+  const [notifications, setNotifications] = useState<Array<{ id: string; text: string; tone: 'info' | 'loading' | 'success' | 'error'; leaving?: boolean }>>([]);
+  const notificationTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const timers = notificationTimers.current;
+    return () => {
+      timers.forEach(clearTimeout);
+      timers.clear();
+    };
+  }, []);
   const [isMoving, setIsMoving] = useState<boolean>(false);
+  const [draggingCardIds, setDraggingCardIds] = useState<string[]>([]);
+  const lastEdgeRoutesRef = useRef<ReturnType<typeof routeBoardEdges>>({});
   const [rawJsonCards, setRawJsonCards] = useState<Record<string, boolean>>({});
   const [showMinimap, setShowMinimap] = useState<boolean>(true);
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
@@ -531,11 +545,13 @@ export function OsintWhiteboard({
   const pushNotification = useCallback(
     (text: string, tone: 'info' | 'loading' | 'success' | 'error' = 'info', durationMs = 3200): string => {
       const id = `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setNotifications((prev) => [...prev.slice(-3), { id, text, tone }]);
+      setNotifications((prev) => [...prev.slice(-2), { id, text, tone }]);
       if (tone !== 'loading' && durationMs > 0) {
-        setTimeout(() => {
-          setNotifications((prev) => prev.filter((n) => n.id !== id));
+        const timer = setTimeout(() => {
+          notificationTimers.current.delete(id);
+          setNotifications((prev) => prev.map((n) => n.id === id ? { ...n, leaving: true } : n));
         }, durationMs);
+        notificationTimers.current.set(id, timer);
       }
       return id;
     },
@@ -543,7 +559,10 @@ export function OsintWhiteboard({
   );
 
   const dismissNotification = useCallback((id: string) => {
-    setNotifications((prev) => prev.filter((n) => n.id !== id));
+    const timer = notificationTimers.current.get(id);
+    if (timer) clearTimeout(timer);
+    notificationTimers.current.delete(id);
+    setNotifications((prev) => prev.map((n) => n.id === id ? { ...n, leaving: true } : n));
   }, []);
 
   const showToast = useCallback(
@@ -943,18 +962,20 @@ export function OsintWhiteboard({
     for (const n of notes) {
       if (hiddenIds.includes(n.id)) continue;
       const p = resolvedPositions[n.id] ?? { x: n.x, y: n.y };
+      const isInfoFact = n.kind === 'info-fact';
       const isTextBlock = n.kind === 'text-block';
       const isWorkspace =
-        n.kind === 'ai-report' ||
-        n.kind === 'analyst-pad' ||
-        isTextBlock ||
-        aiCreatedSet.has(n.id) ||
-        (n.w ?? 0) >= 420 ||
-        n.body.length > 260;
-      const defaultW = isTextBlock ? 460 : n.kind === 'analyst-pad' ? 520 : 580;
-      const defaultH = isTextBlock ? 300 : 420;
-      const w = n.w ?? (isWorkspace ? defaultW : CARD_DIMS.note.w);
-      const h = n.collapsed ? 44 : (n.h ?? (isWorkspace ? defaultH : CARD_DIMS.note.h));
+        !isInfoFact &&
+        (n.kind === 'ai-report' ||
+          n.kind === 'analyst-pad' ||
+          isTextBlock ||
+          aiCreatedSet.has(n.id) ||
+          (n.w ?? 0) >= 420 ||
+          n.body.length > 260);
+      const defaultW = isInfoFact ? 256 : isTextBlock ? 460 : n.kind === 'analyst-pad' ? 520 : 580;
+      const defaultH = isInfoFact ? 150 : isTextBlock ? 300 : 420;
+      const w = n.w ?? (isWorkspace || isInfoFact ? defaultW : CARD_DIMS.note.w);
+      const h = n.collapsed ? 44 : (n.h ?? (isWorkspace || isInfoFact ? defaultH : CARD_DIMS.note.h));
       map[n.id] = { id: n.id, x: p.x, y: p.y, w, h };
     }
     return map;
@@ -1063,11 +1084,22 @@ export function OsintWhiteboard({
     return list;
   }, [graph.edges, resultCards, allMaps, manualEdges, geometries, appliedLayoutFlow]);
 
-  // Skip heavy A* orthogonal grid routing while actively dragging cards to keep 60fps smooth
-  const edgeRoutes = useMemo<ReturnType<typeof routeBoardEdges>>(
-    () => (isMoving ? {} : routeBoardEdges(allEdges, geometries, appliedLayoutFlow)),
-    [allEdges, geometries, appliedLayoutFlow, isMoving],
-  );
+  // Keep orthogonal A* routes rock-solid on clicks & panning; only bypass A* for edges attached to actively dragged cards
+  const edgeRoutes = useMemo<ReturnType<typeof routeBoardEdges>>(() => {
+    if (draggingCardIds.length > 0) {
+      const dragSet = new Set(draggingCardIds);
+      const kept: ReturnType<typeof routeBoardEdges> = {};
+      for (const edge of allEdges) {
+        if (!dragSet.has(edge.source) && !dragSet.has(edge.target) && lastEdgeRoutesRef.current[edge.id]) {
+          kept[edge.id] = lastEdgeRoutesRef.current[edge.id];
+        }
+      }
+      return kept;
+    }
+    const computed = routeBoardEdges(allEdges, geometries, appliedLayoutFlow);
+    lastEdgeRoutesRef.current = computed;
+    return computed;
+  }, [allEdges, geometries, appliedLayoutFlow, draggingCardIds]);
 
   // Mutations
   const addEntityMut = useMutation({
@@ -1353,6 +1385,105 @@ export function OsintWhiteboard({
     setSelectedIds([id]);
     scheduleSave({ notes: nextNotes, positions: nextPos, manualEdges: nextEdges });
   }, [pushHistory, geometries, resolvedPositions, pan, zoom, notes, manualEdges, scheduleSave]);
+
+  const spawnFactBlocksForEntity = useCallback((entityId: string) => {
+    const node = graph.nodes.find((n) => n.id === entityId);
+    if (!node) return;
+
+    // Collect normalized labels of all already-connected entities on the board to prevent duplicates
+    const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+    const connectedValues = new Set<string>();
+    const addNorm = (v?: string) => {
+      const clean = (v ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+      if (clean) connectedValues.add(clean);
+    };
+    addNorm(node.label);
+    for (const e of [...graph.edges, ...manualEdges]) {
+      if (e.source === entityId && nodeById.has(e.target)) {
+        addNorm(nodeById.get(e.target)!.label);
+      } else if (e.target === entityId && nodeById.has(e.source)) {
+        addNorm(nodeById.get(e.source)!.label);
+      }
+    }
+
+    const blocks = extractEntityFactBlocks(node, connectedValues);
+    if (blocks.length === 0) {
+      showToast('Уникальных фактов для вынесения не найдено — все связи уже на графе');
+      return;
+    }
+
+    pushHistory();
+    const baseGeom = geometries[entityId];
+    const basePos = resolvedPositions[entityId] ?? { x: baseGeom?.x ?? 200, y: baseGeom?.y ?? 200 };
+    const occupied = Object.values(geometries);
+    const nextNotes = [...notes];
+    let nextEdges = [...manualEdges];
+    const nextPositions = { ...resolvedPositions };
+    let createdCount = 0;
+    let updatedCount = 0;
+
+    blocks.forEach((blk, idx) => {
+      const factId = `note-fact-${entityId}-${blk.categoryKey}`;
+      const bodyText = blk.items.map((it) => `${it.label}: ${it.value}`).join('\n');
+      const cardW = 256;
+      const cardH = Math.min(240, Math.max(106, 54 + blk.items.length * 36));
+      const existingIdx = nextNotes.findIndex((n) => n.id === factId);
+
+      if (existingIdx >= 0) {
+        nextNotes[existingIdx] = {
+          ...nextNotes[existingIdx],
+          title: blk.title,
+          category: blk.category,
+          body: bodyText,
+          color: blk.color,
+          kind: 'info-fact',
+          factItems: blk.items,
+          sourceEntityId: entityId,
+          w: cardW,
+          h: cardH,
+          collapsed: false,
+        };
+        updatedCount++;
+      } else {
+        const desired = {
+          x: basePos.x + (baseGeom?.w ?? 244) + 72,
+          y: basePos.y + idx * (cardH + 18),
+        };
+        const spot = findFreeSpot(desired, cardW, cardH, occupied, 24, 6, 'vertical');
+        occupied.push({ id: factId, x: spot.x, y: spot.y, w: cardW, h: cardH });
+        nextNotes.push({
+          id: factId,
+          title: blk.title,
+          category: blk.category,
+          body: bodyText,
+          x: spot.x,
+          y: spot.y,
+          w: cardW,
+          h: cardH,
+          color: blk.color,
+          kind: 'info-fact',
+          factItems: blk.items,
+          sourceEntityId: entityId,
+          collapsed: false,
+        });
+        nextPositions[factId] = spot;
+        createdCount++;
+      }
+
+      nextEdges = addUniqueEdge(nextEdges, entityId, factId, blk.relation);
+    });
+
+    setNotes(nextNotes);
+    setManualEdges(nextEdges);
+    setPositions(nextPositions);
+    setHiddenIds((prev) => prev.filter((id) => !blocks.some((b) => `note-fact-${entityId}-${b.categoryKey}` === id)));
+    scheduleSave({ notes: nextNotes, manualEdges: nextEdges, positions: nextPositions });
+    showToast(
+      createdCount > 0
+        ? `Вынесено на граф: ${createdCount} инфо-блок(а)${updatedCount > 0 ? `, обновлено: ${updatedCount}` : ''}`
+        : `Обновлено инфо-блоков: ${updatedCount}`,
+    );
+  }, [graph.nodes, graph.edges, manualEdges, pushHistory, geometries, resolvedPositions, notes, scheduleSave, showToast]);
 
   const addMapCard = useCallback((nearId?: string, atPos?: { x: number; y: number }) => {
     pushHistory();
@@ -1834,11 +1965,6 @@ export function OsintWhiteboard({
   function onCanvasPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     setContextMenu(null);
     setDropSpawnMenu(null);
-    setLayoutMenuOpen(false);
-    setHiddenMenuOpen(false);
-    setFilterBarOpen(false);
-    setSuggestionsOpen(false);
-    setSearchOpen(false);
 
     // Never hijack right-click on cards/edges — let their own onContextMenu fire cleanly
     if (e.button === 2 && e.target !== e.currentTarget) return;
@@ -1852,6 +1978,13 @@ export function OsintWhiteboard({
     }
 
     if (e.target !== e.currentTarget) return;
+
+    // Only dismiss open HUD popovers when clicking directly on the empty canvas (not on HUD buttons/menus!)
+    setLayoutMenuOpen(false);
+    setHiddenMenuOpen(false);
+    setFilterBarOpen(false);
+    setSuggestionsOpen(false);
+    setSearchOpen(false);
 
     const world = screenToWorld(e.clientX, e.clientY);
 
@@ -1929,10 +2062,12 @@ export function OsintWhiteboard({
       const { startX, startY, origins } = groupDragRef.current;
       const dx = (e.clientX - startX) / zoom;
       const dy = (e.clientY - startY) / zoom;
-      if (Math.hypot(dx, dy) > 2) {
+      if (Math.hypot(dx, dy) > 6) {
         groupDragRef.current.moved = true;
         if (!isMoving) setIsMoving(true);
+        if (draggingCardIds.length === 0) setDraggingCardIds(Object.keys(origins));
       }
+      if (!groupDragRef.current.moved) return;
       setPositions((prev) => {
         const next = { ...prev };
         for (const [id, orig] of Object.entries(origins)) {
@@ -1945,6 +2080,7 @@ export function OsintWhiteboard({
 
   function onCanvasPointerUp(e: React.PointerEvent<HTMLDivElement>) {
     if (isMoving) setIsMoving(false);
+    if (draggingCardIds.length > 0) setDraggingCardIds([]);
     if (dragConnect) {
       const { sourceId, hoverTargetId, worldX, worldY } = dragConnect;
       setDragConnect(null);
@@ -2623,7 +2759,7 @@ export function OsintWhiteboard({
         selectedIds={selectedIds}
         pinnedItems={aiPinnedItems}
         liveProgress={aiLiveProgress}
-        onClearLiveProgress={() => setAiLiveProgress([])}
+        onClearLiveProgress={clearAiLiveProgress}
         onFocusCard={focusCard}
         onPinItems={pinToAiChat}
         onUnpinItem={(kind, id) =>
@@ -3266,7 +3402,6 @@ export function OsintWhiteboard({
               const showSingleToolbar = primarySelectedId === node.id;
               const Icon = kindIcon(node.kind);
               const isEnriching = Boolean(enrichingIds[node.id]);
-              const isPivotBusy = pivotBusyId === node.id;
               const isPathNode = Boolean(highlightedPath?.nodeIds.includes(node.id));
               const isHub = hubMode && centrality.hubs.includes(node.id);
               const deg = centrality.degrees[node.id] ?? 0;
@@ -3351,6 +3486,16 @@ export function OsintWhiteboard({
                             <span>+1 хоп</span>
                           </button>
                         </>
+                      )}
+                      {(node.results?.some((r) => r.status === 'OK') ?? false) && (
+                        <button
+                          onClick={() => spawnFactBlocksForEntity(node.id)}
+                          title="Вынести уникальные OSINT-факты (порты, стек, SSL, DNS, угрозы) отдельными INFO-блоками на граф без дублей"
+                          className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-sky-300 transition hover:bg-sky-500/15 hover:text-white"
+                        >
+                          <Layers className="h-3.5 w-3.5 text-sky-400" />
+                          <span>Факты</span>
+                        </button>
                       )}
                       <button
                         onClick={() => {
@@ -3539,6 +3684,7 @@ export function OsintWhiteboard({
               key={rc.id}
               rc={rc}
               pos={resolvedPositions[rc.id] ?? { x: 400, y: 100 }}
+              onSpawnFacts={() => spawnFactBlocksForEntity(rc.entityId)}
               selected={selectedSet.has(rc.id)}
               dimmed={isCardDimmed(rc.id)}
               pinned={pinnedIds.includes(rc.id)}
@@ -3615,13 +3761,123 @@ export function OsintWhiteboard({
             .map((note) => {
             const pos = resolvedPositions[note.id] ?? { x: note.x, y: note.y };
             const selected = selectedSet.has(note.id);
+            const isInfoFact = note.kind === 'info-fact';
             const isAnalystPad = note.kind === 'analyst-pad';
             const isTextBlock = note.kind === 'text-block';
             const isAiReport =
+              !isInfoFact &&
               !isAnalystPad &&
               !isTextBlock &&
               (note.kind === 'ai-report' || (!note.kind && aiCreatedSet.has(note.id)));
             const isWorkspace = isAiReport || isAnalystPad || isTextBlock;
+
+            if (isInfoFact) {
+              const factItems = note.factItems ?? [];
+              const accentHex = note.color || '#38bdf8';
+              const isCollapsedFact = Boolean(note.collapsed);
+              return (
+                <div
+                  key={note.id}
+                  data-board-card-id={note.id}
+                  onPointerDown={(e) => startCardDrag(e, note.id)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (note.sourceEntityId) {
+                      setDrawerTab('none');
+                      setInspectEntityId(note.sourceEntityId);
+                    }
+                  }}
+                  onContextMenu={(e) => onCardContextMenu(e, note.id)}
+                  style={{
+                    left: pos.x,
+                    top: pos.y,
+                    width: note.w ?? 256,
+                    borderTopColor: accentHex,
+                    borderTopWidth: 2,
+                    ...clusterCardStyle(note.id),
+                  }}
+                  className={`pointer-events-auto absolute flex flex-col rounded-xl wb-card transition-opacity duration-200 ${
+                    isCardDimmed(note.id) ? 'opacity-15' : 'opacity-100'
+                  } ${accentBorder(note.id)} ${
+                    selected ? 'wb-card-selected z-20' : isDropHover(note.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
+                  }`}
+                >
+                  {selected && renderHandles(note.id)}
+                  <div className="flex cursor-move items-center justify-between gap-2 border-b border-white/[0.07] px-3 py-1.5">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider"
+                        style={{ backgroundColor: `${accentHex}22`, color: accentHex }}
+                      >
+                        {note.category || 'INFO'}
+                      </span>
+                      <span className="truncate text-[11px] font-semibold text-zinc-100">{note.title}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5" onPointerDown={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => copyText(note.body, note.id)}
+                        title="Копировать факты"
+                        aria-label="Копировать факты"
+                        className="rounded p-1 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-200"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = notes.map((n) => (n.id === note.id ? { ...n, collapsed: !isCollapsedFact } : n));
+                          setNotes(next);
+                          scheduleSave({ notes: next });
+                        }}
+                        title={isCollapsedFact ? 'Развернуть' : 'Свернуть'}
+                        aria-label={isCollapsedFact ? 'Развернуть инфо-блок' : 'Свернуть инфо-блок'}
+                        className="rounded p-1 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-200"
+                      >
+                        {isCollapsedFact ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => hideCardsOnBoard([note.id])}
+                        title="Убрать с доски"
+                        aria-label="Убрать инфо-блок с доски"
+                        className="rounded p-1 text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  {!isCollapsedFact && (
+                    <div className="space-y-1.5 px-3 py-2 text-[11px]">
+                      {factItems.length > 0 ? (
+                        factItems.map((it, i) => {
+                          const toneCls =
+                            it.tone === 'rose'
+                              ? 'text-rose-300'
+                              : it.tone === 'amber'
+                                ? 'text-amber-200'
+                                : it.tone === 'emerald'
+                                  ? 'text-emerald-300'
+                                  : it.tone === 'blue'
+                                    ? 'text-sky-300'
+                                    : it.tone === 'violet'
+                                      ? 'text-violet-300'
+                                      : 'text-zinc-200';
+                          return (
+                            <div key={`${it.label}-${i}`} className="leading-snug">
+                              <div className="text-[9.5px] uppercase tracking-wider text-zinc-500">{it.label}</div>
+                              <div className={`mt-0.5 break-words font-mono text-[10.5px] ${toneCls}`}>{it.value}</div>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <p className="whitespace-pre-wrap break-words font-mono text-[10.5px] text-zinc-300">{note.body}</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            }
             const frameW = note.w ?? (isAnalystPad ? 520 : isTextBlock ? 460 : isAiReport ? 580 : 256);
             const frameH = note.h ?? (isTextBlock ? 320 : isWorkspace ? 420 : 168);
             const isCollapsed = Boolean(note.collapsed);
@@ -3711,11 +3967,11 @@ export function OsintWhiteboard({
                 }}
                 className={`pointer-events-auto absolute flex flex-col transition-opacity duration-200 ${
                   isAnalystPad
-                    ? 'rounded-2xl border border-emerald-400/30 bg-[#121816]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
+                    ? 'rounded-xl border border-white/[0.12] bg-[#18181b] shadow-[0_16px_40px_-16px_rgba(0,0,0,0.75)]'
                     : isTextBlock
-                      ? 'rounded-2xl border border-sky-400/30 bg-[#12161d]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
+                      ? 'rounded-xl border border-white/[0.12] bg-[#18181b] shadow-[0_16px_40px_-16px_rgba(0,0,0,0.75)]'
                       : isAiReport
-                        ? 'rounded-2xl border border-[#6c8cd5]/30 bg-[#14161c]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.8)] backdrop-blur-md'
+                        ? 'rounded-xl border border-white/[0.12] bg-[#18181b] shadow-[0_16px_40px_-16px_rgba(0,0,0,0.75)]'
                         : 'rounded-xl wb-card'
                 } ${isCardDimmed(note.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(note.id)} ${
                   selected ? 'wb-card-selected z-20' : isDropHover(note.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
@@ -3730,21 +3986,15 @@ export function OsintWhiteboard({
 
                 {/* Header */}
                 <div
-                  className={`flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-2 cursor-move ${
-                    isAnalystPad
-                      ? 'rounded-t-2xl border-emerald-400/15 bg-gradient-to-r from-emerald-500/15 via-emerald-500/5 to-transparent'
-                      : isTextBlock
-                        ? 'rounded-t-2xl border-sky-400/15 bg-gradient-to-r from-sky-500/15 via-sky-500/5 to-transparent'
-                        : isAiReport
-                          ? 'rounded-t-2xl border-white/[0.08] bg-gradient-to-r from-[#6c8cd5]/15 via-[#6c8cd5]/5 to-transparent'
-                          : 'border-white/[0.07]'
+                  className={`flex shrink-0 cursor-move items-center justify-between gap-2 border-b px-3.5 py-2 ${
+                    isWorkspace ? 'border-white/[0.08] bg-white/[0.025]' : 'border-white/[0.07]'
                   }`}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2">
                     {isAnalystPad ? (
                       <span
                         title="Личное пространство аналитика (ИИ сюда не пишет)"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-300"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] font-medium text-zinc-300"
                       >
                         <BookOpen className="h-2.5 w-2.5" />
                         Мои заметки
@@ -3752,7 +4002,7 @@ export function OsintWhiteboard({
                     ) : isTextBlock ? (
                       <span
                         title="Текстовый инфо-блок"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-sky-200"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] font-medium text-zinc-300"
                       >
                         {aiCreatedSet.has(note.id) && <GeminiStarIcon className="h-2.5 w-2.5" />}
                         {note.category || 'Инфо-блок'}
@@ -3760,7 +4010,7 @@ export function OsintWhiteboard({
                     ) : (isAiReport || aiCreatedSet.has(note.id)) && (
                       <span
                         title={note.kind === 'note' ? 'Заметка создана ИИ' : 'AI-журнал расследования'}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-[#c5d6ff]"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#6c8cd5]/25 bg-[#6c8cd5]/10 px-2 py-0.5 text-[10px] font-medium text-[#c5d6ff]"
                       >
                         <GeminiStarIcon className="h-3 w-3" />
                         {note.kind === 'note' ? 'AI-заметка' : 'AI-журнал'}
@@ -3776,6 +4026,7 @@ export function OsintWhiteboard({
                     ) : (
                       <input
                         value={note.title}
+                        aria-label="Название заметки"
                         onPointerDown={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           const next = notes.map((n) => (n.id === note.id ? { ...n, title: e.target.value } : n));
@@ -3794,7 +4045,7 @@ export function OsintWhiteboard({
                         type="button"
                         title="Добавить новую запись с текущим временем"
                         onClick={appendTimestampedEntry}
-                        className="rounded-md border border-emerald-400/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 transition hover:bg-emerald-500/20 hover:text-emerald-200"
+                        className="rounded-md border border-white/[0.1] bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 transition hover:bg-white/[0.09] hover:text-white"
                       >
                         + Запись
                       </button>
@@ -3811,9 +4062,7 @@ export function OsintWhiteboard({
                           }
                           className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition ${
                             isEditing
-                              ? isAnalystPad
-                                ? 'bg-emerald-500/25 text-emerald-200'
-                                : 'bg-[#6c8cd5]/25 text-[#c5d6ff]'
+                              ? 'bg-[#6c8cd5]/20 text-[#c5d6ff]'
                               : 'text-zinc-400 hover:bg-white/10 hover:text-white'
                           }`}
                         >
@@ -3876,8 +4125,11 @@ export function OsintWhiteboard({
                     {sourceHost && <SiteFavicon hostname={sourceHost} size={14} />}
                     {isEditing ? (
                       <input
+                        type="url"
                         value={note.sourceUrl ?? ''}
-                        placeholder="Источник (https://...)"
+                        aria-label="Ссылка на источник"
+                        placeholder="Ссылка на источник"
+                        autoComplete="url"
                         onChange={(e) => {
                           const next = notes.map((n) => (n.id === note.id ? { ...n, sourceUrl: e.target.value } : n));
                           setNotes(next);
@@ -3918,6 +4170,8 @@ export function OsintWhiteboard({
                     {isEditing ? (
                       <textarea
                         value={note.body}
+                        autoFocus={isWorkspace}
+                        aria-label={`Текст: ${note.title || 'заметка'}`}
                         placeholder={
                           isAnalystPad
                             ? 'Ваши гипотезы, выводы, чек-лист (- [ ] задача) и ссылки…'
@@ -3930,8 +4184,17 @@ export function OsintWhiteboard({
                         }}
                         className="h-full w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-200 outline-none placeholder:text-zinc-600 select-text"
                       />
-                    ) : (
+                    ) : note.body.trim() ? (
                       renderAiReportMarkdown(note.body, toggleTaskLine)
+                    ) : (
+                      <button
+                        type="button"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={() => setEditingNoteIds((previous) => previous.includes(note.id) ? previous : [...previous, note.id])}
+                        className="rounded-md text-left text-xs text-zinc-500 transition-colors hover:text-zinc-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#6c8cd5]"
+                      >
+                        Добавить текст
+                      </button>
                     )}
                   </div>
                 )}
@@ -4155,7 +4418,7 @@ export function OsintWhiteboard({
                       setInspectEntityId(targetNode.id);
                       setContextMenu(null);
                     }}
-                    className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/10"
+                    className="mb-1 flex w-full items-center gap-2 rounded-lg border border-[#6c8cd5]/25 bg-[#6c8cd5]/10 px-2.5 py-2 text-left text-xs font-medium text-[#c5d6ff] transition hover:border-[#6c8cd5]/45 hover:bg-[#6c8cd5]/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6c8cd5]"
                   >
                     <FileText className="h-3.5 w-3.5 text-[#98aee2]" />
                     Просмотр полной информации
@@ -4273,13 +4536,14 @@ export function OsintWhiteboard({
                       <button
                         type="button"
                         onClick={() => setProvidersMenuOpen((v) => !v)}
+                        aria-expanded={providersMenuOpen}
                         title="Выбрать конкретный OSINT-провайдер для точечного запуска"
                         className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-white/[0.06] hover:text-white"
                       >
                         <span>Выбрать провайдер ({enabledTotal} актив.)</span>
                         <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${providersMenuOpen ? 'rotate-180' : ''}`} />
                       </button>
-                      {providersMenuOpen && (
+                      <div className={`wb-collapse ${providersMenuOpen ? 'is-open' : ''}`} aria-hidden={!providersMenuOpen}>
                         <div className="wb-scroll mt-1 max-h-48 space-y-1.5 overflow-y-auto border-t border-white/[0.06] pt-1">
                           {orderedBuckets.map((bucket) => {
                             const enabledNames = bucket.items.filter((p) => p.enabled).map((p) => p.name);
@@ -4325,7 +4589,7 @@ export function OsintWhiteboard({
                             );
                           })}
                         </div>
-                      )}
+                      </div>
                     </div>
                   );
                 })()}
@@ -4398,6 +4662,7 @@ export function OsintWhiteboard({
                 <button
                   type="button"
                   onClick={() => setCtxConfidenceOpen((v) => !v)}
+                  aria-expanded={ctxConfidenceOpen}
                   className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition hover:bg-[#27272c]"
                 >
                   <span className="flex items-center gap-2.5">
@@ -4405,7 +4670,7 @@ export function OsintWhiteboard({
                   </span>
                   <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxConfidenceOpen ? 'rotate-180' : ''}`} />
                 </button>
-                {ctxConfidenceOpen && (
+                <div className={`wb-collapse ${ctxConfidenceOpen ? 'is-open' : ''}`} aria-hidden={!ctxConfidenceOpen}>
                   <div className="mb-1.5 mt-1 space-y-0.5 rounded-lg bg-[#141416] p-1">
                     {CONFIDENCE_LEVELS.map((lvl) => (
                       <button
@@ -4419,13 +4684,14 @@ export function OsintWhiteboard({
                       </button>
                     ))}
                   </div>
-                )}
+                </div>
 
                 {/* Сделать кластер */}
                 <button
                   type="button"
                   title="Объединить выбранные карточки в визуальный цветной кластер"
                   onClick={() => setCtxClusterOpen((v) => !v)}
+                  aria-expanded={ctxClusterOpen}
                   className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition hover:bg-[#27272c]"
                 >
                   <span className="flex items-center gap-2.5">
@@ -4433,7 +4699,7 @@ export function OsintWhiteboard({
                   </span>
                   <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxClusterOpen ? 'rotate-180' : ''}`} />
                 </button>
-                {ctxClusterOpen && (
+                <div className={`wb-collapse ${ctxClusterOpen ? 'is-open' : ''}`} aria-hidden={!ctxClusterOpen}>
                   <div className="mb-1.5 mt-1.5 space-y-2.5 rounded-xl border border-white/[0.08] bg-[#141416] p-2.5">
                     <input
                       value={clusterNameDraft}
@@ -4463,7 +4729,7 @@ export function OsintWhiteboard({
                       Создать кластер
                     </button>
                   </div>
-                )}
+                </div>
 
                 {/* OSINT-запросы (Query Builder) */}
                 {targetNode && (
@@ -4473,6 +4739,7 @@ export function OsintWhiteboard({
                       type="button"
                       title="Готовые Google Dorks и быстрые поисковые ссылки по этому индикатору"
                       onClick={() => setCtxQueriesOpen((v) => !v)}
+                      aria-expanded={ctxQueriesOpen}
                       className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition hover:bg-[#27272c]"
                     >
                       <span className="flex items-center gap-2.5">
@@ -4480,7 +4747,7 @@ export function OsintWhiteboard({
                       </span>
                       <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxQueriesOpen ? 'rotate-180' : ''}`} />
                     </button>
-                    {ctxQueriesOpen && (
+                    <div className={`wb-collapse ${ctxQueriesOpen ? 'is-open' : ''}`} aria-hidden={!ctxQueriesOpen}>
                       <div className="wb-scroll mb-1.5 mt-1 max-h-44 overflow-y-auto space-y-0.5 rounded-lg bg-[#141416] p-1">
                         {buildOsintQueries(targetNode.kind, targetNode.label).map((q) => (
                           <a
@@ -4496,7 +4763,7 @@ export function OsintWhiteboard({
                           </a>
                         ))}
                       </div>
-                    )}
+                    </div>
                   </>
                 )}
 
@@ -4535,64 +4802,67 @@ export function OsintWhiteboard({
         </div>
       )}
 
-      {/* Right Floating Liquid Glass Mini-Toolbar — visually grouped into Navigation / Analysis / Board */}
-      <div className="wb-scroll absolute right-4 top-20 z-30 flex max-h-[calc(100vh-116px)] flex-col gap-2 overflow-y-auto pr-0.5">
-        {/* Group 1: Navigation & View */}
-        <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
-          <span className="pb-0.5 text-[8px] font-semibold uppercase tracking-wider text-zinc-500">Вид</span>
-          <button onClick={() => fitToView(false)} title="Поместить всё в экран (F)" aria-label="Поместить всё в экран" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <Maximize2 className="h-4 w-4" />
-          </button>
-          <button onClick={() => setSearchOpen((v) => !v)} title="Поиск по доске (Ctrl+K)" aria-label="Поиск по доске" className={`rounded-xl p-2 transition ${searchOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-            <Search className="h-4 w-4" />
-          </button>
-          <button onClick={() => setDrawerTab((t) => (t === 'timeline' ? 'none' : 'timeline'))} title="История / Таймлайн" aria-label="История и таймлайн" className={`rounded-xl p-2 transition ${drawerTab === 'timeline' ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-            <Clock className="h-4 w-4" />
-          </button>
-          <button type="button" onClick={() => setShowAllEdgeLabels((value) => !value)} aria-pressed={showAllEdgeLabels} aria-label="Показать все подписи связей" title={showAllEdgeLabels ? 'Скрыть подписи несвязанных линий' : 'Показать все подписи связей'} className={`rounded-xl p-2 transition ${showAllEdgeLabels ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}><Link2 className="h-4 w-4" /></button>
-        </div>
-
-        {/* Group 2: Analysis & Intelligence */}
-        <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
-          <span className="pb-0.5 text-[8px] font-semibold uppercase tracking-wider text-zinc-500">Анализ</span>
-          <button onClick={() => setHubMode((v) => !v)} title="Аналитика: подсветка хабов (центральность)" aria-label="Подсветка хабов" className={`rounded-xl p-2 transition ${hubMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-            <Network className="h-4 w-4" />
-          </button>
-          <button onClick={() => setFocusMode((v) => !v)} title="Режим фокуса (приглушать несвязанные карточки при выборе)" aria-label="Режим фокуса" className={`rounded-xl p-2 transition ${focusMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-            <Focus className="h-4 w-4" />
-          </button>
-          <button onClick={() => setBriefingOpen(true)} title="Сводка расследования и следующие шаги" aria-label="Сводка расследования" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <ClipboardList className="h-4 w-4" />
-          </button>
-          <button
-            onClick={() => void runCorrelateHidden()}
-            disabled={correlatingHidden}
-            title="Найти скрытые связи (трекеры, Favicon, SSL, ASN, PGP, NS)"
-            aria-label="Найти скрытые связи"
-            className="rounded-xl p-2 text-violet-300 transition hover:bg-violet-500/20 hover:text-white disabled:opacity-50"
-          >
-            {correlatingHidden ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
-          </button>
-        </div>
-
-        {/* Group 3: Board Layout, Views & Export */}
-        <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
-          <span className="pb-0.5 text-[8px] font-semibold uppercase tracking-wider text-zinc-500">Доска</span>
-          <button onClick={() => applyLayoutMode(activeLayoutMode)} title="Привести в порядок (текущий режим раскладки)" aria-label="Выровнять доску" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
-            <LayoutGrid className="h-4 w-4" />
-          </button>
-          <button
-            onClick={() => setCleanupModalOpen(true)}
-            title="Умная очистка мусора (предпросмотр дубликатов, ошибок, призраков и сирот в БД)"
-            aria-label="Умная очистка мусора"
-            className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-emerald-300"
-          >
-            <Eraser className="h-4 w-4" />
-          </button>
-          <div className="relative">
-            <button onClick={() => setLayoutMenuOpen((v) => !v)} title="Режимы раскладки графа" aria-label="Режимы раскладки графа" className={`rounded-xl p-2 transition ${layoutMenuOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-              <Compass className="h-4 w-4" />
+      {/* Right Floating Liquid Glass Mini-Toolbar — balanced comfortable sizing, clean dividers, unclipped popovers */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="pointer-events-none absolute bottom-4 right-3.5 top-16 z-30 flex flex-col items-end justify-between gap-2"
+      >
+        <div className="pointer-events-auto flex flex-col items-center gap-1.5">
+          <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
+            {/* Group 1: View & Navigation */}
+            <button onClick={() => fitToView(false)} title="Поместить всё в экран (F)" aria-label="Поместить всё в экран" className="flex h-8 w-8 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+              <Maximize2 className="h-4 w-4" />
             </button>
+            <button onClick={() => setSearchOpen((v) => !v)} title="Поиск по доске (Ctrl+K)" aria-label="Поиск по доске" className={`flex h-8 w-8 items-center justify-center rounded-xl transition ${searchOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <Search className="h-4 w-4" />
+            </button>
+            <button onClick={() => setDrawerTab((t) => (t === 'timeline' ? 'none' : 'timeline'))} title="История / Таймлайн" aria-label="История и таймлайн" className={`flex h-8 w-8 items-center justify-center rounded-xl transition ${drawerTab === 'timeline' ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <Clock className="h-4 w-4" />
+            </button>
+            <button type="button" onClick={() => setShowAllEdgeLabels((value) => !value)} aria-pressed={showAllEdgeLabels} aria-label="Показать все подписи связей" title={showAllEdgeLabels ? 'Скрыть подписи несвязанных линий' : 'Показать все подписи связей'} className={`flex h-8 w-8 items-center justify-center rounded-xl transition ${showAllEdgeLabels ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <Link2 className="h-4 w-4" />
+            </button>
+
+            <div className="my-1 h-px w-6 bg-white/12" role="separator" />
+
+            {/* Group 2: Analysis & Intelligence */}
+            <button onClick={() => setHubMode((v) => !v)} title="Аналитика: подсветка хабов (центральность)" aria-label="Подсветка хабов" className={`flex h-8 w-8 items-center justify-center rounded-xl transition ${hubMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <Network className="h-4 w-4" />
+            </button>
+            <button onClick={() => setFocusMode((v) => !v)} title="Режим фокуса (приглушать несвязанные карточки при выборе)" aria-label="Режим фокуса" className={`flex h-8 w-8 items-center justify-center rounded-xl transition ${focusMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <Focus className="h-4 w-4" />
+            </button>
+            <button onClick={() => setBriefingOpen(true)} title="Сводка расследования и следующие шаги" aria-label="Сводка расследования" className="flex h-8 w-8 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+              <ClipboardList className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => void runCorrelateHidden()}
+              disabled={correlatingHidden}
+              title="Найти скрытые связи (трекеры, Favicon, SSL, ASN, PGP, NS)"
+              aria-label="Найти скрытые связи"
+              className="flex h-8 w-8 items-center justify-center rounded-xl text-violet-300 transition hover:bg-violet-500/20 hover:text-white disabled:opacity-50"
+            >
+              {correlatingHidden ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
+            </button>
+
+            <div className="my-1 h-px w-6 bg-white/12" role="separator" />
+
+            {/* Group 3: Board Layout, Views & Export */}
+            <button onClick={() => applyLayoutMode(activeLayoutMode)} title="Привести в порядок (текущий режим раскладки)" aria-label="Выровнять доску" className="flex h-8 w-8 items-center justify-center rounded-xl text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
+              <LayoutGrid className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => setCleanupModalOpen(true)}
+              title="Умная очистка мусора (предпросмотр дубликатов, ошибок, призраков и сирот в БД)"
+              aria-label="Умная очистка мусора"
+              className="flex h-8 w-8 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-emerald-300"
+            >
+              <Eraser className="h-4 w-4" />
+            </button>
+            <div className="relative">
+              <button onClick={() => setLayoutMenuOpen((v) => !v)} title="Режимы раскладки графа" aria-label="Режимы раскладки графа" className={`flex h-8 w-8 items-center justify-center rounded-xl transition ${layoutMenuOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+                <Compass className="h-4 w-4" />
+              </button>
             {layoutMenuOpen && (
               <div className="liquid-glass-pill absolute bottom-0 right-12 z-50 w-[272px] rounded-2xl border border-white/12 p-2 text-xs text-zinc-200 shadow-2xl">
                 <div className="px-2 pb-1.5 pt-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
@@ -4743,58 +5013,59 @@ export function OsintWhiteboard({
               </div>
             )}
           </div>
-          <button onClick={openGlobalMap} title={`Общая гео-карта расследования (${allMaps.length})`} aria-label="Общая гео-карта расследования" className="relative rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <MapIcon className="h-4 w-4" />
-            {unseenMapCount > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#6c8cd5] px-1 font-mono text-[9px] font-bold text-white">
-                {unseenMapCount}
-              </span>
-            )}
-          </button>
-          <button onClick={() => setSnapshotsModalOpen((v) => !v)} title="Снимки / Версии доски" aria-label="Снимки и версии доски" className={`rounded-xl p-2 transition ${snapshotsModalOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-            <History className="h-4 w-4" />
-          </button>
-          <button onClick={() => setView3DOpen(true)} title="3D Граф связей" aria-label="3D Граф связей" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <Box className="h-4 w-4" />
-          </button>
-          <button onClick={() => setExportModalOpen(true)} title="Экспорт отчёта (Markdown / PDF / STIX 2.1)" aria-label="Экспорт отчёта" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <FileDown className="h-4 w-4" />
-          </button>
+            <button onClick={openGlobalMap} title={`Общая гео-карта расследования (${allMaps.length})`} aria-label="Общая гео-карта расследования" className="relative flex h-8 w-8 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+              <MapIcon className="h-4 w-4" />
+              {unseenMapCount > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#6c8cd5] px-1 font-mono text-[9px] font-bold text-white">
+                  {unseenMapCount}
+                </span>
+              )}
+            </button>
+            <button onClick={() => setSnapshotsModalOpen((v) => !v)} title="Снимки / Версии доски" aria-label="Снимки и версии доски" className={`flex h-8 w-8 items-center justify-center rounded-xl transition ${snapshotsModalOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <History className="h-4 w-4" />
+            </button>
+            <button onClick={() => setView3DOpen(true)} title="3D Граф связей" aria-label="3D Граф связей" className="flex h-8 w-8 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+              <Box className="h-4 w-4" />
+            </button>
+            <button onClick={() => setExportModalOpen(true)} title="Экспорт отчёта (Markdown / PDF / STIX 2.1)" aria-label="Экспорт отчёта" className="flex h-8 w-8 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+              <FileDown className="h-4 w-4" />
+            </button>
+          </div>
+          {livePeers > 1 && (
+            <div title="Активных вкладок / участников на доске" className="liquid-glass-pill flex items-center justify-center gap-1 rounded-full px-2 py-1 font-mono text-[10px] text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              {livePeers}
+            </div>
+          )}
+
+          {/* Shortest path pill when 2 cards selected or path active */}
+          {(selectedIds.length === 2 || highlightedPath) && (
+            <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
+              {selectedIds.length === 2 && (
+                <button onClick={runShortestPathBetweenSelected} title="Найти кратчайший путь между 2 выделенными карточками" className="flex h-8 w-8 items-center justify-center rounded-xl text-amber-300 transition hover:bg-amber-400/20">
+                  <GitBranch className="h-4 w-4" />
+                </button>
+              )}
+              {highlightedPath && (
+                <button onClick={() => setHighlightedPath(null)} title="Сбросить подсветку пути" className="flex h-8 w-8 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
-        {livePeers > 1 && (
-          <div title="Активных вкладок / участников на доске" className="liquid-glass-pill flex items-center justify-center gap-1 rounded-full px-2 py-1 font-mono text-[10px] text-emerald-400">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            {livePeers}
-          </div>
-        )}
 
-        {/* Shortest path pill when 2 cards selected or path active */}
-        {(selectedIds.length === 2 || highlightedPath) && (
-          <div className="liquid-glass-pill flex flex-col items-center gap-1 rounded-2xl p-1.5">
-            {selectedIds.length === 2 && (
-              <button onClick={runShortestPathBetweenSelected} title="Найти кратчайший путь между 2 выделенными карточками" className="rounded-xl p-2 text-amber-300 transition hover:bg-amber-400/20">
-                <GitBranch className="h-4 w-4" />
-              </button>
-            )}
-            {highlightedPath && (
-              <button onClick={() => setHighlightedPath(null)} title="Сбросить подсветку пути" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-        )}
-
-        <div className="liquid-glass-pill flex flex-col items-center gap-1 rounded-2xl p-1.5">
-          <button onClick={() => setZoom((z) => Math.min(2.5, z * 1.15))} title="Приблизить (+)" aria-label="Приблизить" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+        <div className="pointer-events-auto liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
+          <button onClick={() => setZoom((z) => Math.min(2.5, z * 1.15))} title="Приблизить (+)" aria-label="Приблизить" className="flex h-8 w-8 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <ZoomIn className="h-4 w-4" />
           </button>
           <button onClick={() => setZoom(1)} title="Сбросить масштаб (0)" aria-label="Сбросить масштаб" className="font-mono text-[10px] text-zinc-400 hover:text-white">
             {Math.round(zoom * 100)}%
           </button>
-          <button onClick={() => setZoom((z) => Math.max(0.2, z * 0.85))} title="Отдалить (-)" aria-label="Отдалить" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+          <button onClick={() => setZoom((z) => Math.max(0.2, z * 0.85))} title="Отдалить (-)" aria-label="Отдалить" className="flex h-8 w-8 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <ZoomOut className="h-4 w-4" />
           </button>
-          <button onClick={onRefresh} title="Обновить данные доски" aria-label="Обновить данные доски" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
+          <button onClick={onRefresh} title="Обновить данные доски" aria-label="Обновить данные доски" className="flex h-8 w-8 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
             <RefreshCw className="h-4 w-4" />
           </button>
         </div>
@@ -4968,12 +5239,10 @@ export function OsintWhiteboard({
                   spotX = Math.round(Math.max(...entityGeoms.map((g) => g.x + g.w)) + 120);
                   spotY = Math.round(Math.min(...entityGeoms.map((g) => g.y)));
                 }
-                const now = new Date();
-                const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
                 const newPad: BoardNote = {
                   id,
                   title: 'Блокнот аналитика',
-                  body: `### ${stamp} · Рабочие заметки\n- [ ] Проверить ключевые связи\n- [ ] Зафиксировать выводы по объекту\n`,
+                  body: '',
                   x: spotX,
                   y: spotY,
                   w: 520,
@@ -5095,7 +5364,7 @@ export function OsintWhiteboard({
               if (cr) setPan({ x: cr.width / 2 - wx * zoom, y: cr.height / 2 - wy * zoom });
             }}
             title="Миникарта (клик — перейти, M — скрыть)"
-            className="liquid-glass-pill absolute bottom-5 right-[76px] z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 sm:block"
+            className={`liquid-glass-pill absolute bottom-5 right-[64px] z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 ${aiOpen ? '2xl:block' : 'xl:block'}`}
             style={{ width: mw + 8, height: mh + 8 }}
           >
             <svg width={mw} height={mh} className="block rounded-lg bg-[#111113]/80">
@@ -5125,101 +5394,104 @@ export function OsintWhiteboard({
         );
       })()}
 
-      {/* Bottom-Left Compact Collapsible Filter + Reports Fold Toggle (aligned with bottom dock & minimap) */}
+      {/* Bottom-Left Compact Collapsible Filter + Reports Fold Toggle (upward popover so it never covers Bottom Dock) */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute bottom-5 left-4 z-30 hidden md:flex items-center gap-1.5 text-[11px]"
+        className={`absolute bottom-5 left-4 z-30 hidden items-center gap-1.5 text-[11px] ${aiOpen ? '2xl:flex' : 'lg:flex'}`}
       >
-        <div className="liquid-glass-pill flex items-center gap-1 rounded-full p-1">
-        <button
-          type="button"
-          onClick={() => setFilterBarOpen((v) => !v)}
-          title="Фильтр карточек на доске"
-          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition ${
-            filterBarOpen || kindFilter !== 'ALL'
-              ? 'bg-[#6c8cd5]/25 text-white font-medium'
-              : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
-          }`}
-        >
-          <Filter className="h-3 w-3 text-[#98aee2]" />
-          <span>
-            {kindFilter === 'ALL'
-              ? 'Фильтр'
-              : (
-                  {
-                    DOMAIN: 'Домены',
-                    IP: 'IP',
-                    USERNAME: 'Ники',
-                    CRYPTO_WALLET: 'Крипто',
-                    EMAIL: 'Email',
-                    RISK: 'Риски',
-                  } as const
-                )[kindFilter]}
-          </span>
-          {kindFilter !== 'ALL' && (
-            <span className="font-mono text-[9.5px] text-[#bacaee]">
-              {filterCounts[kindFilter] ?? 0}
-            </span>
+        <div className="relative flex items-center gap-1">
+          {filterBarOpen && (
+            <div className="liquid-glass-pill wb-select-pop absolute bottom-[calc(100%+8px)] left-0 z-50 flex flex-wrap items-center gap-1 rounded-2xl p-1.5 shadow-2xl w-[280px]">
+              {(
+                [
+                  ['ALL', 'Все'],
+                  ['DOMAIN', 'Домены'],
+                  ['IP', 'IP'],
+                  ['USERNAME', 'Ники'],
+                  ['CRYPTO_WALLET', 'Крипто'],
+                  ['EMAIL', 'Email'],
+                  ['RISK', 'Риски'],
+                ] as const
+              ).map(([key, label]) => {
+                const count = filterCounts[key] ?? 0;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      setKindFilter(key);
+                      setFilterBarOpen(false);
+                      if (key !== 'ALL') {
+                        pushNotification(
+                          count > 0
+                            ? `Фильтр «${label}»: найдено ${count} ${pluralRu(count, 'карточка', 'карточки', 'карточек')}`
+                            : `Фильтр «${label}»: ничего не найдено (0)`,
+                          count > 0 ? 'info' : 'error',
+                          2400,
+                        );
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
+                      kindFilter === key ? 'bg-[#6c8cd5] text-white font-medium' : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <span>{label}</span>
+                    {count > 0 && (
+                      <span className={`font-mono text-[9.5px] ${kindFilter === key ? 'text-white/90' : 'text-zinc-500'}`}>
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           )}
-        </button>
 
-        {kindFilter !== 'ALL' && !filterBarOpen && (
-          <button
-            type="button"
-            onClick={() => setKindFilter('ALL')}
-            title="Сбросить фильтр"
-            className="rounded-full p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        )}
+          <div className="liquid-glass-pill flex items-center gap-1 rounded-full p-1">
+            <button
+              type="button"
+              onClick={() => setFilterBarOpen((v) => !v)}
+              title="Фильтр карточек на доске"
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition ${
+                filterBarOpen || kindFilter !== 'ALL'
+                  ? 'bg-[#6c8cd5]/25 text-white font-medium'
+                  : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+              }`}
+            >
+              <Filter className="h-3 w-3 text-[#98aee2]" />
+              <span>
+                {kindFilter === 'ALL'
+                  ? 'Фильтр'
+                  : (
+                      {
+                        DOMAIN: 'Домены',
+                        IP: 'IP',
+                        USERNAME: 'Ники',
+                        CRYPTO_WALLET: 'Крипто',
+                        EMAIL: 'Email',
+                        RISK: 'Риски',
+                      } as const
+                    )[kindFilter]}
+              </span>
+              {kindFilter !== 'ALL' && (
+                <span className="font-mono text-[9.5px] text-[#bacaee]">
+                  {filterCounts[kindFilter] ?? 0}
+                </span>
+              )}
+            </button>
 
-        {filterBarOpen && (
-          <div className="flex items-center gap-0.5 pl-0.5">
-            {(
-              [
-                ['ALL', 'Все'],
-                ['DOMAIN', 'Домены'],
-                ['IP', 'IP'],
-                ['USERNAME', 'Ники'],
-                ['CRYPTO_WALLET', 'Крипто'],
-                ['EMAIL', 'Email'],
-                ['RISK', 'Риски'],
-              ] as const
-            ).map(([key, label]) => {
-              const count = filterCounts[key] ?? 0;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setKindFilter(key);
-                    setFilterBarOpen(false);
-                    if (key !== 'ALL') {
-                      pushNotification(
-                        count > 0
-                          ? `Фильтр «${label}»: найдено ${count} ${pluralRu(count, 'карточка', 'карточки', 'карточек')}`
-                          : `Фильтр «${label}»: ничего не найдено (0)`,
-                        count > 0 ? 'info' : 'error',
-                        2400,
-                      );
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
-                    kindFilter === key ? 'bg-[#6c8cd5] text-white font-medium' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
-                  }`}
-                >
-                  <span>{label}</span>
-                  {count > 0 && (
-                    <span className={`font-mono text-[9.5px] ${kindFilter === key ? 'text-white/90' : 'text-zinc-500'}`}>
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+            {kindFilter !== 'ALL' && !filterBarOpen && (
+              <button
+                type="button"
+                onClick={() => setKindFilter('ALL')}
+                title="Сбросить фильтр"
+                aria-label="Сбросить фильтр"
+                className="rounded-full p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
-        )}
         </div>
 
         {totalResultCount > 0 && !filterBarOpen && (
@@ -5253,34 +5525,39 @@ export function OsintWhiteboard({
         )}
       </div>
 
-      {/* Harmonious Top-Right Push Notifications Stack (full text, zero overlap with toolbars) */}
+      {/* Harmonious Top-Right Push Notifications Stack (full text, safe on 375px mobile & zero overlap) */}
       {notifications.length > 0 && (
-        <div className="pointer-events-none absolute right-[76px] top-16 z-50 flex w-[340px] max-w-[calc(100%-6rem)] flex-col gap-2">
+        <div aria-live="polite" aria-relevant="additions text" className="pointer-events-none absolute right-3 top-16 z-50 flex w-[340px] max-w-[calc(100vw-1.5rem)] flex-col gap-2 sm:right-[76px] sm:max-w-[calc(100%-6rem)]">
           {notifications.map((n) => {
             const accent =
               n.tone === 'success'
-                ? 'border-l-emerald-400 bg-emerald-500/[0.08]'
+                ? 'border-l-emerald-400'
                 : n.tone === 'error'
-                  ? 'border-l-rose-400 bg-rose-500/[0.09]'
+                  ? 'border-l-rose-400'
                   : n.tone === 'loading'
-                    ? 'border-l-[#6c8cd5] bg-[#6c8cd5]/[0.09]'
-                    : 'border-l-[#98aee2] bg-[#16161b]/90';
+                    ? 'border-l-[#6c8cd5]'
+                    : 'border-l-[#98aee2]';
             return (
               <div
                 key={n.id}
-                className={`pointer-events-auto liquid-glass-pill animate-fade-up flex items-start gap-2.5 rounded-xl border border-white/[0.1] border-l-2 px-3.5 py-2.5 text-xs text-zinc-100 shadow-[0_14px_36px_rgba(0,0,0,0.68)] ${accent}`}
+                onAnimationEnd={(event) => {
+                  if (event.target === event.currentTarget && n.leaving) {
+                    setNotifications((previous) => previous.filter((item) => item.id !== n.id));
+                  }
+                }}
+                className={`pointer-events-auto liquid-glass-pill ${n.leaving ? 'board-notification-exit' : 'board-notification-enter'} flex items-start gap-2.5 rounded-xl border border-white/[0.1] border-l-2 px-3.5 py-2.5 text-xs text-zinc-100 shadow-[0_14px_36px_rgba(0,0,0,0.68)] ${accent}`}
               >
                 <span className="mt-0.5 shrink-0">
                   {n.tone === 'loading' && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />}
                   {n.tone === 'success' && <Check className="h-3.5 w-3.5 text-emerald-400" />}
-                  {n.tone === 'error' && <X className="h-3.5 w-3.5 text-rose-400" />}
-                  {n.tone === 'info' && <Sparkles className="h-3.5 w-3.5 text-[#98aee2]" />}
+                  {n.tone === 'error' && <CircleAlert aria-hidden="true" className="h-3.5 w-3.5 text-rose-400" />}
+                  {n.tone === 'info' && <Info aria-hidden="true" className="h-3.5 w-3.5 text-[#98aee2]" />}
                 </span>
                 <p className="flex-1 whitespace-normal break-words leading-5 text-zinc-100">{n.text}</p>
                 <button
                   type="button"
                   onClick={() => dismissNotification(n.id)}
-                  className="mt-0.5 shrink-0 rounded p-0.5 text-zinc-500 transition hover:bg-white/10 hover:text-white"
+                  className="-mr-1 -mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/10 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#6c8cd5]"
                   aria-label="Закрыть уведомление"
                 >
                   <X className="h-3.5 w-3.5" />

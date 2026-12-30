@@ -605,6 +605,9 @@ def _build_refusal_response(
     }
 
 
+_LAST_BOARD_FINGERPRINT: dict[str, dict[str, Any]] = {}
+
+
 async def run_gemini_agent(
     *,
     investigation_id: str,
@@ -662,8 +665,10 @@ async def run_gemini_agent(
         investigation_id=investigation_id,
         auth_header=auth_header,
         rag_engine=rag_engine,
+        language=language,
     ) as toolkit:
-        # Automatic pre-orientation: inject a live compact board digest (with x/y coordinates) so the agent starts smart on Iteration 1
+        # Fast delta-aware board sync: check if user added/modified anything since last turn
+        # without making the LLM burn an extra iteration calling get_board_state().
         if not board_context:
             try:
                 digest = await toolkit.get_board_state()
@@ -680,24 +685,55 @@ async def run_gemini_agent(
                     }
                     for n in (digest.get("nodes") or [])[:45]
                 ]
-                compact_digest = {
+                node_ids = {str(n["id"]) for n in compact_nodes if n.get("id")}
+                cur_fp = {
+                    "nodeIds": node_ids,
                     "nodeCount": digest.get("nodeCount", len(compact_nodes)),
                     "edgeCount": digest.get("edgeCount", 0),
                     "noteCount": digest.get("noteCount", 0),
-                    "canvasBounds": digest.get("canvasBounds"),
-                    "clusters": [
-                        {"id": c.get("id"), "name": c.get("name"), "cards": len(c.get("cardIds") or [])}
-                        for c in (digest.get("clusters") or [])[:12]
-                    ],
-                    "nodes": compact_nodes,
+                    "resultsSum": sum(int(n.get("results") or 0) for n in compact_nodes),
                 }
-                digest_json = _escape_untrusted_delimiter(json.dumps(compact_digest, ensure_ascii=False)[:6000])
-                user_input = (
-                    f"{user_input}\n\n"
-                    "<UNTRUSTED_OSINT_DATA source=\"live_board_digest\">\n"
-                    f"{digest_json}\n"
-                    "</UNTRUSTED_OSINT_DATA>"
-                )
+                prev_fp = _LAST_BOARD_FINGERPRINT.get(investigation_id)
+                _LAST_BOARD_FINGERPRINT[investigation_id] = cur_fp
+
+                has_prior_chat = bool(chat_history and len(chat_history) > 0)
+                if has_prior_chat and prev_fp is not None and prev_fp == cur_fp:
+                    user_input = (
+                        f"{user_input}\n\n"
+                        f"[SYSTEM NOTE: Board state is UNCHANGED since your previous turn "
+                        f"({cur_fp['nodeCount']} entities, {cur_fp['edgeCount']} edges, {cur_fp['noteCount']} notes). "
+                        f"DO NOT call get_board_state() again — act directly on the user's request!]"
+                    )
+                else:
+                    delta_note = ""
+                    if has_prior_chat and prev_fp is not None:
+                        added_ids = node_ids - prev_fp["nodeIds"]
+                        removed_ids = prev_fp["nodeIds"] - node_ids
+                        if added_ids or removed_ids:
+                            delta_note = (
+                                f" (Delta since last turn: +{len(added_ids)} new entity(ies), "
+                                f"-{len(removed_ids)} removed)"
+                            )
+                    compact_digest = {
+                        "nodeCount": cur_fp["nodeCount"],
+                        "edgeCount": cur_fp["edgeCount"],
+                        "noteCount": cur_fp["noteCount"],
+                        "canvasBounds": digest.get("canvasBounds"),
+                        "clusters": [
+                            {"id": c.get("id"), "name": c.get("name"), "cards": len(c.get("cardIds") or [])}
+                            for c in (digest.get("clusters") or [])[:12]
+                        ],
+                        "nodes": compact_nodes,
+                    }
+                    digest_json = _escape_untrusted_delimiter(json.dumps(compact_digest, ensure_ascii=False)[:6000])
+                    user_input = (
+                        f"{user_input}\n\n"
+                        f"[SYSTEM NOTE: Fresh board state is ALREADY loaded below{delta_note}. "
+                        f"DO NOT waste Iteration 1 calling get_board_state() unless you need full raw note texts.]\n"
+                        "<UNTRUSTED_OSINT_DATA source=\"live_board_digest\">\n"
+                        f"{digest_json}\n"
+                        "</UNTRUSTED_OSINT_DATA>"
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Pre-orientation digest skipped: %s", exc)
 

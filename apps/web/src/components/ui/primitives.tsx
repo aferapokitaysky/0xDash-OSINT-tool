@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
-import { AlertCircle, Check, ChevronDown, Loader2 } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, Inbox, Loader2 } from 'lucide-react';
 import { ApiError } from '@/lib/api';
 
 export const Button = React.forwardRef<
@@ -29,14 +29,15 @@ export const Button = React.forwardRef<
     <button
       ref={ref}
       className={cn(
-        'inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+        'inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-[13px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6c8cd5] disabled:cursor-not-allowed disabled:opacity-45',
         variants[variant],
         className,
       )}
-      disabled={loading || props.disabled}
       {...props}
+      disabled={loading || props.disabled}
+      aria-busy={loading || undefined}
     >
-      {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+      {loading && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />}
       {children}
     </button>
   );
@@ -55,6 +56,7 @@ export function GlassSelect({
   placeholder = 'Выберите значение…',
   className,
   compact = false,
+  ariaLabel,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -62,74 +64,96 @@ export function GlassSelect({
   placeholder?: string;
   className?: string;
   compact?: boolean;
+  ariaLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [focusIdx, setFocusIdx] = useState<number>(-1);
+  const scrollByKeyboardRef = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
 
   useEffect(() => {
     if (!open) return;
-    const currentIdx = options.findIndex((o) => o.value === value);
-    setFocusIdx(currentIdx >= 0 ? currentIdx : 0);
     function onDocClick(e: MouseEvent) {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        setOpen(false);
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setFocusIdx((i) => (options.length ? (i + 1) % options.length : -1));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setFocusIdx((i) => (options.length ? (i - 1 + options.length) % options.length : -1));
-      } else if (e.key === 'Enter') {
-        setFocusIdx((i) => {
-          if (i >= 0 && i < options.length) {
-            e.preventDefault();
-            onChange(options[i].value);
-            setOpen(false);
-          }
-          return i;
-        });
-      }
-    }
     document.addEventListener('mousedown', onDocClick);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDocClick);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open, options, value, onChange]);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [open]);
+
+  useEffect(() => {
+    if (open && focusIdx >= 0 && scrollByKeyboardRef.current) {
+      scrollByKeyboardRef.current = false;
+      rootRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[focusIdx]?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [focusIdx, open]);
+
+  function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (!open) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    } else if (event.key === 'Tab') {
+      setOpen(false);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopPropagation();
+      scrollByKeyboardRef.current = true;
+      const direction = event.key === 'ArrowDown' ? 1 : -1;
+      setFocusIdx((index) => options.length ? (index + direction + options.length) % options.length : -1);
+    } else if ((event.key === 'Home' || event.key === 'End') && options.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      scrollByKeyboardRef.current = true;
+      setFocusIdx(event.key === 'Home' ? 0 : options.length - 1);
+    } else if ((event.key === 'Enter' || event.key === ' ') && focusIdx >= 0 && options[focusIdx]) {
+      event.preventDefault();
+      event.stopPropagation();
+      onChange(options[focusIdx].value);
+      setOpen(false);
+    }
+  }
 
   const current = options.find((o) => o.value === value);
 
   return (
-    <div ref={rootRef} className={cn('relative', className)}>
+    <div ref={rootRef} className={cn('relative', className)} onKeyDown={handleKeyDown}>
       <button
         type="button"
+        role="combobox"
+        aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && options[focusIdx] ? `${listId}-option-${focusIdx}` : undefined}
+        onClick={() => {
+          if (!open) {
+            const selectedIndex = options.findIndex((option) => option.value === value);
+            setFocusIdx(selectedIndex >= 0 ? selectedIndex : 0);
+          }
+          setOpen((previous) => !previous);
+        }}
         className={cn(
-          'flex w-full items-center justify-between gap-2 rounded-lg border text-left outline-none transition-colors',
+          'flex w-full items-center justify-between gap-2 rounded-lg border text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[#6c8cd5] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--wb-surface)]',
           compact ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-[13px]',
           open
-            ? 'border-[#6c8cd5] bg-[#111113] text-white'
-            : 'border-white/[0.14] bg-[#111113] text-zinc-100 hover:border-white/25',
+            ? 'border-[#6c8cd5] bg-[var(--wb-surface)] text-[hsl(var(--foreground))]'
+            : 'border-[var(--wb-border-strong)] bg-[var(--wb-surface)] text-[hsl(var(--foreground))] hover:border-[#6c8cd5]/70',
         )}
       >
         <span className={cn('truncate', !current && 'text-zinc-500')}>
           {current ? current.label : placeholder}
         </span>
-        <ChevronDown className={cn('h-4 w-4 shrink-0 text-zinc-400 transition-transform duration-150', open && 'rotate-180 text-zinc-200')} />
+        <ChevronDown className={cn('h-4 w-4 shrink-0 text-zinc-400 transition-transform duration-150', open && 'rotate-180 text-[#6c8cd5]')} />
       </button>
 
       {open && (
         <div
+          id={listId}
           role="listbox"
-          className="wb-select-pop wb-scroll absolute left-0 right-0 top-[calc(100%+6px)] z-50 max-h-64 overflow-y-auto rounded-xl border border-white/[0.09] bg-[#1c1c20] p-1.5 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]"
+          aria-label={ariaLabel}
+          className="wb-select-pop wb-scroll absolute left-0 right-0 top-[calc(100%+6px)] z-50 max-h-64 overflow-y-auto rounded-xl border border-[var(--wb-border)] bg-[var(--wb-popup)] p-1.5 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]"
         >
           {options.length === 0 ? (
             <p className="px-3 py-2 text-xs text-zinc-500">Нет доступных вариантов</p>
@@ -142,6 +166,8 @@ export function GlassSelect({
                   key={opt.value}
                   type="button"
                   role="option"
+                  id={`${listId}-option-${idx}`}
+                  tabIndex={-1}
                   aria-selected={active}
                   onMouseEnter={() => setFocusIdx(idx)}
                   onClick={() => {
@@ -151,15 +177,15 @@ export function GlassSelect({
                   className={cn(
                     'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors',
                     active || focused
-                      ? 'bg-[#27272c] text-white font-medium'
-                      : 'text-zinc-300 hover:bg-[#27272c]/70 hover:text-white',
+                      ? 'bg-[var(--wb-hover)] text-[hsl(var(--foreground))] font-medium'
+                      : 'text-[hsl(var(--foreground))] hover:bg-[var(--wb-hover)]',
                   )}
                 >
                   <div className="min-w-0">
                     <p className="truncate">{opt.label}</p>
                     {opt.hint && <p className="truncate text-[11px] text-zinc-500">{opt.hint}</p>}
                   </div>
-                  {active && <Check className="h-3.5 w-3.5 shrink-0 text-zinc-200" />}
+                  {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#6c8cd5]" />}
                 </button>
               );
             })
@@ -184,8 +210,9 @@ export function Badge({ value, className }: { value: string; className?: string 
 
   return (
     <span
+      data-status={value}
       className={cn(
-        'inline-flex items-center rounded-md border border-white/[0.09] bg-[#202024] px-2 py-0.5 font-mono text-[10px] font-medium text-zinc-300',
+        'status-badge inline-flex items-center rounded-md border border-white/[0.09] bg-[#202024] px-2 py-0.5 font-mono text-[10px] font-medium text-zinc-300',
         statusMap[value],
         className,
       )}
@@ -217,11 +244,11 @@ export function EmptyState({
 }) {
   return (
     <div className="glass-panel flex min-h-56 flex-col items-center justify-center px-6 py-10 text-center">
-      <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.08] bg-[#202024] text-zinc-400">
-        <AlertCircle className="h-5 w-5" />
+      <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--wb-border)] bg-[var(--wb-elevated)] text-[hsl(var(--muted-foreground))]">
+        <Inbox aria-hidden="true" strokeWidth={1.6} className="h-5 w-5" />
       </div>
-      <h2 className="text-base font-semibold text-white">{title}</h2>
-      <p className="mt-1.5 max-w-md text-xs leading-6 text-zinc-400">{description}</p>
+      <h2 className="text-base font-semibold text-[hsl(var(--foreground))]">{title}</h2>
+      <p className="mt-1.5 max-w-md text-xs leading-6 text-[hsl(var(--muted-foreground))]">{description}</p>
       {action && <div className="mt-5">{action}</div>}
     </div>
   );
@@ -230,20 +257,20 @@ export function EmptyState({
 export function QueryError({ error, onRetry }: { error: Error; onRetry?: () => void }) {
   const apiError = error instanceof ApiError ? error : null;
   return (
-    <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-100">
+    <div role="alert" className="query-error rounded-xl border p-4 text-xs">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="font-semibold">Не удалось загрузить данные</p>
-          <p className="mt-1 text-rose-200/80">{error.message}</p>
+          <p className="flex items-center gap-2 font-semibold"><AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0" />Не удалось загрузить данные</p>
+          <p className="query-error-detail mt-1.5 break-words leading-5">{error.message}</p>
           {apiError && (
-            <p className="mt-2 font-mono text-[10px] text-rose-200/60">
+            <p className="query-error-detail mt-2 break-all font-mono text-[10px]">
               {apiError.code}
               {apiError.correlationId ? ` · ${apiError.correlationId}` : ''}
             </p>
           )}
         </div>
         {onRetry && (
-          <Button variant="ghost" onClick={onRetry} className="shrink-0 border-rose-400/30 bg-rose-500/15 px-3 py-1.5 text-xs text-rose-100 hover:bg-rose-500/25">
+          <Button variant="ghost" onClick={onRetry} className="query-error-retry shrink-0 px-3 py-1.5 text-xs">
             Повторить
           </Button>
         )}
@@ -253,5 +280,5 @@ export function QueryError({ error, onRetry }: { error: Error; onRetry?: () => v
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn('animate-pulse rounded-xl bg-[#202024]', className)} />;
+  return <div className={cn('animate-pulse rounded-xl bg-[var(--wb-elevated)]', className)} />;
 }
