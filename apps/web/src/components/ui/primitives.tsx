@@ -259,7 +259,7 @@ export function QueryError({ error, onRetry }: { error: Error; onRetry?: () => v
           )}
         </div>
         {onRetry && (
-          <Button variant="ghost" onClick={onRetry} className="shrink-0 border-rose-400/30 bg-rose-500/15 px-3 py-1.5 text-xs text-rose-100 hover:bg-rose-500/25">
+          <Button variant="ghost" onClick={onRetry} className="query-error-retry shrink-0 px-3 py-1.5 text-xs">
             Повторить
           </Button>
         )}
