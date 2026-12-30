@@ -90,7 +90,11 @@ export function EntityInspectorDrawer({
   onCopy: (text: string, label?: string) => void;
   onClose: () => void;
 }) {
-  const isSocialTarget = node.kind === 'USERNAME' || node.kind === 'SOCIAL_PROFILE' || node.kind === 'PERSON';
+  const isSocialTarget =
+    node.kind === 'USERNAME' ||
+    node.kind === 'SOCIAL_PROFILE' ||
+    node.kind === 'PERSON' ||
+    node.kind === 'PHONE';
   const siteMeta = useMemo(() => extractSiteMeta(node.kind, node.label), [node.kind, node.label]);
 
   const socialFeed = useMemo(() => {
@@ -98,9 +102,11 @@ export function EntityInspectorDrawer({
     const usernameRes = resList.find((r) => r.provider === 'username-osint' && r.status === 'OK');
     const deepRes = resList.find((r) => r.provider === 'social-profiles-deep' && r.status === 'OK');
     const personRes = resList.find((r) => r.provider === 'person-public-intel' && r.status === 'OK');
+    const phoneRes = resList.find((r) => r.provider === 'phone-intel' && r.status === 'OK');
     const uData = (usernameRes?.data ?? {}) as Record<string, unknown>;
     const dData = (deepRes?.data ?? {}) as Record<string, unknown>;
     const pData = (personRes?.data ?? {}) as Record<string, unknown>;
+    const phData = (phoneRes?.data ?? {}) as Record<string, unknown>;
 
     const wikipedia = pData.wikipedia && typeof pData.wikipedia === 'object'
       ? pData.wikipedia as Record<string, unknown> : {};
@@ -117,6 +123,7 @@ export function EntityInspectorDrawer({
     const rawProfiles = [
       ...(Array.isArray(uData.details) ? uData.details : []),
       ...(Array.isArray(dData.profiles) ? dData.profiles : []),
+      ...(Array.isArray(phData.profiles) ? phData.profiles : []),
       ...(Array.isArray(pData.github_profiles)
         ? pData.github_profiles.map((entry: unknown) => {
             const g = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
@@ -172,6 +179,7 @@ export function EntityInspectorDrawer({
     const rawMentions = [
       ...(Array.isArray(uData.web_mentions) ? uData.web_mentions : []),
       ...(Array.isArray(pData.web_mentions) ? pData.web_mentions : []),
+      ...(Array.isArray(phData.web_mentions) ? phData.web_mentions : []),
     ];
     for (const entry of rawMentions) {
       const m: Record<string, unknown> = entry && typeof entry === 'object' ? entry : {};
@@ -191,7 +199,9 @@ export function EntityInspectorDrawer({
       ? uData.google_dorks
       : Array.isArray(pData.google_dorks)
         ? pData.google_dorks
-        : null;
+        : Array.isArray(phData.google_dorks)
+          ? phData.google_dorks
+          : null;
     const googleDorks: Array<{ label: string; url: string }> = rawDorks
       ? rawDorks
           .map((entry: unknown) => {
@@ -207,11 +217,11 @@ export function EntityInspectorDrawer({
           ]
         : [];
 
-    const avatarCandidate = uData.avatar_url || dData.avatar_url || pData.avatar_url;
+    const avatarCandidate = uData.avatar_url || dData.avatar_url || pData.avatar_url || phData.avatar_url;
     const avatarUrl = typeof avatarCandidate === 'string' ? safeHttpUrl(avatarCandidate) : null;
     const names = Array.from(new Set([...(Array.isArray(uData.discovered_names) ? uData.discovered_names : []), ...(typeof pData.transliterated_name === 'string' ? [pData.transliterated_name] : [])].filter((x): x is string => typeof x === 'string')));
-    const emails = Array.from(new Set([...(Array.isArray(uData.discovered_emails) ? uData.discovered_emails : [])].filter((x): x is string => typeof x === 'string')));
-    const locations = Array.from(new Set([...(Array.isArray(uData.discovered_locations) ? uData.discovered_locations : [])].filter((x): x is string => typeof x === 'string')));
+    const emails = Array.from(new Set([...(Array.isArray(uData.discovered_emails) ? uData.discovered_emails : []), ...(Array.isArray(phData.discovered_emails) ? phData.discovered_emails : [])].filter((x): x is string => typeof x === 'string')));
+    const locations = Array.from(new Set([...(Array.isArray(uData.discovered_locations) ? uData.discovered_locations : []), ...(typeof phData.country === 'string' && phData.country !== 'Unknown' ? [phData.country] : [])].filter((x): x is string => typeof x === 'string')));
     const identityConfidence = typeof uData.identity_confidence === 'number' ? uData.identity_confidence : null;
     const verifiedCorrelations: Array<{ signal: string; value: string; platforms: string[] }> = Array.isArray(uData.verified_correlations)
       ? uData.verified_correlations
@@ -221,11 +231,34 @@ export function EntityInspectorDrawer({
         ...(Array.isArray(pData.candidate_handles) ? pData.candidate_handles : []),
         ...(Array.isArray(uData.handle_variants) ? uData.handle_variants : []),
         ...(Array.isArray(uData.bio_alt_handles) ? uData.bio_alt_handles : []),
+        ...(Array.isArray(phData.discovered_usernames) ? phData.discovered_usernames : []),
       ].filter((x): x is string => typeof x === 'string')),
     ).slice(0, 10);
 
+    const messengers: Array<{
+      platform: string;
+      domain: string;
+      status: string;
+      url: string;
+      note: string;
+    }> = [];
+    if (Array.isArray(phData.messengers)) {
+      for (const entry of phData.messengers) {
+        const m = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+        const rawUrl = typeof m.url === 'string' ? m.url.trim() : '';
+        if (!/^(https?:|viber:|skype:)/i.test(rawUrl)) continue;
+        messengers.push({
+          platform: String(m.platform || 'Messenger'),
+          domain: String(m.domain || ''),
+          status: String(m.status || 'CHECK_DIRECT'),
+          url: rawUrl,
+          note: String(m.note || ''),
+        });
+      }
+    }
+
     return {
-      hasData: isSocialTarget || profiles.length > 0 || webMentions.length > 0,
+      hasData: isSocialTarget || profiles.length > 0 || webMentions.length > 0 || messengers.length > 0,
       handle,
       avatarUrl,
       names,
@@ -234,6 +267,7 @@ export function EntityInspectorDrawer({
       profiles,
       webMentions,
       googleDorks,
+      messengers,
       identityConfidence,
       verifiedCorrelations,
       suggestedHandles,
@@ -761,6 +795,58 @@ export function EntityInspectorDrawer({
               </div>
             )}
 
+            {/* Phone Messengers Directory (Telegram / WhatsApp / Viber / Signal / Skype) */}
+            {socialFeed.messengers.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                  <Sparkles className="h-3 w-3 text-[#8cb0f8]" /> Мессенджеры ({socialFeed.messengers.length})
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {socialFeed.messengers.map((m) => {
+                    const isFound = m.status === 'FOUND';
+                    const isMentioned = m.status === 'MENTIONED';
+                    return (
+                      <a
+                        key={m.platform}
+                        href={m.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 transition ${
+                          isFound
+                            ? 'border-emerald-500/35 bg-emerald-500/10 hover:border-emerald-400/60'
+                            : isMentioned
+                              ? 'border-sky-500/30 bg-sky-500/[0.08] hover:border-sky-400/50'
+                              : 'border-white/[0.08] bg-white/[0.025] hover:border-[#6c8cd5]/45 hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-start gap-2">
+                          <SiteFavicon hostname={m.domain || `${m.platform.toLowerCase()}.com`} size={18} />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold text-white">{m.platform}</span>
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                                  isFound
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : isMentioned
+                                      ? 'bg-sky-500/20 text-sky-300'
+                                      : 'bg-white/[0.07] text-zinc-400'
+                                }`}
+                              >
+                                {isFound ? 'Найден' : isMentioned ? 'Упомянут' : 'Открыть'}
+                              </span>
+                            </div>
+                            {m.note && <div className="mt-0.5 line-clamp-2 text-[10.5px] text-zinc-400">{m.note}</div>}
+                          </div>
+                        </div>
+                        <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-zinc-500" />
+                      </a>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Found Social & Dev Profiles Grid */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -770,7 +856,9 @@ export function EntityInspectorDrawer({
               </div>
               {socialFeed.profiles.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-white/[0.08] p-4 text-center text-xs text-zinc-500">
-                  Нажмите «Проверить» сверху — провайдер просканирует 46 соцсетей и соберёт упоминания из поиска.
+                  {node.kind === 'PHONE'
+                    ? 'Нажмите «Проверить» сверху — провайдер проверит Telegram, WhatsApp, Viber, Signal, соцсети (IG/FB/VK/OK/TT/X/LI), доски объявлений и антиспам-базы.'
+                    : 'Нажмите «Проверить» сверху — провайдер просканирует 46 соцсетей и соберёт упоминания из поиска.'}
                 </p>
               ) : (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

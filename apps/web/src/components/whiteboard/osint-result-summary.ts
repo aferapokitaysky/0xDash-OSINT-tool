@@ -451,6 +451,25 @@ export function extractEntityIntel(results: ProviderResult[]): EntityIntelSummar
       addUniqueChip(chips, { id: 'phone-carrier', label: carrier.slice(0, 16), tone: 'blue', title: `Оператор: ${carrier}` });
       addUniqueHighlight(highlights, { key: 'carrier', label: 'Оператор', value: carrier, provider: prov });
     }
+    const tgProbe = asObj(d.telegram_probe);
+    if (tgProbe.found === true) {
+      const tgLabel = str(tgProbe.username) ? `TG @${str(tgProbe.username)}` : 'TG найден';
+      addUniqueChip(chips, { id: 'phone-tg-found', label: tgLabel.slice(0, 18), tone: 'emerald', title: `Публичный Telegram-профиль: ${str(tgProbe.name) || tgLabel}` });
+      addUniqueHighlight(highlights, { key: 'tg-phone', label: 'Telegram', value: [str(tgProbe.name), str(tgProbe.username) ? `@${str(tgProbe.username)}` : ''].filter(Boolean).join(' · ') || 'Публичный профиль', provider: prov });
+    }
+    const phoneSocialHits = num(d.social_hits_count);
+    if (phoneSocialHits !== null && phoneSocialHits > 0) {
+      addUniqueChip(chips, {
+        id: 'phone-socials',
+        label: `Соцсети: ${phoneSocialHits}`,
+        tone: 'violet',
+        title: `Найдено упоминаний в соцсетях и мессенджерах: ${phoneSocialHits}`,
+      });
+      const platforms = strList(d.found_platforms);
+      if (platforms.length > 0) {
+        addUniqueHighlight(highlights, { key: 'phone-platforms', label: 'Соцсети / Мессенджеры', value: platforms.slice(0, 6).join(', '), provider: prov });
+      }
+    }
 
     // 4b. PERSON & CROSS-PLATFORM SOCMINT & TELEGRAM
     const idConf = num(d.identity_confidence);

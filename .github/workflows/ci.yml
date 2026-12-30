@@ -33,6 +33,7 @@ jobs:
           apps/api/src/modules/providers/integrations/ssrf.util.test.mjs
           apps/api/src/modules/providers/integrations/new-providers.test.mjs
           apps/api/src/modules/providers/integrations/socmint-utils.test.mjs
+          apps/api/src/modules/providers/integrations/phone-osint.util.test.mjs
           apps/api/src/modules/providers/integrations/crypto-contract.test.mjs
           apps/api/src/modules/providers/integrations/crypto-labels.test.mjs
           apps/api/src/modules/providers/integrations/crypto-aml.test.mjs

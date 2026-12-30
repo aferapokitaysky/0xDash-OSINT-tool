@@ -5,6 +5,14 @@ import {
   ProviderRunResult,
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
+import {
+  buildPhoneSearchFormats,
+  classifyPhoneHitUrl,
+  extractPhoneSnippetIocs,
+  matchesPhoneInText,
+  parseTelegramPhoneHtml,
+  type PhoneHitCategory,
+} from './phone-osint.util';
 
 interface CountryMeta {
   country: string;
@@ -67,6 +75,116 @@ interface CarrierMatch {
   carrier: string;
   lineType: 'MOBILE' | 'LANDLINE' | 'VOIP' | 'TOLL_FREE' | 'UNKNOWN';
   cityOrRegion?: string;
+}
+
+interface RawWebHit {
+  title: string;
+  url: string;
+  domain: string;
+  snippet: string;
+  source: 'bing' | 'duckduckgo';
+  platform: string;
+  category: PhoneHitCategory;
+}
+
+const UA_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  'Accept-Language': 'en-US,en;q=0.9,ru;q=0.8',
+};
+
+function decodeHtml(s: string): string {
+  return s
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function fetchTextSafe(url: string, timeoutMs = 6_500): Promise<string> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { headers: UA_HEADERS, redirect: 'follow', signal: ctrl.signal });
+    if (!res.ok) return '';
+    return await res.text();
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchBingRss(query: string, limit = 10): Promise<RawWebHit[]> {
+  const xml = await fetchTextSafe(`https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&count=${limit}`);
+  if (!xml) return [];
+  const items: RawWebHit[] = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(xml)) !== null && items.length < limit) {
+    const block = m[1];
+    const title = decodeHtml(block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] ?? '');
+    const link = decodeHtml(block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] ?? '');
+    const desc = decodeHtml(block.match(/<description>([\s\S]*?)<\/description>/i)?.[1] ?? '');
+    if (!title || !/^https?:\/\//i.test(link)) continue;
+    const cls = classifyPhoneHitUrl(link);
+    if (!cls.domain) continue;
+    items.push({
+      title: title.slice(0, 160),
+      url: link,
+      domain: cls.domain,
+      snippet: desc.slice(0, 260),
+      source: 'bing',
+      platform: cls.platform,
+      category: cls.category,
+    });
+  }
+  return items;
+}
+
+async function searchDuckDuckGoHtml(query: string, limit = 10): Promise<RawWebHit[]> {
+  const html = await fetchTextSafe(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`);
+  if (!html) return [];
+  const items: RawWebHit[] = [];
+  const blockRe = /<div class="result[^"]*">([\s\S]*?)<div class="clear"><\/div>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = blockRe.exec(html)) !== null && items.length < limit) {
+    const block = m[1];
+    const linkM = block.match(/<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!linkM) continue;
+    let url = decodeHtml(linkM[1]);
+    if (url.includes('uddg=')) {
+      const uddg = url.match(/uddg=([^&]+)/)?.[1];
+      if (uddg) {
+        try {
+          url = decodeURIComponent(uddg);
+        } catch {
+          // keep raw
+        }
+      }
+    }
+    if (!/^https?:\/\//i.test(url)) continue;
+    const title = decodeHtml(linkM[2]);
+    const snippet = decodeHtml(block.match(/<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>/i)?.[1] ?? '');
+    const cls = classifyPhoneHitUrl(url);
+    if (!title || !cls.domain) continue;
+    items.push({
+      title: title.slice(0, 160),
+      url,
+      domain: cls.domain,
+      snippet: snippet.slice(0, 260),
+      source: 'duckduckgo',
+      platform: cls.platform,
+      category: cls.category,
+    });
+  }
+  return items;
 }
 
 function detectCarrierAndLineType(dialCode: string, national: string): CarrierMatch {
@@ -182,11 +300,12 @@ function detectCarrierAndLineType(dialCode: string, national: string): CarrierMa
 export class PhoneIntelProvider extends BaseProvider {
   readonly meta: ProviderMetadata = {
     name: 'phone-intel',
-    displayName: 'Phone Number OSINT, Carrier & Messengers',
-    description: 'Normalize E.164 format, validate country length, detect mobile carrier/line type/timezone, and generate Telegram/WhatsApp/Viber & dork pivots',
+    displayName: 'Phone OSINT: Соцсети, Мессенджеры и Оператор',
+    description:
+      'Живой поиск номера по соцсетям (IG/FB/VK/OK/TT/X/LI), мессенджерам (Telegram/WhatsApp/Viber/Signal), доскам объявлений (OLX/Avito), антиспам-базам и определение оператора',
     supports: [EntityKind.PHONE],
     requiresApiKey: false,
-    freeTier: 'Built-in telecom NDC/carrier intelligence (no API key)',
+    freeTier: 'Live Telegram probe + Bing/DuckDuckGo multi-network OSINT (no API key)',
     homepage: 'https://www.itu.int/rec/T-REC-E.164',
   };
 
@@ -203,7 +322,6 @@ export class PhoneIntelProvider extends BaseProvider {
       };
     }
 
-    const e164 = `+${digits}`;
     let dialCodeDigits = '';
     let meta: CountryMeta | undefined;
     for (const len of [3, 2, 1]) {
@@ -215,7 +333,9 @@ export class PhoneIntelProvider extends BaseProvider {
       }
     }
 
-    const national = dialCodeDigits ? digits.slice(dialCodeDigits.length) : digits;
+    const formats = buildPhoneSearchFormats(digits, dialCodeDigits);
+    const { e164, national, nationalWithZero, spacedInternational, dashedNational, parensNational, altDomestic } = formats;
+
     const lengthValidForCountry = meta
       ? digits.length >= meta.expectedDigits[0] && digits.length <= meta.expectedDigits[1]
       : true;
@@ -223,9 +343,174 @@ export class PhoneIntelProvider extends BaseProvider {
       ? detectCarrierAndLineType(dialCodeDigits, national)
       : { carrier: 'Unknown', lineType: 'UNKNOWN' as const };
 
-    // Common search formats for Google / OSINT dorking
-    const nationalWithZero = national.startsWith('0') ? national : `0${national}`;
-    const dorkQuery = `"${e164}" OR "${digits}" OR "${nationalWithZero}"`;
+    // Build targeted multi-format OSINT queries
+    const coreOr = Array.from(new Set([e164, digits, spacedInternational, dashedNational, nationalWithZero, altDomestic].filter(Boolean)))
+      .slice(0, 4)
+      .map((v) => `"${v}"`)
+      .join(' OR ');
+
+    const qSocial = `(${coreOr}) (site:instagram.com OR site:facebook.com OR site:vk.com OR site:ok.ru OR site:tiktok.com OR site:x.com OR site:twitter.com OR site:linkedin.com OR site:youtube.com)`;
+    const qMessengers = `(${coreOr}) (site:t.me OR site:telegram.me OR site:tgstat.ru OR site:tgstat.com OR site:wa.me OR site:viber.com OR site:chat.whatsapp.com)`;
+    const qClassifieds = `(${coreOr}) (site:olx.ua OR site:olx.pl OR site:olx.kz OR site:avito.ru OR site:auto.ria.com OR site:prom.ua OR site:work.ua OR site:hh.ru OR site:github.com)`;
+    const qReputation = `(${coreOr}) (site:getcontact.com OR site:truecaller.com OR site:sync.me OR site:telefonnyjdovidnyk.com.ua OR site:kto-zvonil.com OR site:neberitrubku.ru OR site:shouldianswer.com OR site:who-called.co.uk)`;
+    const qGeneral = coreOr;
+
+    // Run live Telegram probe + 5 parallel OSINT web/social sweeps
+    const [tgHtml, socialBing, socialDdg, msgBing, classBing, repBing, genBing, genDdg] = await Promise.all([
+      fetchTextSafe(`https://t.me/+${digits}`, 5_500),
+      searchBingRss(qSocial, 10),
+      searchDuckDuckGoHtml(qSocial, 8),
+      searchBingRss(qMessengers, 8),
+      searchBingRss(qClassifieds, 8),
+      searchBingRss(qReputation, 8),
+      searchBingRss(qGeneral, 10),
+      searchDuckDuckGoHtml(qGeneral, 8),
+    ]);
+
+    const tgProbe = parseTelegramPhoneHtml(tgHtml, digits);
+
+    // Deduplicate & verify all discovered URLs
+    const seenUrls = new Set<string>();
+    const allHits: RawWebHit[] = [];
+    for (const hit of [...socialBing, ...socialDdg, ...msgBing, ...classBing, ...repBing, ...genBing, ...genDdg]) {
+      const key = hit.url.replace(/\/+$/, '').toLowerCase();
+      if (seenUrls.has(key)) continue;
+      // Verify that the result actually mentions the phone digits (prevents unrelated search noise)
+      const combinedText = `${hit.title} ${hit.snippet} ${hit.url}`;
+      if (!matchesPhoneInText(combinedText, digits, national)) continue;
+      seenUrls.add(key);
+      allHits.push(hit);
+    }
+
+    const socialProfiles: Array<{
+      platform: string;
+      url: string;
+      name: string;
+      bio: string;
+      category: PhoneHitCategory;
+    }> = [];
+
+    if (tgProbe.found) {
+      socialProfiles.push({
+        platform: 'Telegram',
+        url: tgProbe.username ? `https://t.me/${tgProbe.username}` : `https://t.me/+${digits}`,
+        name: tgProbe.name || (tgProbe.username ? `@${tgProbe.username}` : e164),
+        bio: tgProbe.bio || 'Публичный профиль Telegram по номеру телефона',
+        category: 'messenger',
+      });
+    }
+
+    for (const hit of allHits) {
+      if (hit.category === 'social' || hit.category === 'messenger' || hit.category === 'classifieds') {
+        socialProfiles.push({
+          platform: hit.platform,
+          url: hit.url,
+          name: hit.title,
+          bio: hit.snippet,
+          category: hit.category,
+        });
+      }
+    }
+
+    const callerIdHits = allHits.filter((h) => h.category === 'caller_id');
+    const webMentions = allHits.slice(0, 24).map((h) => ({
+      title: h.title,
+      url: h.url,
+      domain: h.domain,
+      snippet: h.snippet,
+      source: h.source,
+      platform: h.platform,
+      category: h.category,
+    }));
+
+    // Extract usernames & emails from discovered snippets & Telegram profile
+    const snippetTexts = [
+      tgProbe.bio || '',
+      tgProbe.username ? `@${tgProbe.username}` : '',
+      ...allHits.map((h) => `${h.title} ${h.snippet} ${h.url}`),
+    ];
+    const extracted = extractPhoneSnippetIocs(snippetTexts);
+    if (tgProbe.username && !extracted.usernames.includes(tgProbe.username.toLowerCase())) {
+      extracted.usernames.unshift(tgProbe.username.toLowerCase());
+    }
+
+    const foundPlatforms = Array.from(new Set(socialProfiles.map((p) => p.platform)));
+    const messengerHits = new Set(allHits.filter((h) => h.category === 'messenger').map((h) => h.platform));
+
+    // Structured messenger directory with live verification statuses + deep links
+    const messengers = [
+      {
+        platform: 'Telegram',
+        domain: 'telegram.org',
+        status: tgProbe.found ? 'FOUND' : messengerHits.has('Telegram') ? 'MENTIONED' : 'CHECK_DIRECT',
+        url: tgProbe.username ? `https://t.me/${tgProbe.username}` : `https://t.me/+${digits}`,
+        note: tgProbe.found
+          ? [tgProbe.name, tgProbe.username ? `@${tgProbe.username}` : ''].filter(Boolean).join(' · ') || 'Публичный профиль найден'
+          : messengerHits.has('Telegram')
+            ? 'Упомянут в публичных Telegram-каналах / TGStat'
+            : 'Прямой переход по номеру (может быть скрыт приватностью)',
+      },
+      {
+        platform: 'WhatsApp',
+        domain: 'whatsapp.com',
+        status: messengerHits.has('WhatsApp') ? 'MENTIONED' : 'CHECK_DIRECT',
+        url: `https://wa.me/${digits}`,
+        note: messengerHits.has('WhatsApp') ? 'Найдены публичные упоминания wa.me / групп' : 'Прямой чат WhatsApp / WhatsApp Business',
+      },
+      {
+        platform: 'Viber',
+        domain: 'viber.com',
+        status: messengerHits.has('Viber') ? 'MENTIONED' : 'CHECK_DIRECT',
+        url: `viber://chat?number=%2B${digits}`,
+        note: 'Прямой deep-link в клиент Viber',
+      },
+      {
+        platform: 'Signal',
+        domain: 'signal.org',
+        status: messengerHits.has('Signal') ? 'MENTIONED' : 'CHECK_DIRECT',
+        url: `https://signal.me/#p/+${digits}`,
+        note: 'Прямая ссылка Signal',
+      },
+      {
+        platform: 'Skype',
+        domain: 'skype.com',
+        status: messengerHits.has('Skype') ? 'MENTIONED' : 'CHECK_DIRECT',
+        url: `skype:+${digits}?userinfo`,
+        note: 'Профиль / вызов Skype',
+      },
+    ];
+
+    const isoLower = (meta?.iso || 'us').split('/')[0].toLowerCase();
+    const googleDorks = [
+      {
+        label: 'Соцсети (IG / FB / VK / OK / TT / X / LI)',
+        url: `https://www.google.com/search?q=${encodeURIComponent(qSocial)}`,
+      },
+      {
+        label: 'Мессенджеры (TG / TGStat / WA / Viber)',
+        url: `https://www.google.com/search?q=${encodeURIComponent(qMessengers)}`,
+      },
+      {
+        label: 'Объявления и резюме (OLX / Avito / Work / HH)',
+        url: `https://www.google.com/search?q=${encodeURIComponent(qClassifieds)}`,
+      },
+      {
+        label: 'Антиспам и Caller ID (GetContact / Truecaller)',
+        url: `https://www.google.com/search?q=${encodeURIComponent(qReputation)}`,
+      },
+      {
+        label: 'Утечки, Pastebin и документы (PDF/XLSX)',
+        url: `https://www.google.com/search?q=${encodeURIComponent(`(${coreOr}) (site:pastebin.com OR site:github.com OR filetype:pdf OR filetype:xlsx OR "leak" OR "база")`)}`,
+      },
+      {
+        label: 'Truecaller (прямой поиск)',
+        url: `https://www.truecaller.com/search/${isoLower}/${national}`,
+      },
+      {
+        label: 'Sync.me (Caller ID)',
+        url: `https://sync.me/search/?number=${encodeURIComponent(e164)}`,
+      },
+    ];
 
     const riskSignals: Array<{ type: string; severity: 'INFO' | 'LOW' | 'MEDIUM'; score: number; description: string }> = [
       {
@@ -236,6 +521,30 @@ export class PhoneIntelProvider extends BaseProvider {
       },
     ];
 
+    if (tgProbe.found) {
+      riskSignals.push({
+        type: 'telegram_phone_profile',
+        severity: 'INFO',
+        score: 2,
+        description: `Public Telegram profile discovered for ${e164}${tgProbe.name ? ` (${tgProbe.name})` : ''}${tgProbe.username ? ` @${tgProbe.username}` : ''}`,
+      });
+    }
+    if (socialProfiles.length > 0) {
+      riskSignals.push({
+        type: 'phone_social_footprint',
+        severity: 'INFO',
+        score: 2,
+        description: `Discovered ${socialProfiles.length} social/messenger/classifieds hit(s) across: ${foundPlatforms.slice(0, 6).join(', ')}`,
+      });
+    }
+    if (callerIdHits.length > 0) {
+      riskSignals.push({
+        type: 'phone_caller_id_reports',
+        severity: 'LOW',
+        score: 3,
+        description: `Number ${e164} appears in ${callerIdHits.length} Caller ID / anti-spam lookup listing(s)`,
+      });
+    }
     if (carrierInfo.lineType === 'VOIP') {
       riskSignals.push({
         type: 'voip_number',
@@ -253,23 +562,46 @@ export class PhoneIntelProvider extends BaseProvider {
       });
     }
 
-    const relatedEntities =
-      carrierInfo.carrier && carrierInfo.carrier !== 'Unknown' && !carrierInfo.carrier.startsWith('NANP')
-        ? [
-            {
-              kind: EntityKind.COMPANY,
-              value: carrierInfo.carrier,
-              relation: 'carrier_operator',
-              confidence: 0.8,
-            },
-          ]
-        : [];
+    const relatedEntities: Array<{ kind: EntityKind; value: string; relation: string; confidence: number }> = [];
+    if (carrierInfo.carrier && carrierInfo.carrier !== 'Unknown' && !carrierInfo.carrier.startsWith('NANP')) {
+      relatedEntities.push({
+        kind: EntityKind.COMPANY,
+        value: carrierInfo.carrier,
+        relation: 'carrier_operator',
+        confidence: 0.8,
+      });
+    }
+    for (const prof of socialProfiles.slice(0, 8)) {
+      relatedEntities.push({
+        kind: EntityKind.URL,
+        value: prof.url,
+        relation: `phone_${prof.platform.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+        confidence: prof.platform === 'Telegram' && tgProbe.found ? 0.92 : 0.72,
+      });
+    }
+    for (const uname of extracted.usernames.slice(0, 4)) {
+      relatedEntities.push({
+        kind: EntityKind.USERNAME,
+        value: uname,
+        relation: 'phone_linked_username',
+        confidence: tgProbe.username?.toLowerCase() === uname ? 0.95 : 0.68,
+      });
+    }
+    for (const em of extracted.emails.slice(0, 3)) {
+      relatedEntities.push({
+        kind: EntityKind.EMAIL,
+        value: em,
+        relation: 'phone_linked_email',
+        confidence: 0.7,
+      });
+    }
 
     return {
       data: {
         input: raw,
         e164,
         national_number: national,
+        search_formats: formats.allSearchVariants,
         digits_count: digits.length,
         valid_e164_length: true,
         valid_country_length: lengthValidForCountry,
@@ -281,12 +613,30 @@ export class PhoneIntelProvider extends BaseProvider {
         carrier: carrierInfo.carrier,
         line_type: carrierInfo.lineType,
         ...(carrierInfo.cityOrRegion ? { city_or_area: carrierInfo.cityOrRegion } : {}),
+        ...(tgProbe.avatar ? { avatar_url: tgProbe.avatar } : {}),
+        telegram_probe: tgProbe,
+        messengers,
+        profiles: socialProfiles.slice(0, 18),
+        found_platforms: foundPlatforms,
+        social_hits_count: socialProfiles.length,
+        caller_id_hits_count: callerIdHits.length,
+        web_mentions: webMentions,
+        discovered_usernames: extracted.usernames,
+        discovered_emails: extracted.emails,
+        google_dorks: googleDorks,
         telegram_link: `https://t.me/+${digits}`,
         whatsapp_link: `https://wa.me/${digits}`,
         viber_link: `viber://chat?number=%2B${digits}`,
-        google_dork: `https://www.google.com/search?q=${encodeURIComponent(dorkQuery)}`,
-        truecaller_lookup: `https://www.truecaller.com/search/${(meta?.iso || 'us').split('/')[0].toLowerCase()}/${national}`,
-        note: 'MNP (number portability) can move a mobile number between domestic carriers; verify via live messenger/HLR if attribution is critical.',
+        signal_link: `https://signal.me/#p/+${digits}`,
+        google_dork: `https://www.google.com/search?q=${encodeURIComponent(qGeneral)}`,
+        truecaller_lookup: `https://www.truecaller.com/search/${isoLower}/${national}`,
+        formatted_examples: {
+          e164,
+          spaced: spacedInternational,
+          dashed: dashedNational,
+          parens: parensNational,
+        },
+        note: 'MNP (number portability) can move a mobile number between domestic carriers; live social/messenger hits come from open Telegram, Bing & DuckDuckGo OSINT.',
       },
       relatedEntities,
       riskSignals,
