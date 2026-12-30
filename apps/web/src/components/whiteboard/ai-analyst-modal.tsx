@@ -925,7 +925,7 @@ export function AiAnalystModal({
         ) : (
           <>
             {/* Chat Messages Feed */}
-            <div ref={feedRef} className="wb-scroll flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
+            <div ref={feedRef} className="wb-scroll min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto px-4 py-4">
               {chatHistoryQuery.isLoading && messages.length === 0 ? (
                 <div className="space-y-3 py-4">
                   <Skeleton className="h-12 w-3/4" />
@@ -1173,7 +1173,7 @@ export function AiAnalystModal({
                             )}
 
                             {expandedReportId === msg.id && msg.result?.reportMarkdown && (
-                              <pre className="wb-scroll max-h-56 overflow-auto whitespace-pre-wrap rounded-xl border border-white/[0.06] bg-[#101014] p-2.5 font-mono text-[10.5px] leading-5 text-zinc-300">
+                              <pre className="wb-scroll max-h-56 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-xl border border-white/[0.06] bg-[#101014] p-2.5 font-mono text-[10.5px] leading-5 text-zinc-300">
                                 {msg.result.reportMarkdown}
                               </pre>
                             )}
