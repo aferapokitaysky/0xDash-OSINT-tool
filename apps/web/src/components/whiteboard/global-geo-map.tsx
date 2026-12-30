@@ -93,8 +93,8 @@ export function GlobalGeoMapModal({ maps, onFocusCard, onClose }: Props) {
             <div className="border-t border-white/10 p-3">
               <div className="mb-2 flex items-center gap-2 text-xs font-semibold"><Navigation className="h-3.5 w-3.5 text-amber-400" />Расстояние между точками</div>
               <div className="grid grid-cols-2 gap-2">
-                <GlassSelect value={pointAId} onChange={setPointAId} placeholder="Точка A" options={points.map((point) => ({ value: point.id, label: point.label }))} />
-                <GlassSelect value={pointBId} onChange={setPointBId} placeholder="Точка B" options={[{ value: '', label: 'Точка B' }, ...points.map((point) => ({ value: point.id, label: point.label }))]} />
+                <GlassSelect value={pointAId} onChange={setPointAId} ariaLabel="Первая точка для расчёта расстояния" placeholder="Точка A" options={points.map((point) => ({ value: point.id, label: point.label }))} />
+                <GlassSelect value={pointBId} onChange={setPointBId} ariaLabel="Вторая точка для расчёта расстояния" placeholder="Точка B" options={[{ value: '', label: 'Точка B' }, ...points.map((point) => ({ value: point.id, label: point.label }))]} />
               </div>
               {travel ? <div className="mt-3 rounded-xl bg-black/20 px-3 py-2">
                 <div className="text-sm font-semibold text-amber-300">{travel.km.toLocaleString('ru-RU')} км</div>
