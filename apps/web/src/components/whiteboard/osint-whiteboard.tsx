@@ -272,6 +272,10 @@ export function OsintWhiteboard({
   const [notes, setNotes] = useState<BoardNote[]>(() => graph.notes ?? []);
   const [editingNoteIds, setEditingNoteIds] = useState<string[]>([]);
   const [aiLiveProgress, setAiLiveProgress] = useState<AiProgressEvent[]>([]);
+  const clearAiLiveProgress = useCallback(
+    () => setAiLiveProgress((prev) => (prev.length === 0 ? prev : [])),
+    [],
+  );
   const [maps, setMaps] = useState<BoardMapCard[]>(() => graph.maps ?? []);
   const [manualEdges, setManualEdges] = useState<GraphEdge[]>(() => graph.manualEdges ?? []);
   const [hiddenIds, setHiddenIds] = useState<string[]>(() => graph.hiddenIds ?? []);
@@ -477,7 +481,7 @@ export function OsintWhiteboard({
   const [enrichingIds, setEnrichingIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const [notifications, setNotifications] = useState<Array<{ id: string; text: string; tone: 'info' | 'loading' | 'success' | 'error' }>>([]);
+  const [notifications, setNotifications] = useState<Array<{ id: string; text: string; tone: 'info' | 'loading' | 'success' | 'error'; leaving?: boolean }>>([]);
   const [isMoving, setIsMoving] = useState<boolean>(false);
   const [rawJsonCards, setRawJsonCards] = useState<Record<string, boolean>>({});
   const [showMinimap, setShowMinimap] = useState<boolean>(true);
@@ -530,7 +534,7 @@ export function OsintWhiteboard({
       setNotifications((prev) => [...prev.slice(-3), { id, text, tone }]);
       if (tone !== 'loading' && durationMs > 0) {
         setTimeout(() => {
-          setNotifications((prev) => prev.filter((n) => n.id !== id));
+          setNotifications((prev) => prev.map((n) => n.id === id ? { ...n, leaving: true } : n));
         }, durationMs);
       }
       return id;
@@ -539,7 +543,7 @@ export function OsintWhiteboard({
   );
 
   const dismissNotification = useCallback((id: string) => {
-    setNotifications((prev) => prev.filter((n) => n.id !== id));
+    setNotifications((prev) => prev.map((n) => n.id === id ? { ...n, leaving: true } : n));
   }, []);
 
   const showToast = useCallback(
@@ -2621,7 +2625,7 @@ export function OsintWhiteboard({
         selectedIds={selectedIds}
         pinnedItems={aiPinnedItems}
         liveProgress={aiLiveProgress}
-        onClearLiveProgress={() => setAiLiveProgress([])}
+        onClearLiveProgress={clearAiLiveProgress}
         onFocusCard={focusCard}
         onPinItems={pinToAiChat}
         onUnpinItem={(kind, id) =>
@@ -5249,7 +5253,7 @@ export function OsintWhiteboard({
 
       {/* Harmonious Top-Right Push Notifications Stack (full text, zero overlap with toolbars) */}
       {notifications.length > 0 && (
-        <div className="pointer-events-none absolute right-[76px] top-16 z-50 flex w-[340px] max-w-[calc(100%-6rem)] flex-col gap-2">
+        <div aria-live="polite" aria-relevant="additions text" className="pointer-events-none absolute right-[76px] top-16 z-50 flex w-[340px] max-w-[calc(100%-6rem)] flex-col gap-2">
           {notifications.map((n) => {
             const accent =
               n.tone === 'success'
@@ -5262,7 +5266,12 @@ export function OsintWhiteboard({
             return (
               <div
                 key={n.id}
-                className={`pointer-events-auto liquid-glass-pill animate-fade-up flex items-start gap-2.5 rounded-xl border border-white/[0.1] border-l-2 px-3.5 py-2.5 text-xs text-zinc-100 shadow-[0_14px_36px_rgba(0,0,0,0.68)] ${accent}`}
+                onAnimationEnd={(event) => {
+                  if (event.target === event.currentTarget && n.leaving) {
+                    setNotifications((previous) => previous.filter((item) => item.id !== n.id));
+                  }
+                }}
+                className={`pointer-events-auto liquid-glass-pill ${n.leaving ? 'board-notification-exit' : 'board-notification-enter'} flex items-start gap-2.5 rounded-xl border border-white/[0.1] border-l-2 px-3.5 py-2.5 text-xs text-zinc-100 shadow-[0_14px_36px_rgba(0,0,0,0.68)] ${accent}`}
               >
                 <span className="mt-0.5 shrink-0">
                   {n.tone === 'loading' && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />}
@@ -5274,7 +5283,7 @@ export function OsintWhiteboard({
                 <button
                   type="button"
                   onClick={() => dismissNotification(n.id)}
-                  className="mt-0.5 shrink-0 rounded p-0.5 text-zinc-500 transition hover:bg-white/10 hover:text-white"
+                  className="-mr-1 -mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/10 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#6c8cd5]"
                   aria-label="Закрыть уведомление"
                 >
                   <X className="h-3.5 w-3.5" />

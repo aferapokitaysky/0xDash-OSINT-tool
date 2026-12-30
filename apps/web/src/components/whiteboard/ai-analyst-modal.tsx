@@ -346,16 +346,19 @@ export function AiAnalystModal({
     staleTime: 30_000,
   });
 
-  // Reset local chat state and abort any in-flight request when switching investigations
+  const clearLiveProgressRef = useRef(onClearLiveProgress);
+  clearLiveProgressRef.current = onClearLiveProgress;
+
+  // Reset local chat state and abort any in-flight request ONLY when switching investigations
   useEffect(() => {
     abortRef.current?.abort();
     abortRef.current = null;
-    onClearLiveProgress?.();
+    clearLiveProgressRef.current?.();
     hydratedInvRef.current = null;
     setMessages([]);
     setInteractionId(null);
     setNotedMsgIds(new Set());
-  }, [investigationId, onClearLiveProgress]);
+  }, [investigationId]);
 
   // Hydrate messages & interactionId from PostgreSQL once loaded for the current investigation
   useEffect(() => {
