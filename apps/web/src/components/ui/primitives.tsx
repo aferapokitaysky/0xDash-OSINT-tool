@@ -2,7 +2,7 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
-import { Check, ChevronDown, Inbox, Loader2 } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, Inbox, Loader2 } from 'lucide-react';
 import { ApiError } from '@/lib/api';
 
 export const Button = React.forwardRef<
@@ -246,13 +246,13 @@ export function EmptyState({
 export function QueryError({ error, onRetry }: { error: Error; onRetry?: () => void }) {
   const apiError = error instanceof ApiError ? error : null;
   return (
-    <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-100">
+    <div role="alert" className="query-error rounded-xl border p-4 text-xs">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="font-semibold">Не удалось загрузить данные</p>
-          <p className="mt-1 text-rose-200/80">{error.message}</p>
+          <p className="flex items-center gap-2 font-semibold"><AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0" />Не удалось загрузить данные</p>
+          <p className="query-error-detail mt-1.5 break-words leading-5">{error.message}</p>
           {apiError && (
-            <p className="mt-2 font-mono text-[10px] text-rose-200/60">
+            <p className="query-error-detail mt-2 break-all font-mono text-[10px]">
               {apiError.code}
               {apiError.correlationId ? ` · ${apiError.correlationId}` : ''}
             </p>
