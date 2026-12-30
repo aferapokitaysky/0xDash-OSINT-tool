@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { AlertCircle, Check, ChevronDown, Loader2 } from 'lucide-react';
 import { ApiError } from '@/lib/api';
@@ -68,6 +68,7 @@ export function GlassSelect({
   const [open, setOpen] = useState(false);
   const [focusIdx, setFocusIdx] = useState<number>(-1);
   const rootRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -109,9 +110,12 @@ export function GlassSelect({
     <div ref={rootRef} className={cn('relative', className)} onKeyDown={handleKeyDown}>
       <button
         type="button"
+        role="combobox"
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && options[focusIdx] ? `${listId}-option-${focusIdx}` : undefined}
         onClick={() => {
           if (!open) {
             const selectedIndex = options.findIndex((option) => option.value === value);
@@ -135,7 +139,9 @@ export function GlassSelect({
 
       {open && (
         <div
+          id={listId}
           role="listbox"
+          aria-label={ariaLabel}
           className="wb-select-pop wb-scroll absolute left-0 right-0 top-[calc(100%+6px)] z-50 max-h-64 overflow-y-auto rounded-xl border border-white/[0.09] bg-[#1c1c20] p-1.5 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]"
         >
           {options.length === 0 ? (
@@ -149,6 +155,8 @@ export function GlassSelect({
                   key={opt.value}
                   type="button"
                   role="option"
+                  id={`${listId}-option-${idx}`}
+                  tabIndex={-1}
                   aria-selected={active}
                   onMouseEnter={() => setFocusIdx(idx)}
                   onClick={() => {
