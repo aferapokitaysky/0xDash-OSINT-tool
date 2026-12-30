@@ -4415,6 +4415,7 @@ export function OsintWhiteboard({
                 <button
                   type="button"
                   onClick={() => setCtxConfidenceOpen((v) => !v)}
+                  aria-expanded={ctxConfidenceOpen}
                   className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition hover:bg-[#27272c]"
                 >
                   <span className="flex items-center gap-2.5">
@@ -4423,7 +4424,7 @@ export function OsintWhiteboard({
                   <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxConfidenceOpen ? 'rotate-180' : ''}`} />
                 </button>
                 {ctxConfidenceOpen && (
-                  <div className="mb-1.5 mt-1 space-y-0.5 rounded-lg bg-[#141416] p-1">
+                  <div className="wb-select-pop mb-1.5 mt-1 space-y-0.5 rounded-lg bg-[#141416] p-1">
                     {CONFIDENCE_LEVELS.map((lvl) => (
                       <button
                         key={lvl.value}
@@ -4443,6 +4444,7 @@ export function OsintWhiteboard({
                   type="button"
                   title="Объединить выбранные карточки в визуальный цветной кластер"
                   onClick={() => setCtxClusterOpen((v) => !v)}
+                  aria-expanded={ctxClusterOpen}
                   className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition hover:bg-[#27272c]"
                 >
                   <span className="flex items-center gap-2.5">
@@ -4451,7 +4453,7 @@ export function OsintWhiteboard({
                   <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxClusterOpen ? 'rotate-180' : ''}`} />
                 </button>
                 {ctxClusterOpen && (
-                  <div className="mb-1.5 mt-1.5 space-y-2.5 rounded-xl border border-white/[0.08] bg-[#141416] p-2.5">
+                  <div className="wb-select-pop mb-1.5 mt-1.5 space-y-2.5 rounded-xl border border-white/[0.08] bg-[#141416] p-2.5">
                     <input
                       value={clusterNameDraft}
                       onChange={(e) => setClusterNameDraft(e.target.value)}
