@@ -247,7 +247,6 @@ export function EntityInspectorDrawer({
   const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
   const [rawProviders, setRawProviders] = useState<Record<string, boolean>>({});
   const [copiedMain, setCopiedMain] = useState(false);
-  const [hoveredHint, setHoveredHint] = useState<string | null>(null);
   const [editingHeader, setEditingHeader] = useState(false);
   const [editValue, setEditValue] = useState(node.label);
   const [editKind, setEditKind] = useState<string>(node.kind);
@@ -524,14 +523,14 @@ export function EntityInspectorDrawer({
         {/* Quick Actions — strict monochrome surfaces + single primary accent + instant hover hint */}
         <div
           className="mt-3 space-y-1.5"
-          onMouseLeave={() => setHoveredHint(null)}
+
         >
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               disabled={isEnriching}
               onClick={() => onEnrich(node.id)}
-              onMouseEnter={() => setHoveredHint('Запустить активные OSINT-провайдеры и обновить данные по объекту')}
+
               title="Запустить активные OSINT-провайдеры и обновить данные по объекту"
               className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#5c7ec9] px-3 py-2 text-[11.5px] font-semibold text-white transition hover:bg-[#6d8fd9] disabled:opacity-50"
             >
@@ -542,7 +541,7 @@ export function EntityInspectorDrawer({
               <button
                 type="button"
                 onClick={() => onOpenCryptoTrace(node)}
-                onMouseEnter={() => setHoveredHint('Граф переводов (1–3 хопа), поиск бирж/миксеров и трекинг кошелька')}
+
                 title="Граф переводов (1–3 хопа), поиск бирж/миксеров и трекинг кошелька"
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-[11.5px] font-medium text-zinc-100 transition hover:border-white/[0.18] hover:bg-white/[0.08]"
               >
@@ -552,7 +551,7 @@ export function EntityInspectorDrawer({
               <button
                 type="button"
                 onClick={() => onPivot(node.id)}
-                onMouseEnter={() => setHoveredHint('Автоматически извлечь связанные сущности из отчётов на граф')}
+
                 title="Автоматически извлечь связанные сущности из отчётов на граф"
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-[11.5px] font-medium text-zinc-100 transition hover:border-white/[0.18] hover:bg-white/[0.08]"
               >
@@ -566,7 +565,7 @@ export function EntityInspectorDrawer({
               <button
                 type="button"
                 onClick={() => onPivot(node.id)}
-                onMouseEnter={() => setHoveredHint('Pivot: автоматически вытащить контрагентов и связи из отчётов на доску')}
+
                 title="Pivot: автоматически вытащить контрагентов и связи из отчётов на доску"
                 className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
               >
@@ -576,7 +575,7 @@ export function EntityInspectorDrawer({
             <button
               type="button"
               onClick={() => onOpenPlaybook(node)}
-              onMouseEnter={() => setHoveredHint('Запустить пошаговый OSINT-сценарий (плейбук) для глубокого анализа')}
+
               title="Запустить пошаговый OSINT-сценарий (плейбук) для глубокого анализа"
               className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
             >
@@ -585,7 +584,7 @@ export function EntityInspectorDrawer({
             <button
               type="button"
               onClick={() => onPinToAi(node)}
-              onMouseEnter={() => setHoveredHint('Закрепить объект в контексте AI-ассистента Gemini для расследования')}
+
               title="Закрепить объект в контексте AI-ассистента Gemini для расследования"
               className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
             >
@@ -593,7 +592,7 @@ export function EntityInspectorDrawer({
             </button>
             <Link
               href={`/entities/${node.id}`}
-              onMouseEnter={() => setHoveredHint('Открыть полную страницу-досье сущности с историей и отчётами')}
+
               title="Открыть полную страницу-досье сущности с историей и отчётами"
               className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"
             >
@@ -601,11 +600,6 @@ export function EntityInspectorDrawer({
             </Link>
           </div>
 
-          {hoveredHint && (
-            <p className="animate-fade-in px-0.5 text-[10.5px] leading-4 text-zinc-400" role="status">
-              {hoveredHint}
-            </p>
-          )}
         </div>
       </div>
 
