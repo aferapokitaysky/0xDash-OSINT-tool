@@ -458,6 +458,7 @@ function SettingsPageContent() {
             <div className="w-full sm:w-52">
               <GlassSelect
                 value={entityFilter}
+                ariaLabel="Фильтр провайдеров по типу сущности"
                 onChange={setEntityFilter}
                 options={[
                   { value: 'all', label: `Все типы (${entityCounts.total})` },

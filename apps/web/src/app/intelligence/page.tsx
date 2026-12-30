@@ -99,6 +99,7 @@ export default function IntelligencePage() {
             <label className="field-label">Доска расследования</label>
             <GlassSelect
               value={investigationId}
+              ariaLabel="Доска расследования"
               onChange={setInvestigationId}
               options={caseOptions}
               placeholder="Выберите доску…"

@@ -530,6 +530,7 @@ export default function WatchlistsPage() {
                 <label className="field-label mb-1.5 block">Тип триггера</label>
                 <GlassSelect
                   value={trigger}
+                  ariaLabel="Тип триггера"
                   onChange={(v) => setTrigger(v as WatchlistItem['trigger'])}
                   options={TRIGGER_OPTIONS}
                 />
@@ -543,6 +544,7 @@ export default function WatchlistsPage() {
                   <label className="field-label mb-1.5 block">Тип сущности (опционально)</label>
                   <GlassSelect
                     value={kind}
+                    ariaLabel="Тип сущности"
                     onChange={setKind}
                     options={ENTITY_KIND_OPTIONS}
                     placeholder="Любой тип сущности"
@@ -573,6 +575,7 @@ export default function WatchlistsPage() {
                     <label className="field-label mb-1.5 block">Минимальная критичность</label>
                     <GlassSelect
                       value={minSeverity}
+                      ariaLabel="Минимальная критичность"
                       onChange={(v) => setMinSeverity(v as Severity)}
                       options={SEVERITY_OPTIONS}
                     />
