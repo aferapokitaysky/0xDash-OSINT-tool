@@ -5,19 +5,18 @@ import { cn } from '@/lib/utils';
 import { AlertCircle, Check, ChevronDown, Loader2 } from 'lucide-react';
 import { ApiError } from '@/lib/api';
 
-export function Button({
-  className,
-  loading,
-  variant = 'primary',
-  children,
-  ...props
-}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
-  loading?: boolean;
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
-}) {
+export const Button = React.forwardRef<
+  HTMLButtonElement,
+  React.ButtonHTMLAttributes<HTMLButtonElement> & {
+    loading?: boolean;
+    variant?: 'primary' | 'accent' | 'secondary' | 'ghost' | 'danger';
+  }
+>(function Button({ className, loading, variant = 'primary', children, ...props }, ref) {
   const variants: Record<string, string> = {
     primary:
       'bg-[#ececef] text-[#141416] border border-white/20 hover:bg-white font-semibold',
+    accent:
+      'bg-[#6c8cd5] text-white border border-[#8aa6e8]/30 hover:bg-[#7d9be0] font-semibold',
     secondary:
       'bg-[#202024] text-zinc-200 border border-white/[0.09] hover:bg-[#27272c] hover:text-white',
     ghost:
@@ -28,6 +27,7 @@ export function Button({
 
   return (
     <button
+      ref={ref}
       className={cn(
         'inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
         variants[variant],
@@ -40,7 +40,7 @@ export function Button({
       {children}
     </button>
   );
-}
+});
 
 export interface SelectOption {
   value: string;
@@ -194,18 +194,27 @@ export function EmptyState({
   );
 }
 
-export function QueryError({ error }: { error: Error }) {
+export function QueryError({ error, onRetry }: { error: Error; onRetry?: () => void }) {
   const apiError = error instanceof ApiError ? error : null;
   return (
     <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-100">
-      <p className="font-semibold">Не удалось загрузить данные</p>
-      <p className="mt-1 text-rose-200/80">{error.message}</p>
-      {apiError && (
-        <p className="mt-2 font-mono text-[10px] text-rose-200/60">
-          {apiError.code}
-          {apiError.correlationId ? ` · ${apiError.correlationId}` : ''}
-        </p>
-      )}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="font-semibold">Не удалось загрузить данные</p>
+          <p className="mt-1 text-rose-200/80">{error.message}</p>
+          {apiError && (
+            <p className="mt-2 font-mono text-[10px] text-rose-200/60">
+              {apiError.code}
+              {apiError.correlationId ? ` · ${apiError.correlationId}` : ''}
+            </p>
+          )}
+        </div>
+        {onRetry && (
+          <Button variant="ghost" onClick={onRetry} className="shrink-0 border-rose-400/30 bg-rose-500/15 px-3 py-1.5 text-xs text-rose-100 hover:bg-rose-500/25">
+            Повторить
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

@@ -723,40 +723,63 @@ export function OsintWhiteboard({
   }, [scheduleSave]);
 
   // Sync server-mutated overlay (e.g. notes, clusters, manualEdges, positions created by AI agent)
+  // while preserving any unsaved local edits sitting in pendingSaveRef.
   const syncOverlayFromServer = useCallback((fresh: InvestigationGraph) => {
-    const pendingNotes = pendingSaveRef.current?.notes;
+    const pending = pendingSaveRef.current;
+    const hadPending = Boolean(pending && Object.keys(pending).length > 0);
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
     pendingSaveRef.current = null;
     const extra = fresh as InvestigationGraph & { pinnedIds?: string[]; dismissedLinkKeys?: string[] };
-    setPositions((prev) => ({ ...prev, ...(fresh.positions ?? {}) }));
-    if (pendingNotes && pendingNotes.length > 0) {
-      // Preserve in-flight local edits (e.g. user typing in analyst-pad) while merging new AI notes from server
-      const serverNotes = fresh.notes ?? [];
-      const localPadById = new Map(
-        pendingNotes.filter((n) => n.kind === 'analyst-pad').map((n) => [n.id, n]),
-      );
-      const merged = serverNotes.map((sn) => localPadById.get(sn.id) ?? sn);
-      for (const [id, pad] of Array.from(localPadById.entries())) {
-        if (!merged.some((m) => m.id === id)) merged.push(pad);
+
+    const mergedPositions = { ...(fresh.positions ?? {}), ...(pending?.positions ?? {}) };
+    setPositions((prev) => ({ ...prev, ...mergedPositions }));
+
+    const serverNotes = fresh.notes ?? [];
+    let mergedNotes = serverNotes;
+    if (pending?.notes && pending.notes.length > 0) {
+      const localById = new Map(pending.notes.map((n) => [n.id, n]));
+      mergedNotes = serverNotes.map((sn) => {
+        const local = localById.get(sn.id);
+        if (!local) return sn;
+        return local.kind === 'analyst-pad' || local.kind === 'text-block' ? local : sn;
+      });
+      for (const [id, ln] of Array.from(localById.entries())) {
+        if (!mergedNotes.some((m) => m.id === id)) mergedNotes.push(ln);
       }
-      setNotes(merged);
-    } else {
-      setNotes(fresh.notes ?? []);
     }
-    setMaps(fresh.maps ?? []);
-    setManualEdges(fresh.manualEdges ?? []);
-    setHiddenIds(fresh.hiddenIds ?? []);
-    setCardColors(fresh.cardColors ?? {});
-    setCardConfidence(fresh.cardConfidence ?? {});
-    setClusters(fresh.clusters ?? []);
-    setStrokes(fresh.strokes ?? []);
+    setNotes(mergedNotes);
+
+    setMaps(pending?.maps ?? fresh.maps ?? []);
+    if (pending?.manualEdges) {
+      const serverEdges = fresh.manualEdges ?? [];
+      const seenEdgeIds = new Set(serverEdges.map((e) => e.id));
+      const mergedEdges = [...serverEdges, ...pending.manualEdges.filter((e) => !seenEdgeIds.has(e.id))];
+      setManualEdges(mergedEdges);
+    } else {
+      setManualEdges(fresh.manualEdges ?? []);
+    }
+    setHiddenIds(pending?.hiddenIds ?? fresh.hiddenIds ?? []);
+    setCardColors({ ...(fresh.cardColors ?? {}), ...(pending?.cardColors ?? {}) });
+    setCardConfidence({ ...(fresh.cardConfidence ?? {}), ...(pending?.cardConfidence ?? {}) });
+    if (pending?.clusters) {
+      const serverClusters = fresh.clusters ?? [];
+      const seenClusterIds = new Set(serverClusters.map((c) => c.id));
+      setClusters([...serverClusters, ...pending.clusters.filter((c) => !seenClusterIds.has(c.id))]);
+    } else {
+      setClusters(fresh.clusters ?? []);
+    }
+    setStrokes(pending?.strokes ?? fresh.strokes ?? []);
     if (extra.pinnedIds) setPinnedIds(extra.pinnedIds);
     if (extra.dismissedLinkKeys) setDismissedSuggestions(extra.dismissedLinkKeys);
     if (fresh.snapshots) setSavedSnapshots(fresh.snapshots);
-  }, []);
+
+    if (hadPending && pending) {
+      scheduleSave(pending);
+    }
+  }, [scheduleSave]);
 
   useEffect(() => {
     return () => {
@@ -1040,7 +1063,11 @@ export function OsintWhiteboard({
     return list;
   }, [graph.edges, resultCards, allMaps, manualEdges, geometries, appliedLayoutFlow]);
 
-  const edgeRoutes = useMemo(() => routeBoardEdges(allEdges, geometries, appliedLayoutFlow), [allEdges, geometries, appliedLayoutFlow]);
+  // Skip heavy A* orthogonal grid routing while actively dragging cards to keep 60fps smooth
+  const edgeRoutes = useMemo<ReturnType<typeof routeBoardEdges>>(
+    () => (isMoving ? {} : routeBoardEdges(allEdges, geometries, appliedLayoutFlow)),
+    [allEdges, geometries, appliedLayoutFlow, isMoving],
+  );
 
   // Mutations
   const addEntityMut = useMutation({
@@ -1391,6 +1418,37 @@ export function OsintWhiteboard({
     }
   }, [pushHistory, notes, maps, manualEdges, hiddenIds, graph.nodes, saveImmediately, investigation.id, queryClient]);
 
+  // Reversible hide on board (used by Delete/Backspace — fully undoable via Ctrl+Z & Hidden menu)
+  const hideCardsOnBoard = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    pushHistory();
+    const idSet = new Set(ids);
+    const nextNotes = notes.filter((n) => !idSet.has(n.id));
+    const nextMaps = maps.filter((m) => !idSet.has(m.id));
+    const nextEdges = manualEdges.filter((e) => !idSet.has(e.source) && !idSet.has(e.target));
+    const expandedToHide: string[] = [];
+    for (const id of ids) {
+      if (id.startsWith('note-') || id.startsWith('umap-')) continue;
+      if (id.startsWith('res-bundle-')) {
+        const eid = id.slice('res-bundle-'.length);
+        const targetNode = graph.nodes.find((n) => n.id === eid);
+        for (const r of targetNode?.results ?? []) {
+          expandedToHide.push(`res-${r.id}`);
+        }
+        continue;
+      }
+      expandedToHide.push(id);
+    }
+    const nextHidden = Array.from(new Set([...hiddenIds, ...expandedToHide]));
+    setNotes(nextNotes);
+    setMaps(nextMaps);
+    setManualEdges(nextEdges);
+    setHiddenIds(nextHidden);
+    setSelectedIds([]);
+    scheduleSave({ notes: nextNotes, maps: nextMaps, manualEdges: nextEdges, hiddenIds: nextHidden });
+    showToast(expandedToHide.length > 0 ? `Скрыто с доски (${ids.length}) · Ctrl+Z для отмены` : `Удалено (${ids.length}) · Ctrl+Z`);
+  }, [pushHistory, notes, maps, manualEdges, hiddenIds, graph.nodes, scheduleSave, showToast]);
+
   const removeManualEdge = useCallback((edgeId: string) => {
     pushHistory();
     const nextEdges = manualEdges.filter((e) => (e.id || `m-${e.source}-${e.target}`) !== edgeId);
@@ -1669,24 +1727,41 @@ export function OsintWhiteboard({
         return;
       }
       if (e.key === 'Escape') {
-        setContextMenu(null);
-        setDropSpawnMenu(null);
-        setDragConnect(null);
-        setConnectingFrom(null);
-        setAddModalOpen(false);
-        setSearchOpen(false);
-        setIocModalOpen(false);
-        setSnapshotsModalOpen(false);
-        setExportModalOpen(false);
-        setView3DOpen(false);
-        setGlobalMapOpen(false);
-        setBriefingOpen(false);
-        setInspectEntityId(null);
-        setLayoutMenuOpen(false);
-        setHighlightedPath(null);
-        setSelectedIds([]);
-        setSelectedEdgeId(null);
-        setTool('select');
+        if (isTyping(e.target)) return;
+        // Single-layer Escape stack: close only the topmost active layer
+        if (contextMenu || dropSpawnMenu || dragConnect || connectingFrom) {
+          setContextMenu(null);
+          setDropSpawnMenu(null);
+          setDragConnect(null);
+          setConnectingFrom(null);
+          return;
+        }
+        if (layoutMenuOpen || hiddenMenuOpen || filterBarOpen || suggestionsOpen || searchOpen) {
+          setLayoutMenuOpen(false);
+          setHiddenMenuOpen(false);
+          setFilterBarOpen(false);
+          setSuggestionsOpen(false);
+          setSearchOpen(false);
+          return;
+        }
+        if (cleanupModalOpen) { setCleanupModalOpen(false); return; }
+        if (cryptoTraceEntity) { setCryptoTraceEntity(null); return; }
+        if (playbookEntity) { setPlaybookEntity(null); return; }
+        if (addModalOpen) { setAddModalOpen(false); return; }
+        if (iocModalOpen) { setIocModalOpen(false); return; }
+        if (snapshotsModalOpen) { setSnapshotsModalOpen(false); return; }
+        if (exportModalOpen) { setExportModalOpen(false); return; }
+        if (view3DOpen) { setView3DOpen(false); return; }
+        if (globalMapOpen) { setGlobalMapOpen(false); return; }
+        if (briefingOpen) { setBriefingOpen(false); return; }
+        if (inspectEntityId) { setInspectEntityId(null); return; }
+        if (drawerTab !== 'none') { setDrawerTab('none'); return; }
+        if (highlightedPath) { setHighlightedPath(null); return; }
+        if (selectedIds.length > 0 || selectedEdgeId || tool !== 'select') {
+          setSelectedIds([]);
+          setSelectedEdgeId(null);
+          setTool('select');
+        }
         return;
       }
       if (isTyping(e.target)) return;
@@ -1714,7 +1789,7 @@ export function OsintWhiteboard({
       if (mod && e.key.toLowerCase() === 'v') { e.preventDefault(); void pasteFromClipboard(); return; }
       if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen((v) => !v); return; }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedIds.length > 0) { e.preventDefault(); removeCards(selectedIds); }
+        if (selectedIds.length > 0) { e.preventDefault(); hideCardsOnBoard(selectedIds); }
         else if (selectedEdgeId) { e.preventDefault(); removeManualEdge(selectedEdgeId); }
         return;
       }

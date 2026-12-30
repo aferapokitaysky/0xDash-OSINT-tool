@@ -32,7 +32,8 @@ import {
 } from '@/lib/api';
 import type { AiProgressEvent } from '@/lib/realtime';
 import { useAuth } from '@/components/providers';
-import { Badge, Button, QueryError } from '@/components/ui/primitives';
+import { Badge, Button, QueryError, Skeleton } from '@/components/ui/primitives';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { CryptoLogo, resolveNodeCryptoNetworks } from './crypto-badge';
 import { cn } from '@/lib/utils';
 
@@ -216,7 +217,10 @@ export function AiAnalystModal({
   const hydratedInvRef = useRef<string | null>(null);
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
-  const [notedMsgId, setNotedMsgId] = useState<string | null>(null);
+  const [notedMsgIds, setNotedMsgIds] = useState<Set<string>>(() => new Set());
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const activeInvRef = useRef(investigationId);
+  activeInvRef.current = investigationId;
 
   // Resizable full-height left split-pane width (Antigravity-style: zero overlap with whiteboard)
   const [paneWidth, setPaneWidth] = useState<number>(() => {
@@ -237,18 +241,44 @@ export function AiAnalystModal({
   const feedRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const modelPopoverRef = useRef<HTMLDivElement | null>(null);
+  const pickerPopoverRef = useRef<HTMLDivElement | null>(null);
 
-  // Close model popover on outside click
+  // Close model & picker popovers on outside click or Escape
   useEffect(() => {
-    if (!modelMenuOpen) return;
+    if (!modelMenuOpen && !pickerOpen) return;
     function handleOutside(e: MouseEvent) {
-      if (modelPopoverRef.current && !modelPopoverRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (modelMenuOpen && modelPopoverRef.current && !modelPopoverRef.current.contains(target)) {
         setModelMenuOpen(false);
+      }
+      if (pickerOpen && pickerPopoverRef.current && !pickerPopoverRef.current.contains(target)) {
+        setPickerOpen(false);
+      }
+    }
+    function handleKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setModelMenuOpen(false);
+        setPickerOpen(false);
       }
     }
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [modelMenuOpen]);
+    document.addEventListener('keydown', handleKey, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey, true);
+    };
+  }, [modelMenuOpen, pickerOpen]);
+
+  // Clamp split-pane width when browser window shrinks
+  useEffect(() => {
+    function onWinResize() {
+      const maxW = Math.min(760, Math.max(320, window.innerWidth - 360));
+      setPaneWidth((prev) => (prev > maxW ? maxW : prev));
+    }
+    window.addEventListener('resize', onWinResize);
+    return () => window.removeEventListener('resize', onWinResize);
+  }, []);
 
   useEffect(() => {
     if (!isResizing) return;
@@ -316,12 +346,16 @@ export function AiAnalystModal({
     staleTime: 30_000,
   });
 
-  // Reset local chat state when switching to a different investigation
+  // Reset local chat state and abort any in-flight request when switching investigations
   useEffect(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    onClearLiveProgress?.();
     hydratedInvRef.current = null;
     setMessages([]);
     setInteractionId(null);
-  }, [investigationId]);
+    setNotedMsgIds(new Set());
+  }, [investigationId, onClearLiveProgress]);
 
   // Hydrate messages & interactionId from PostgreSQL once loaded for the current investigation
   useEffect(() => {
@@ -421,9 +455,13 @@ export function AiAnalystModal({
     }
   }, [statusQuery.data]);
 
+  // Auto-grow composer textarea up to 112px
   useEffect(() => {
-    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages]);
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+  }, [draft]);
 
   function selectGeminiModel(modelId: string) {
     setProvider('gemini');
@@ -570,10 +608,11 @@ export function AiAnalystModal({
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       onClearLiveProgress?.();
+      const reqInvId = investigationId;
       const activeModel = provider === 'gemini' ? selectedModel : status?.ollamaModel || undefined;
       if (mode === 'analyze') {
-        return api.analyzeInvestigation(
-          investigationId,
+        const res = await api.analyzeInvestigation(
+          reqInvId,
           {
             provider,
             language,
@@ -581,10 +620,11 @@ export function AiAnalystModal({
           },
           ctrl.signal,
         );
+        return { res, reqInvId };
       }
       const composed = buildPromptWithContext(userText, pins).slice(0, 23_500);
-      return api.runAiAgent(
-        investigationId,
+      const res = await api.runAiAgent(
+        reqInvId,
         {
           prompt: composed,
           provider,
@@ -595,41 +635,64 @@ export function AiAnalystModal({
         },
         ctrl.signal,
       );
+      return { res, reqInvId };
     },
-    onSuccess: (data) => {
+    onSuccess: ({ res: data, reqInvId }) => {
+      if (activeInvRef.current !== reqInvId) return;
       const nextInteraction = data.interactionId || interactionId;
       if (data.interactionId) setInteractionId(data.interactionId);
-      const next: ChatMessage[] = [
-        ...messages,
-        {
-          id: `ai-${Date.now()}`,
-          role: 'assistant',
-          text: data.summary,
-          result: data,
-          createdAt: data.generatedAt || new Date().toISOString(),
-        },
-      ];
-      setMessages(next);
-      persistChatToDb(next, nextInteraction);
+      setMessages((prev) => {
+        const next: ChatMessage[] = [
+          ...prev,
+          {
+            id: `ai-${Date.now()}`,
+            role: 'assistant',
+            text: data.summary,
+            result: data,
+            createdAt: data.generatedAt || new Date().toISOString(),
+          },
+        ];
+        persistChatToDb(next, nextInteraction);
+        return next;
+      });
       if (data.boardMutated) onBoardMutated?.();
     },
     onError: (err) => {
-      const next: ChatMessage[] = [
-        ...messages,
-        {
-          id: `err-${Date.now()}`,
-          role: 'assistant',
-          text: '',
-          error: err instanceof Error ? err.message : 'Не удалось выполнить запрос к AI-ассистенту',
-          createdAt: new Date().toISOString(),
-        },
-      ];
-      setMessages(next);
-      persistChatToDb(next, interactionId);
+      const isAborted =
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && (/abort/i.test(err.name) || /abort/i.test(err.message)));
+      if (isAborted) {
+        onClearLiveProgress?.();
+        return;
+      }
+      setMessages((prev) => {
+        const next: ChatMessage[] = [
+          ...prev,
+          {
+            id: `err-${Date.now()}`,
+            role: 'assistant',
+            text: '',
+            error: err instanceof Error ? err.message : 'Не удалось выполнить запрос к AI-ассистенту',
+            createdAt: new Date().toISOString(),
+          },
+        ];
+        persistChatToDb(next, interactionId);
+        return next;
+      });
       // Refresh board in case the agent already created entities/clusters before failing
       onBoardMutated?.();
     },
   });
+
+  // Sticky-bottom auto-scroll reacting to messages & live tool progress
+  useEffect(() => {
+    const el = feedRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    if (nearBottom || sendMut.isPending) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    }
+  }, [messages, liveProgress, sendMut.isPending]);
 
   // Real-time fallback sync while AI agent is actively running (complements instant WebSocket board.updated events)
   useEffect(() => {
@@ -688,7 +751,11 @@ export function AiAnalystModal({
     const title = `AI-сводка: ${investigationTitle}`;
     const body = result.reportMarkdown?.trim() || result.summary;
     onAddNote(title, body);
-    setNotedMsgId(msgId);
+    setNotedMsgIds((prev) => {
+      const next = new Set(prev);
+      next.add(msgId);
+      return next;
+    });
   }
 
   return (
@@ -741,17 +808,9 @@ export function AiAnalystModal({
             {messages.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  setMessages([]);
-                  setInteractionId(null);
-                  api.clearAiChatHistory(investigationId).catch(() => undefined);
-                  queryClient.setQueryData(['ai-chat', investigationId], {
-                    messages: [],
-                    interactionId: null,
-                    updatedAt: null,
-                  });
-                }}
+                onClick={() => setConfirmClearOpen(true)}
                 title="Новый диалог (очистить историю)"
+                aria-label="Очистить историю чата"
                 className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -870,7 +929,13 @@ export function AiAnalystModal({
           <>
             {/* Chat Messages Feed */}
             <div ref={feedRef} className="wb-scroll flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
-              {messages.length === 0 ? (
+              {chatHistoryQuery.isLoading && messages.length === 0 ? (
+                <div className="space-y-3 py-4">
+                  <Skeleton className="h-12 w-3/4" />
+                  <Skeleton className="ml-auto h-10 w-2/3" />
+                  <Skeleton className="h-20 w-5/6" />
+                </div>
+              ) : messages.length === 0 ? (
                 <div className="flex h-full flex-col justify-center space-y-5 py-6">
                   <div className="text-center">
                     <div className="relative mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-white/[0.09] bg-gradient-to-br from-[#4285F4]/15 via-[#18181f] to-[#34A853]/12 shadow-[0_12px_32px_rgba(66,133,244,0.12)]">
@@ -1070,12 +1135,12 @@ export function AiAnalystModal({
                                   onClick={() => addReplyAsNote(msg.id, msg.result!)}
                                   className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
                                 >
-                                  {notedMsgId === msg.id ? (
+                                  {notedMsgIds.has(msg.id) ? (
                                     <Check className="h-3 w-3 text-emerald-400" />
                                   ) : (
                                     <StickyNote className="h-3 w-3 text-[#98aee2]" />
                                   )}
-                                  {notedMsgId === msg.id ? 'Добавлено' : 'На доску'}
+                                  {notedMsgIds.has(msg.id) ? 'Добавлено' : 'На доску'}
                                 </button>
                                 {msg.result.reportMarkdown && (
                                   <>
@@ -1160,7 +1225,10 @@ export function AiAnalystModal({
 
             {/* Context Picker Popover (Clusters & Entities) */}
             {pickerOpen && (
-              <div className="mx-3 mb-2 rounded-xl border border-white/[0.1] bg-[#16161b] p-2.5 shadow-2xl">
+              <div
+                ref={pickerPopoverRef}
+                className="mx-3 mb-2 rounded-xl border border-white/[0.1] bg-[#16161b] p-2.5 shadow-2xl"
+              >
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-zinc-200">Закрепить в чате</span>
                   <button
@@ -1569,9 +1637,10 @@ export function AiAnalystModal({
                   ) : (
                     <button
                       type="button"
-                      disabled={!draft.trim()}
+                      disabled={!draft.trim() || !selectedProviderConfigured}
                       onClick={() => submitMessage()}
-                      title="Отправить (Enter)"
+                      title={selectedProviderConfigured ? 'Отправить (Enter)' : 'Сначала настройте API-ключ выбранного провайдера'}
+                      aria-label="Отправить сообщение"
                       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#6c8cd5] text-white shadow-sm transition hover:bg-[#7d9ce0] active:scale-95 disabled:opacity-35"
                     >
                       <Send className="h-3.5 w-3.5" />
@@ -1583,6 +1652,29 @@ export function AiAnalystModal({
           </>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmClearOpen}
+        title="Очистить историю чата?"
+        description="Вся переписка с AI-ассистентом для этого расследования будет удалена."
+        confirmLabel="Очистить"
+        onCancel={() => setConfirmClearOpen(false)}
+        onConfirm={() => {
+          abortRef.current?.abort();
+          abortRef.current = null;
+          onClearLiveProgress?.();
+          setMessages([]);
+          setInteractionId(null);
+          setNotedMsgIds(new Set());
+          setConfirmClearOpen(false);
+          api.clearAiChatHistory(investigationId).catch(() => undefined);
+          queryClient.setQueryData(['ai-chat', investigationId], {
+            messages: [],
+            interactionId: null,
+            updatedAt: null,
+          });
+        }}
+      />
     </aside>
   );
 }

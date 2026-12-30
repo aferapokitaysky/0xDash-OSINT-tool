@@ -20,6 +20,7 @@ import { safeHttpUrl } from '@/lib/utils';
 import { api, type Provider } from '@/lib/api';
 import { useAuth } from '@/components/providers';
 import { Badge, Button, QueryError, Skeleton } from '@/components/ui/primitives';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   ENTITY_KIND_LABELS,
   getProviderBlockId,
@@ -54,6 +55,8 @@ function SettingsPageContent() {
   const providers = useQuery({ queryKey: ['providers'], queryFn: api.providers });
   const aiStatus = useQuery({ queryKey: ['ai-status'], queryFn: api.aiStatus });
 
+  const [confirmClearAi, setConfirmClearAi] = useState(false);
+  const [pendingDeleteProvider, setPendingDeleteProvider] = useState<{ name: string; displayName: string } | null>(null);
   const [aiGeminiKey, setAiGeminiKey] = useState('');
   const [aiGeminiModel, setAiGeminiModel] = useState('');
   const [aiOllamaUrl, setAiOllamaUrl] = useState('');
@@ -388,7 +391,7 @@ function SettingsPageContent() {
                 <Button
                   variant="ghost"
                   loading={clearAiConfigMut.isPending}
-                  onClick={() => clearAiConfigMut.mutate()}
+                  onClick={() => setConfirmClearAi(true)}
                 >
                   <Trash2 className="h-3.5 w-3.5" /> Сбросить UI-ключ
                 </Button>
@@ -649,7 +652,7 @@ function SettingsPageContent() {
                                       <button
                                         type="button"
                                         disabled={deleteKeyMut.isPending}
-                                        onClick={() => deleteKeyMut.mutate(provider.name)}
+                                        onClick={() => setPendingDeleteProvider({ name: provider.name, displayName: provider.displayName })}
                                         className="inline-flex items-center gap-1 text-[11px] text-rose-400 hover:text-rose-300"
                                       >
                                         <Trash2 className="h-3 w-3" /> Удалить ключ
@@ -698,6 +701,38 @@ function SettingsPageContent() {
           )}
         </div>
       </section>
+      <ConfirmDialog
+        open={confirmClearAi}
+        title="Сбросить настройки AI-ассистента?"
+        description="Сохранённые через интерфейс ключ Gemini и URL Ollama будут удалены."
+        confirmLabel="Сбросить"
+        loading={clearAiConfigMut.isPending}
+        onCancel={() => setConfirmClearAi(false)}
+        onConfirm={() => {
+          clearAiConfigMut.mutate(undefined, {
+            onSettled: () => setConfirmClearAi(false),
+          });
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteProvider)}
+        title="Удалить API-ключ провайдера?"
+        description={
+          pendingDeleteProvider
+            ? `Ключ для «${pendingDeleteProvider.displayName}» будет удалён из хранилища.`
+            : undefined
+        }
+        confirmLabel="Удалить ключ"
+        loading={deleteKeyMut.isPending}
+        onCancel={() => setPendingDeleteProvider(null)}
+        onConfirm={() => {
+          if (!pendingDeleteProvider) return;
+          deleteKeyMut.mutate(pendingDeleteProvider.name, {
+            onSettled: () => setPendingDeleteProvider(null),
+          });
+        }}
+      />
     </div>
   );
 }

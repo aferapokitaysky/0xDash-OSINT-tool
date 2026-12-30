@@ -29,7 +29,8 @@ export default function InvestigationWorkbench() {
     );
   }
 
-  if (investigation.isError) {
+  if (investigation.isError || graph.isError) {
+    const activeError = (investigation.error ?? graph.error) as Error;
     return (
       <div className="space-y-4 p-8">
         <Link
@@ -38,7 +39,13 @@ export default function InvestigationWorkbench() {
         >
           <ArrowLeft className="h-3.5 w-3.5" /> Назад к доскам
         </Link>
-        <QueryError error={investigation.error} />
+        <QueryError
+          error={activeError}
+          onRetry={() => {
+            if (investigation.isError) void investigation.refetch();
+            if (graph.isError) void graph.refetch();
+          }}
+        />
       </div>
     );
   }

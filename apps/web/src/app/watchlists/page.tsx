@@ -36,6 +36,7 @@ import {
   Skeleton,
   type SelectOption,
 } from '@/components/ui/primitives';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { cn } from '@/lib/utils';
 
 type ActiveTab = 'alerts' | 'watchlists';
@@ -120,6 +121,7 @@ export default function WatchlistsPage() {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<ActiveTab>('alerts');
   const [statusFilter, setStatusFilter] = useState<AlertStatusFilter>('ALL');
+  const [pendingDeleteRule, setPendingDeleteRule] = useState<{ id: string; name: string } | null>(null);
 
   // Create watchlist form state
   const [name, setName] = useState('');
@@ -807,9 +809,10 @@ export default function WatchlistsPage() {
                             variant="danger"
                             loading={isDeleting}
                             disabled={isToggling || isDeleting}
-                            onClick={() => deleteWatchlistMut.mutate(item.id)}
+                            onClick={() => setPendingDeleteRule({ id: item.id, name: item.name })}
                             className="px-2.5 py-1.5 text-xs"
                             title="Удалить правило"
+                            aria-label="Удалить правило"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -823,6 +826,25 @@ export default function WatchlistsPage() {
           </section>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteRule)}
+        title="Удалить правило Watchlist?"
+        description={
+          pendingDeleteRule
+            ? `Правило «${pendingDeleteRule.name}» будет удалено без возможности восстановления.`
+            : undefined
+        }
+        confirmLabel="Удалить правило"
+        loading={deleteWatchlistMut.isPending}
+        onCancel={() => setPendingDeleteRule(null)}
+        onConfirm={() => {
+          if (!pendingDeleteRule) return;
+          deleteWatchlistMut.mutate(pendingDeleteRule.id, {
+            onSettled: () => setPendingDeleteRule(null),
+          });
+        }}
+      />
     </div>
   );
 }

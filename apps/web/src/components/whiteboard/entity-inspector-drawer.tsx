@@ -443,6 +443,7 @@ export function EntityInspectorDrawer({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void saveHeaderEdit();
                   if (e.key === 'Escape') {
+                    e.stopPropagation();
                     setEditingHeader(false);
                     setEditValue(node.label);
                     setEditKind(node.kind);

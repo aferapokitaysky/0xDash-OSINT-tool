@@ -57,13 +57,16 @@ export function PlaybookModal({
     },
   ]);
 
-  // Esc to close
+  // Esc to close (capture + stopPropagation so underlying drawer stays open)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
   const playbooksQuery = useQuery({

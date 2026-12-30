@@ -30,18 +30,32 @@ export function BoardCard({
 }) {
   const client = useQueryClient();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const fav = isBoardFavorite(item);
   const currentFolder = getBoardFolder(item);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen) {
+      setConfirmDelete(false);
+      return;
+    }
     function onDocClick(e: MouseEvent) {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
     }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+    }
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, [menuOpen]);
 
   const updateMut = useMutation({
@@ -159,13 +173,35 @@ export function BoardCard({
             </div>
 
             <div className="my-1 border-t border-white/[0.07] pt-1">
-              <button
-                type="button"
-                onClick={() => deleteMut.mutate()}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-300 transition hover:bg-rose-500/15"
-              >
-                <Trash2 className="h-3.5 w-3.5" /> Удалить доску
-              </button>
+              {confirmDelete ? (
+                <div className="flex items-center gap-1 px-1 py-0.5">
+                  <button
+                    type="button"
+                    disabled={deleteMut.isPending}
+                    onClick={() => deleteMut.mutate()}
+                    className="flex-1 rounded-lg bg-rose-500/25 px-2 py-1.5 text-center font-semibold text-rose-200 transition hover:bg-rose-500/35 disabled:opacity-50"
+                  >
+                    {deleteMut.isPending ? 'Удаление…' : 'Удалить точно'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleteMut.isPending}
+                    onClick={() => setConfirmDelete(false)}
+                    className="rounded-lg px-2 py-1.5 text-zinc-400 transition hover:bg-[#27272c] hover:text-zinc-200"
+                  >
+                    Отмена
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={deleteMut.isPending}
+                  onClick={() => setConfirmDelete(true)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-300 transition hover:bg-rose-500/15 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Удалить доску
+                </button>
+              )}
             </div>
           </div>
         )}
