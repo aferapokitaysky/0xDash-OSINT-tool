@@ -3727,14 +3727,8 @@ export function OsintWhiteboard({
 
                 {/* Header */}
                 <div
-                  className={`flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-2 cursor-move ${
-                    isAnalystPad
-                      ? 'border-white/[0.08] bg-white/[0.025]'
-                      : isTextBlock
-                        ? 'border-white/[0.08] bg-white/[0.025]'
-                        : isAiReport
-                          ? 'border-white/[0.08] bg-white/[0.025]'
-                          : 'border-white/[0.07]'
+                  className={`flex shrink-0 cursor-move items-center justify-between gap-2 border-b px-3.5 py-2 ${
+                    isWorkspace ? 'border-white/[0.08] bg-white/[0.025]' : 'border-white/[0.07]'
                   }`}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -3749,7 +3743,7 @@ export function OsintWhiteboard({
                     ) : isTextBlock ? (
                       <span
                         title="Текстовый инфо-блок"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-sky-200"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] font-medium text-zinc-300"
                       >
                         {aiCreatedSet.has(note.id) && <GeminiStarIcon className="h-2.5 w-2.5" />}
                         {note.category || 'Инфо-блок'}
@@ -3757,7 +3751,7 @@ export function OsintWhiteboard({
                     ) : (isAiReport || aiCreatedSet.has(note.id)) && (
                       <span
                         title={note.kind === 'note' ? 'Заметка создана ИИ' : 'AI-журнал расследования'}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#6c8cd5]/35 bg-[#6c8cd5]/15 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-[#c5d6ff]"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#6c8cd5]/25 bg-[#6c8cd5]/10 px-2 py-0.5 text-[10px] font-medium text-[#c5d6ff]"
                       >
                         <GeminiStarIcon className="h-3 w-3" />
                         {note.kind === 'note' ? 'AI-заметка' : 'AI-журнал'}
@@ -3808,9 +3802,7 @@ export function OsintWhiteboard({
                           }
                           className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition ${
                             isEditing
-                              ? isAnalystPad
-                                ? 'bg-emerald-500/25 text-emerald-200'
-                                : 'bg-[#6c8cd5]/25 text-[#c5d6ff]'
+                              ? 'bg-[#6c8cd5]/20 text-[#c5d6ff]'
                               : 'text-zinc-400 hover:bg-white/10 hover:text-white'
                           }`}
                         >
