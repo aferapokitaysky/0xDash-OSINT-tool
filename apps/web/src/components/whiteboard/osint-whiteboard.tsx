@@ -1834,11 +1834,6 @@ export function OsintWhiteboard({
   function onCanvasPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     setContextMenu(null);
     setDropSpawnMenu(null);
-    setLayoutMenuOpen(false);
-    setHiddenMenuOpen(false);
-    setFilterBarOpen(false);
-    setSuggestionsOpen(false);
-    setSearchOpen(false);
 
     // Never hijack right-click on cards/edges — let their own onContextMenu fire cleanly
     if (e.button === 2 && e.target !== e.currentTarget) return;
@@ -1852,6 +1847,13 @@ export function OsintWhiteboard({
     }
 
     if (e.target !== e.currentTarget) return;
+
+    // Only dismiss open HUD popovers when clicking directly on the empty canvas (not on HUD buttons/menus!)
+    setLayoutMenuOpen(false);
+    setHiddenMenuOpen(false);
+    setFilterBarOpen(false);
+    setSuggestionsOpen(false);
+    setSearchOpen(false);
 
     const world = screenToWorld(e.clientX, e.clientY);
 
@@ -4536,7 +4538,10 @@ export function OsintWhiteboard({
       )}
 
       {/* Right Floating Liquid Glass Mini-Toolbar — visually grouped into Navigation / Analysis / Board */}
-      <div className="wb-scroll absolute right-4 top-20 z-30 flex max-h-[calc(100vh-116px)] flex-col gap-2 overflow-y-auto pr-0.5">
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute right-4 top-20 z-30 flex flex-col gap-1.5"
+      >
         {/* Group 1: Navigation & View */}
         <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
           <span className="pb-0.5 text-[8px] font-semibold uppercase tracking-wider text-zinc-500">Вид</span>
