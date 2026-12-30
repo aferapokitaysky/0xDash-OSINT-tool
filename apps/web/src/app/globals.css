@@ -423,3 +423,14 @@ html.wb-light .status-badge[data-status="ERROR"],
 html.wb-light .status-badge[data-status="CRITICAL"] { color: #be123c; border-color: #fecdd3; background: #fff1f2; }
 html.wb-light .status-badge[data-status="HIGH"] { color: #c2410c; border-color: #fed7aa; background: #fff7ed; }
 html.wb-light .status-badge[data-status="MEDIUM"] { color: #92400e; border-color: #fde68a; background: #fffbeb; }
+
+@keyframes boardNotificationEnter {
+  from { opacity: 0; transform: translate3d(12px, -4px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes boardNotificationExit {
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 0; transform: translate3d(12px, -4px, 0); }
+}
+.board-notification-enter { animation: boardNotificationEnter 220ms cubic-bezier(.2, .8, .2, 1) both; }
+.board-notification-exit { pointer-events: none; animation: boardNotificationExit 160ms ease-in both; }
