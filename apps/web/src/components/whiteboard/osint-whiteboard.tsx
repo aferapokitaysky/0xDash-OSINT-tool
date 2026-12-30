@@ -1416,7 +1416,7 @@ export function OsintWhiteboard({
     const baseGeom = geometries[entityId];
     const basePos = resolvedPositions[entityId] ?? { x: baseGeom?.x ?? 200, y: baseGeom?.y ?? 200 };
     const occupied = Object.values(geometries);
-    let nextNotes = [...notes];
+    const nextNotes = [...notes];
     let nextEdges = [...manualEdges];
     const nextPositions = { ...resolvedPositions };
     let createdCount = 0;
