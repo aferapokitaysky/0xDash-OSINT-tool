@@ -20,6 +20,8 @@ import {
   Check,
   Maximize2,
   ShieldAlert,
+  Info,
+  CircleAlert,
   ZoomIn,
   ZoomOut,
   Search,
@@ -5306,8 +5308,8 @@ export function OsintWhiteboard({
                 <span className="mt-0.5 shrink-0">
                   {n.tone === 'loading' && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6c8cd5]" />}
                   {n.tone === 'success' && <Check className="h-3.5 w-3.5 text-emerald-400" />}
-                  {n.tone === 'error' && <X className="h-3.5 w-3.5 text-rose-400" />}
-                  {n.tone === 'info' && <Sparkles className="h-3.5 w-3.5 text-[#98aee2]" />}
+                  {n.tone === 'error' && <CircleAlert aria-hidden="true" className="h-3.5 w-3.5 text-rose-400" />}
+                  {n.tone === 'info' && <Info aria-hidden="true" className="h-3.5 w-3.5 text-[#98aee2]" />}
                 </span>
                 <p className="flex-1 whitespace-normal break-words leading-5 text-zinc-100">{n.text}</p>
                 <button
