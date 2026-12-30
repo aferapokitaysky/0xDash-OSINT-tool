@@ -164,11 +164,12 @@ test('extractEntityFactBlocks creates Telecom, Messengers & Socials INFO blocks 
           carrier: 'Kyivstar',
           line_type: 'MOBILE',
           messengers: [
-            { platform: 'Telegram', status: 'FOUND', note: 'Alex · @alex_ua' },
-            { platform: 'WhatsApp', status: 'CHECK_DIRECT', note: 'Direct link' },
-            { platform: 'Viber', status: 'CHECK_DIRECT', note: 'Direct link' },
+            { platform: 'Telegram', domain: 'telegram.org', status: 'FOUND', url: 'https://t.me/alex_ua', note: 'Alex · @alex_ua' },
+            { platform: 'WhatsApp', domain: 'whatsapp.com', status: 'CHECK_DIRECT', url: 'https://wa.me/380689573445', note: 'Direct link' },
+            { platform: 'Viber', domain: 'viber.com', status: 'CHECK_DIRECT', url: 'viber://chat?number=%2B380689573445', note: 'Direct link' },
           ],
           found_platforms: ['Telegram', 'Instagram'],
+          profiles: [{ platform: 'Instagram', url: 'https://instagram.com/alex_ua', name: '@alex_ua' }],
           discovered_usernames: ['alex_ua'],
           web_mentions: [{ title: 'Hit 1', url: 'https://instagram.com/alex_ua' }],
         },
@@ -188,12 +189,15 @@ test('extractEntityFactBlocks creates Telecom, Messengers & Socials INFO blocks 
 
   const msgBlock = blocks.find((b) => b.categoryKey === 'messengers');
   assert.ok(msgBlock, 'Expected Messengers INFO block');
-  assert.ok(msgBlock.items.some((i) => i.label === 'Telegram' && i.value.includes('Найден')));
-  assert.ok(msgBlock.items.some((i) => i.label === 'WhatsApp'));
+  const tgItem = msgBlock.items.find((i) => i.label === 'Telegram');
+  assert.ok(tgItem && tgItem.href === 'https://t.me/alex_ua' && tgItem.hostname === 'telegram.org' && tgItem.badge === 'Найден');
+  const waItem = msgBlock.items.find((i) => i.label === 'WhatsApp');
+  assert.ok(waItem && waItem.href === 'https://wa.me/380689573445' && waItem.hostname === 'whatsapp.com' && waItem.value === 'wa.me/380689573445');
 
   const socBlock = blocks.find((b) => b.categoryKey === 'socials');
   assert.ok(socBlock, 'Expected Socials INFO block');
-  assert.ok(socBlock.items.some((i) => i.label === 'Площадки' && i.value.includes('Instagram')));
+  const igItem = socBlock.items.find((i) => i.label === 'Instagram');
+  assert.ok(igItem && igItem.href === 'https://instagram.com/alex_ua' && igItem.hostname === 'instagram.com');
   assert.ok(socBlock.items.some((i) => i.label === 'Связанные ники' && i.value.includes('@alex_ua')));
 });
 

@@ -1430,9 +1430,9 @@ export function OsintWhiteboard({
 
     blocks.forEach((blk) => {
       const factId = `note-fact-${entityId}-${blk.categoryKey}`;
-      const bodyText = blk.items.map((it) => `${it.label}: ${it.value}`).join('\n');
-      const cardW = 256;
-      const cardH = Math.min(240, Math.max(106, 54 + blk.items.length * 36));
+      const bodyText = blk.items.map((it) => `${it.label}: ${it.href ? `${it.value} (${it.href})` : it.value}`).join('\n');
+      const cardW = 282;
+      const cardH = Math.min(310, Math.max(112, 54 + blk.items.length * 44));
       const existingIdx = nextNotes.findIndex((n) => n.id === factId);
 
       if (existingIdx >= 0) {
@@ -3881,7 +3881,7 @@ export function OsintWhiteboard({
                     </div>
                   </div>
                   {!isCollapsedFact && (
-                    <div className="wb-scroll max-h-[200px] space-y-1.5 overflow-y-auto px-3 py-2 text-[11px]">
+                    <div className="wb-scroll max-h-[270px] space-y-1.5 overflow-y-auto px-3 py-2 text-[11px]">
                       {factItems.length > 0 ? (
                         factItems.map((it, i) => {
                           const toneCls =
@@ -3896,6 +3896,45 @@ export function OsintWhiteboard({
                                     : it.tone === 'violet'
                                       ? 'text-violet-300'
                                       : 'text-zinc-200';
+                          const safeItemHref = it.href && /^(https?:|viber:|skype:)/i.test(it.href) ? it.href : null;
+                          if (safeItemHref) {
+                            const badgeCls =
+                              it.tone === 'emerald'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : it.tone === 'blue'
+                                  ? 'bg-sky-500/20 text-sky-300'
+                                  : it.tone === 'violet'
+                                    ? 'bg-violet-500/20 text-violet-300'
+                                    : 'bg-white/[0.07] text-zinc-400';
+                            return (
+                              <a
+                                key={`${it.label}-${i}`}
+                                href={safeItemHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                className="group/link flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-white/[0.025] px-2 py-1.5 transition hover:border-[#6c8cd5]/50 hover:bg-white/[0.06]"
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  {it.hostname && <SiteFavicon hostname={it.hostname} size={15} />}
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate text-[11px] font-medium text-zinc-100 group-hover/link:text-white">
+                                        {it.label}
+                                      </span>
+                                      {it.badge && (
+                                        <span className={`shrink-0 rounded px-1 py-0.5 text-[8.5px] font-semibold uppercase ${badgeCls}`}>
+                                          {it.badge}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className={`truncate font-mono text-[10px] ${toneCls}`}>{it.value}</div>
+                                  </div>
+                                </div>
+                                <ExternalLink className="h-3 w-3 shrink-0 text-zinc-500 transition group-hover/link:text-zinc-200" />
+                              </a>
+                            );
+                          }
                           return (
                             <div key={`${it.label}-${i}`} className="leading-snug">
                               <div className="text-[9.5px] uppercase tracking-wider text-zinc-500">{it.label}</div>

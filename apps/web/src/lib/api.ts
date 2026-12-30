@@ -58,6 +58,9 @@ export interface BoardNote {
     label: string;
     value: string;
     tone?: 'neutral' | 'emerald' | 'amber' | 'rose' | 'blue' | 'violet';
+    href?: string;
+    hostname?: string;
+    badge?: string;
   }>;
   sourceEntityId?: string;
   collapsed?: boolean;

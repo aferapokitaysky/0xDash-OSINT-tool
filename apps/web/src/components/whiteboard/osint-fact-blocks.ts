@@ -6,6 +6,9 @@ export interface FactItem {
   label: string;
   value: string;
   tone?: FactTone;
+  href?: string;
+  hostname?: string;
+  badge?: string;
 }
 
 export interface ExtractedFactBlock {
@@ -94,11 +97,49 @@ function isAlreadyOnGraph(val: string, connectedValues: Set<string>): boolean {
   return connectedValues.has(norm);
 }
 
-function pushUnique(items: FactItem[], label: string, value: string, tone: FactTone = 'neutral') {
+function safeFactHref(raw: string): string | undefined {
+  const s = raw.trim();
+  if (!s) return undefined;
+  return /^(https?:|viber:|skype:)/i.test(s) ? s : undefined;
+}
+
+function extractHost(url: string): string | undefined {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '').toLowerCase() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function shortLinkDisplay(url: string): string {
+  if (/^viber:\/\//i.test(url)) {
+    const num = url.match(/number=([^&]+)/i)?.[1];
+    return num ? decodeURIComponent(num) : 'viber://chat';
+  }
+  if (/^skype:/i.test(url)) {
+    return url.replace(/^skype:/i, '').replace(/\?.*$/, '');
+  }
+  return url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').slice(0, 44);
+}
+
+function pushUnique(
+  items: FactItem[],
+  label: string,
+  value: string,
+  tone: FactTone = 'neutral',
+  extra?: { href?: string; hostname?: string; badge?: string },
+) {
   const cleanVal = value.trim();
   if (!cleanVal) return;
   if (items.some((i) => i.label === label && i.value.toLowerCase() === cleanVal.toLowerCase())) return;
-  items.push({ label, value: cleanVal, tone });
+  items.push({
+    label,
+    value: cleanVal,
+    tone,
+    ...(extra?.href ? { href: extra.href } : {}),
+    ...(extra?.hostname ? { hostname: extra.hostname } : {}),
+    ...(extra?.badge ? { badge: extra.badge } : {}),
+  });
 }
 
 function parseValidPort(raw: unknown): number | null {
@@ -356,7 +397,15 @@ export function extractEntityFactBlocks(
       }
       const orgName = str(d.organization_name);
       if (orgName && !isAlreadyOnGraph(orgName, normalizedConnected)) {
-        pushUnique(phoneItems, 'Организация', orgName, 'emerald');
+        const firstOsm = Array.isArray(d.osm_businesses) && d.osm_businesses.length > 0 ? asObj(d.osm_businesses[0]) : {};
+        const osmHref = safeFactHref(str(firstOsm.osmUrl));
+        pushUnique(
+          phoneItems,
+          'Организация',
+          orgName,
+          'emerald',
+          osmHref ? { href: osmHref, hostname: 'openstreetmap.org', badge: 'OSM' } : undefined,
+        );
       }
       if (Array.isArray(d.enum_records) && d.enum_records.length > 0) {
         pushUnique(phoneItems, 'ENUM SIP', str(d.enum_records[0]).slice(0, 60), 'blue');
@@ -369,15 +418,22 @@ export function extractEntityFactBlocks(
         const plat = str(m.platform);
         const st = str(m.status).toUpperCase();
         const note = str(m.note);
+        const href = safeFactHref(str(m.url));
+        const domain = str(m.domain) || (href ? extractHost(href) : undefined) || `${plat.toLowerCase()}.com`;
         if (!plat) continue;
-        const statusText =
-          st === 'FOUND'
-            ? note ? `Найден · ${note.slice(0, 38)}` : 'Найден'
-            : st === 'MENTIONED'
-              ? 'Упомянут в сети'
-              : 'Доступна прямая ссылка';
+        const badge = st === 'FOUND' ? 'Найден' : st === 'MENTIONED' ? 'Упомянут' : 'Открыть';
+        const displayVal =
+          st === 'FOUND' && note
+            ? note.slice(0, 42)
+            : href
+              ? shortLinkDisplay(href)
+              : note || plat;
         const tone: FactTone = st === 'FOUND' ? 'emerald' : st === 'MENTIONED' ? 'blue' : 'neutral';
-        pushUnique(messengerItems, plat, statusText, tone);
+        pushUnique(messengerItems, plat, displayVal, tone, {
+          href,
+          hostname: domain,
+          badge,
+        });
       }
     }
 
@@ -391,7 +447,19 @@ export function extractEntityFactBlocks(
       for (const entry of d.profiles) {
         const po = asObj(entry);
         const ps = str(po.platform);
+        const pUrl = safeFactHref(str(po.url));
+        const pName = str(po.name ?? po.display_name ?? po.username);
         if (ps) platformSet.add(ps);
+        if (pUrl && !isAlreadyOnGraph(pUrl, normalizedConnected)) {
+          const host = extractHost(pUrl);
+          pushUnique(
+            socialItems,
+            ps || host || 'Профиль',
+            pName ? pName.slice(0, 42) : shortLinkDisplay(pUrl),
+            'violet',
+            { href: pUrl, hostname: host, badge: 'Профиль' },
+          );
+        }
       }
     }
     if (Array.isArray(d.discovered_usernames)) {
@@ -490,7 +558,16 @@ export function extractEntityFactBlocks(
       }
       if (d.smtp_starttls === true) pushUnique(emailItems, 'STARTTLS', 'Поддерживается', 'emerald');
       if (d.disposable === true) pushUnique(emailItems, 'Тип почты', 'Одноразовый домен', 'rose');
-      if (d.gravatar_found === true) pushUnique(emailItems, 'Gravatar', 'Профиль найден', 'blue');
+      if (d.gravatar_found === true) {
+        const gUrl = safeFactHref(str(d.gravatar_url));
+        pushUnique(
+          emailItems,
+          'Gravatar',
+          gUrl ? shortLinkDisplay(gUrl) : 'Профиль найден',
+          'blue',
+          gUrl ? { href: gUrl, hostname: 'gravatar.com', badge: 'Профиль' } : undefined,
+        );
+      }
       const holeheList = Array.isArray(d.registered_services)
         ? d.registered_services
         : Array.isArray(d.services)
