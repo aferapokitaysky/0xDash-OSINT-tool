@@ -4537,67 +4537,67 @@ export function OsintWhiteboard({
         </div>
       )}
 
-      {/* Right Floating Liquid Glass Mini-Toolbar — visually grouped into Navigation / Analysis / Board */}
+      {/* Right Floating Liquid Glass Mini-Toolbar — adaptive height, zero scroll, grouped by dividers */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute right-4 top-20 z-30 flex flex-col gap-1.5"
+        className="pointer-events-none absolute bottom-4 right-3 top-16 z-30 flex flex-col items-end justify-between gap-2"
       >
-        {/* Group 1: Navigation & View */}
-        <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
-          <span className="pb-0.5 text-[8px] font-semibold uppercase tracking-wider text-zinc-500">Вид</span>
-          <button onClick={() => fitToView(false)} title="Поместить всё в экран (F)" aria-label="Поместить всё в экран" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <Maximize2 className="h-4 w-4" />
-          </button>
-          <button onClick={() => setSearchOpen((v) => !v)} title="Поиск по доске (Ctrl+K)" aria-label="Поиск по доске" className={`rounded-xl p-2 transition ${searchOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-            <Search className="h-4 w-4" />
-          </button>
-          <button onClick={() => setDrawerTab((t) => (t === 'timeline' ? 'none' : 'timeline'))} title="История / Таймлайн" aria-label="История и таймлайн" className={`rounded-xl p-2 transition ${drawerTab === 'timeline' ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-            <Clock className="h-4 w-4" />
-          </button>
-          <button type="button" onClick={() => setShowAllEdgeLabels((value) => !value)} aria-pressed={showAllEdgeLabels} aria-label="Показать все подписи связей" title={showAllEdgeLabels ? 'Скрыть подписи несвязанных линий' : 'Показать все подписи связей'} className={`rounded-xl p-2 transition ${showAllEdgeLabels ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}><Link2 className="h-4 w-4" /></button>
-        </div>
-
-        {/* Group 2: Analysis & Intelligence */}
-        <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
-          <span className="pb-0.5 text-[8px] font-semibold uppercase tracking-wider text-zinc-500">Анализ</span>
-          <button onClick={() => setHubMode((v) => !v)} title="Аналитика: подсветка хабов (центральность)" aria-label="Подсветка хабов" className={`rounded-xl p-2 transition ${hubMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-            <Network className="h-4 w-4" />
-          </button>
-          <button onClick={() => setFocusMode((v) => !v)} title="Режим фокуса (приглушать несвязанные карточки при выборе)" aria-label="Режим фокуса" className={`rounded-xl p-2 transition ${focusMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-            <Focus className="h-4 w-4" />
-          </button>
-          <button onClick={() => setBriefingOpen(true)} title="Сводка расследования и следующие шаги" aria-label="Сводка расследования" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <ClipboardList className="h-4 w-4" />
-          </button>
-          <button
-            onClick={() => void runCorrelateHidden()}
-            disabled={correlatingHidden}
-            title="Найти скрытые связи (трекеры, Favicon, SSL, ASN, PGP, NS)"
-            aria-label="Найти скрытые связи"
-            className="rounded-xl p-2 text-violet-300 transition hover:bg-violet-500/20 hover:text-white disabled:opacity-50"
-          >
-            {correlatingHidden ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radar className="h-4 w-4" />}
-          </button>
-        </div>
-
-        {/* Group 3: Board Layout, Views & Export */}
-        <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1.5">
-          <span className="pb-0.5 text-[8px] font-semibold uppercase tracking-wider text-zinc-500">Доска</span>
-          <button onClick={() => applyLayoutMode(activeLayoutMode)} title="Привести в порядок (текущий режим раскладки)" aria-label="Выровнять доску" className="rounded-xl p-2 text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
-            <LayoutGrid className="h-4 w-4" />
-          </button>
-          <button
-            onClick={() => setCleanupModalOpen(true)}
-            title="Умная очистка мусора (предпросмотр дубликатов, ошибок, призраков и сирот в БД)"
-            aria-label="Умная очистка мусора"
-            className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-emerald-300"
-          >
-            <Eraser className="h-4 w-4" />
-          </button>
-          <div className="relative">
-            <button onClick={() => setLayoutMenuOpen((v) => !v)} title="Режимы раскладки графа" aria-label="Режимы раскладки графа" className={`rounded-xl p-2 transition ${layoutMenuOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-              <Compass className="h-4 w-4" />
+        <div className="pointer-events-auto flex flex-col items-center gap-1.5">
+          <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1">
+            {/* Group 1: View & Navigation */}
+            <button onClick={() => fitToView(false)} title="Поместить всё в экран (F)" aria-label="Поместить всё в экран" className="flex h-7 w-7 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+              <Maximize2 className="h-3.5 w-3.5" />
             </button>
+            <button onClick={() => setSearchOpen((v) => !v)} title="Поиск по доске (Ctrl+K)" aria-label="Поиск по доске" className={`flex h-7 w-7 items-center justify-center rounded-xl transition ${searchOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <Search className="h-3.5 w-3.5" />
+            </button>
+            <button onClick={() => setDrawerTab((t) => (t === 'timeline' ? 'none' : 'timeline'))} title="История / Таймлайн" aria-label="История и таймлайн" className={`flex h-7 w-7 items-center justify-center rounded-xl transition ${drawerTab === 'timeline' ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <Clock className="h-3.5 w-3.5" />
+            </button>
+            <button type="button" onClick={() => setShowAllEdgeLabels((value) => !value)} aria-pressed={showAllEdgeLabels} aria-label="Показать все подписи связей" title={showAllEdgeLabels ? 'Скрыть подписи несвязанных линий' : 'Показать все подписи связей'} className={`flex h-7 w-7 items-center justify-center rounded-xl transition ${showAllEdgeLabels ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <Link2 className="h-3.5 w-3.5" />
+            </button>
+
+            <div className="my-0.5 h-px w-5 bg-white/10" role="separator" />
+
+            {/* Group 2: Analysis & Intelligence */}
+            <button onClick={() => setHubMode((v) => !v)} title="Аналитика: подсветка хабов (центральность)" aria-label="Подсветка хабов" className={`flex h-7 w-7 items-center justify-center rounded-xl transition ${hubMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <Network className="h-3.5 w-3.5" />
+            </button>
+            <button onClick={() => setFocusMode((v) => !v)} title="Режим фокуса (приглушать несвязанные карточки при выборе)" aria-label="Режим фокуса" className={`flex h-7 w-7 items-center justify-center rounded-xl transition ${focusMode ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <Focus className="h-3.5 w-3.5" />
+            </button>
+            <button onClick={() => setBriefingOpen(true)} title="Сводка расследования и следующие шаги" aria-label="Сводка расследования" className="flex h-7 w-7 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+              <ClipboardList className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={() => void runCorrelateHidden()}
+              disabled={correlatingHidden}
+              title="Найти скрытые связи (трекеры, Favicon, SSL, ASN, PGP, NS)"
+              aria-label="Найти скрытые связи"
+              className="flex h-7 w-7 items-center justify-center rounded-xl text-violet-300 transition hover:bg-violet-500/20 hover:text-white disabled:opacity-50"
+            >
+              {correlatingHidden ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}
+            </button>
+
+            <div className="my-0.5 h-px w-5 bg-white/10" role="separator" />
+
+            {/* Group 3: Board Layout, Views & Export */}
+            <button onClick={() => applyLayoutMode(activeLayoutMode)} title="Привести в порядок (текущий режим раскладки)" aria-label="Выровнять доску" className="flex h-7 w-7 items-center justify-center rounded-xl text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
+              <LayoutGrid className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={() => setCleanupModalOpen(true)}
+              title="Умная очистка мусора (предпросмотр дубликатов, ошибок, призраков и сирот в БД)"
+              aria-label="Умная очистка мусора"
+              className="flex h-7 w-7 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-emerald-300"
+            >
+              <Eraser className="h-3.5 w-3.5" />
+            </button>
+            <div className="relative">
+              <button onClick={() => setLayoutMenuOpen((v) => !v)} title="Режимы раскладки графа" aria-label="Режимы раскладки графа" className={`flex h-7 w-7 items-center justify-center rounded-xl transition ${layoutMenuOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+                <Compass className="h-3.5 w-3.5" />
+              </button>
             {layoutMenuOpen && (
               <div className="liquid-glass-pill absolute bottom-0 right-12 z-50 w-[272px] rounded-2xl border border-white/12 p-2 text-xs text-zinc-200 shadow-2xl">
                 <div className="px-2 pb-1.5 pt-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
@@ -4748,59 +4748,60 @@ export function OsintWhiteboard({
               </div>
             )}
           </div>
-          <button onClick={openGlobalMap} title={`Общая гео-карта расследования (${allMaps.length})`} aria-label="Общая гео-карта расследования" className="relative rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <MapIcon className="h-4 w-4" />
-            {unseenMapCount > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#6c8cd5] px-1 font-mono text-[9px] font-bold text-white">
-                {unseenMapCount}
-              </span>
-            )}
-          </button>
-          <button onClick={() => setSnapshotsModalOpen((v) => !v)} title="Снимки / Версии доски" aria-label="Снимки и версии доски" className={`rounded-xl p-2 transition ${snapshotsModalOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
-            <History className="h-4 w-4" />
-          </button>
-          <button onClick={() => setView3DOpen(true)} title="3D Граф связей" aria-label="3D Граф связей" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <Box className="h-4 w-4" />
-          </button>
-          <button onClick={() => setExportModalOpen(true)} title="Экспорт отчёта (Markdown / PDF / STIX 2.1)" aria-label="Экспорт отчёта" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <FileDown className="h-4 w-4" />
-          </button>
+            <button onClick={openGlobalMap} title={`Общая гео-карта расследования (${allMaps.length})`} aria-label="Общая гео-карта расследования" className="relative flex h-7 w-7 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+              <MapIcon className="h-3.5 w-3.5" />
+              {unseenMapCount > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[#6c8cd5] px-1 font-mono text-[8.5px] font-bold text-white">
+                  {unseenMapCount}
+                </span>
+              )}
+            </button>
+            <button onClick={() => setSnapshotsModalOpen((v) => !v)} title="Снимки / Версии доски" aria-label="Снимки и версии доски" className={`flex h-7 w-7 items-center justify-center rounded-xl transition ${snapshotsModalOpen ? 'bg-[#5b8def]/25 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white'}`}>
+              <History className="h-3.5 w-3.5" />
+            </button>
+            <button onClick={() => setView3DOpen(true)} title="3D Граф связей" aria-label="3D Граф связей" className="flex h-7 w-7 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+              <Box className="h-3.5 w-3.5" />
+            </button>
+            <button onClick={() => setExportModalOpen(true)} title="Экспорт отчёта (Markdown / PDF / STIX 2.1)" aria-label="Экспорт отчёта" className="flex h-7 w-7 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+              <FileDown className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {livePeers > 1 && (
+            <div title="Активных вкладок / участников на доске" className="liquid-glass-pill flex items-center justify-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              {livePeers}
+            </div>
+          )}
+
+          {/* Shortest path pill when 2 cards selected or path active */}
+          {(selectedIds.length === 2 || highlightedPath) && (
+            <div className="liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1">
+              {selectedIds.length === 2 && (
+                <button onClick={runShortestPathBetweenSelected} title="Найти кратчайший путь между 2 выделенными карточками" className="flex h-7 w-7 items-center justify-center rounded-xl text-amber-300 transition hover:bg-amber-400/20">
+                  <GitBranch className="h-3.5 w-3.5" />
+                </button>
+              )}
+              {highlightedPath && (
+                <button onClick={() => setHighlightedPath(null)} title="Сбросить подсветку пути" className="flex h-7 w-7 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
-        {livePeers > 1 && (
-          <div title="Активных вкладок / участников на доске" className="liquid-glass-pill flex items-center justify-center gap-1 rounded-full px-2 py-1 font-mono text-[10px] text-emerald-400">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            {livePeers}
-          </div>
-        )}
 
-        {/* Shortest path pill when 2 cards selected or path active */}
-        {(selectedIds.length === 2 || highlightedPath) && (
-          <div className="liquid-glass-pill flex flex-col items-center gap-1 rounded-2xl p-1.5">
-            {selectedIds.length === 2 && (
-              <button onClick={runShortestPathBetweenSelected} title="Найти кратчайший путь между 2 выделенными карточками" className="rounded-xl p-2 text-amber-300 transition hover:bg-amber-400/20">
-                <GitBranch className="h-4 w-4" />
-              </button>
-            )}
-            {highlightedPath && (
-              <button onClick={() => setHighlightedPath(null)} title="Сбросить подсветку пути" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-        )}
-
-        <div className="liquid-glass-pill flex flex-col items-center gap-1 rounded-2xl p-1.5">
-          <button onClick={() => setZoom((z) => Math.min(2.5, z * 1.15))} title="Приблизить (+)" aria-label="Приблизить" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <ZoomIn className="h-4 w-4" />
+        <div className="pointer-events-auto liquid-glass-pill flex flex-col items-center gap-0.5 rounded-2xl p-1">
+          <button onClick={() => setZoom((z) => Math.min(2.5, z * 1.15))} title="Приблизить (+)" aria-label="Приблизить" className="flex h-7 w-7 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+            <ZoomIn className="h-3.5 w-3.5" />
           </button>
-          <button onClick={() => setZoom(1)} title="Сбросить масштаб (0)" aria-label="Сбросить масштаб" className="font-mono text-[10px] text-zinc-400 hover:text-white">
+          <button onClick={() => setZoom(1)} title="Сбросить масштаб (0)" aria-label="Сбросить масштаб" className="font-mono text-[9.5px] text-zinc-400 hover:text-white">
             {Math.round(zoom * 100)}%
           </button>
-          <button onClick={() => setZoom((z) => Math.max(0.2, z * 0.85))} title="Отдалить (-)" aria-label="Отдалить" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <ZoomOut className="h-4 w-4" />
+          <button onClick={() => setZoom((z) => Math.max(0.2, z * 0.85))} title="Отдалить (-)" aria-label="Отдалить" className="flex h-7 w-7 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+            <ZoomOut className="h-3.5 w-3.5" />
           </button>
-          <button onClick={onRefresh} title="Обновить данные доски" aria-label="Обновить данные доски" className="rounded-xl p-2 text-zinc-400 transition hover:bg-white/10 hover:text-white">
-            <RefreshCw className="h-4 w-4" />
+          <button onClick={onRefresh} title="Обновить данные доски" aria-label="Обновить данные доски" className="flex h-7 w-7 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-white">
+            <RefreshCw className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
