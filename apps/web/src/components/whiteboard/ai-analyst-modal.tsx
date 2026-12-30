@@ -795,12 +795,7 @@ export function AiAnalystModal({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h2 className="truncate text-[13px] font-semibold tracking-tight text-white">Gemini AI</h2>
-                {status && !neitherConfigured && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-300">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                    Онлайн
-                  </span>
-                )}
+
               </div>
               <p className="truncate text-[10px] text-zinc-500">{investigationTitle}</p>
             </div>
@@ -938,16 +933,16 @@ export function AiAnalystModal({
                   <Skeleton className="h-20 w-5/6" />
                 </div>
               ) : messages.length === 0 ? (
-                <div className="flex h-full flex-col justify-center space-y-5 py-6">
+                <div className="flex h-full flex-col justify-center gap-6 py-6">
                   <div className="text-center">
-                    <div className="relative mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-white/[0.09] bg-gradient-to-br from-[#4285F4]/15 via-[#18181f] to-[#34A853]/12 shadow-[0_12px_32px_rgba(66,133,244,0.12)]">
+                    <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03]">
                       <GeminiStarIcon className="h-6 w-6" />
                     </div>
                     <h3 className="mt-3.5 text-sm font-semibold tracking-tight text-white">
-                      Чем помочь с доской?
+                      Что нужно проверить?
                     </h3>
                     <p className="mx-auto mt-1 max-w-[260px] text-[11px] leading-4 text-zinc-500">
-                      Закрепите карточку или кластер снизу — ассистент проверит связи и нанесёт выводы прямо на граф.
+                      Задайте вопрос или прикрепите карточку, чтобы добавить её в контекст.
                     </p>
                   </div>
 
@@ -1560,7 +1555,8 @@ export function AiAnalystModal({
                       submitMessage();
                     }
                   }}
-                  placeholder="Спросите или поставьте задачу… (Enter)"
+                  placeholder="Задайте вопрос о доске…"
+                  aria-label="Сообщение ассистенту"
                   className="max-h-28 min-h-[34px] w-full resize-none bg-transparent px-1.5 py-1 text-xs leading-5 text-zinc-100 outline-none placeholder:text-zinc-500"
                 />
 
