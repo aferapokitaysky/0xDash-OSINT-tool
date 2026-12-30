@@ -141,3 +141,7 @@ volumes:
   redis_data:
   opensearch_data:
   evidence_storage:
+
+networks:
+  default:
+    enable_ipv6: true
