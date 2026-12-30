@@ -4296,14 +4296,15 @@ export function OsintWhiteboard({
                       <button
                         type="button"
                         onClick={() => setProvidersMenuOpen((v) => !v)}
+                        aria-expanded={providersMenuOpen}
                         title="Выбрать конкретный OSINT-провайдер для точечного запуска"
                         className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-white/[0.06] hover:text-white"
                       >
                         <span>Выбрать провайдер ({enabledTotal} актив.)</span>
                         <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${providersMenuOpen ? 'rotate-180' : ''}`} />
                       </button>
-                      {providersMenuOpen && (
-                        <div className="wb-select-pop wb-scroll mt-1 max-h-48 space-y-1.5 overflow-y-auto border-t border-white/[0.06] pt-1">
+                      <div className={`wb-collapse ${providersMenuOpen ? 'is-open' : ''}`} aria-hidden={!providersMenuOpen}>
+                        <div className="wb-scroll mt-1 max-h-48 space-y-1.5 overflow-y-auto border-t border-white/[0.06] pt-1">
                           {orderedBuckets.map((bucket) => {
                             const enabledNames = bucket.items.filter((p) => p.enabled).map((p) => p.name);
                             return (
@@ -4348,7 +4349,7 @@ export function OsintWhiteboard({
                             );
                           })}
                         </div>
-                      )}
+                      </div>
                     </div>
                   );
                 })()}
@@ -4498,6 +4499,7 @@ export function OsintWhiteboard({
                       type="button"
                       title="Готовые Google Dorks и быстрые поисковые ссылки по этому индикатору"
                       onClick={() => setCtxQueriesOpen((v) => !v)}
+                      aria-expanded={ctxQueriesOpen}
                       className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition hover:bg-[#27272c]"
                     >
                       <span className="flex items-center gap-2.5">
@@ -4505,8 +4507,8 @@ export function OsintWhiteboard({
                       </span>
                       <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxQueriesOpen ? 'rotate-180' : ''}`} />
                     </button>
-                    {ctxQueriesOpen && (
-                      <div className="wb-select-pop wb-scroll mb-1.5 mt-1 max-h-44 overflow-y-auto space-y-0.5 rounded-lg bg-[#141416] p-1">
+                    <div className={`wb-collapse ${ctxQueriesOpen ? 'is-open' : ''}`} aria-hidden={!ctxQueriesOpen}>
+                      <div className="wb-scroll mb-1.5 mt-1 max-h-44 overflow-y-auto space-y-0.5 rounded-lg bg-[#141416] p-1">
                         {buildOsintQueries(targetNode.kind, targetNode.label).map((q) => (
                           <a
                             key={q.label}
@@ -4521,7 +4523,7 @@ export function OsintWhiteboard({
                           </a>
                         ))}
                       </div>
-                    )}
+                    </div>
                   </>
                 )}
 
