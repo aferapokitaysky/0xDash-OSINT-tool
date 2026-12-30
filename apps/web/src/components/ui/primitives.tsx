@@ -124,11 +124,11 @@ export function GlassSelect({
           setOpen((previous) => !previous);
         }}
         className={cn(
-          'flex w-full items-center justify-between gap-2 rounded-lg border text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[#6c8cd5] focus-visible:ring-offset-2 focus-visible:ring-offset-[#111113]',
+          'flex w-full items-center justify-between gap-2 rounded-lg border text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[#6c8cd5] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--wb-surface)]',
           compact ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-[13px]',
           open
-            ? 'border-[#6c8cd5] bg-[#111113] text-white'
-            : 'border-white/[0.14] bg-[#111113] text-zinc-100 hover:border-white/25',
+            ? 'border-[#6c8cd5] bg-[var(--wb-surface)] text-[hsl(var(--foreground))]'
+            : 'border-[var(--wb-border-strong)] bg-[var(--wb-surface)] text-[hsl(var(--foreground))] hover:border-[#6c8cd5]/70',
         )}
       >
         <span className={cn('truncate', !current && 'text-zinc-500')}>
@@ -142,7 +142,7 @@ export function GlassSelect({
           id={listId}
           role="listbox"
           aria-label={ariaLabel}
-          className="wb-select-pop wb-scroll absolute left-0 right-0 top-[calc(100%+6px)] z-50 max-h-64 overflow-y-auto rounded-xl border border-white/[0.09] bg-[#1c1c20] p-1.5 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]"
+          className="wb-select-pop wb-scroll absolute left-0 right-0 top-[calc(100%+6px)] z-50 max-h-64 overflow-y-auto rounded-xl border border-[var(--wb-border)] bg-[var(--wb-popup)] p-1.5 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]"
         >
           {options.length === 0 ? (
             <p className="px-3 py-2 text-xs text-zinc-500">Нет доступных вариантов</p>
@@ -166,15 +166,15 @@ export function GlassSelect({
                   className={cn(
                     'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors',
                     active || focused
-                      ? 'bg-[#27272c] text-white font-medium'
-                      : 'text-zinc-300 hover:bg-[#27272c]/70 hover:text-white',
+                      ? 'bg-[var(--wb-hover)] text-[hsl(var(--foreground))] font-medium'
+                      : 'text-[hsl(var(--foreground))] hover:bg-[var(--wb-hover)]',
                   )}
                 >
                   <div className="min-w-0">
                     <p className="truncate">{opt.label}</p>
                     {opt.hint && <p className="truncate text-[11px] text-zinc-500">{opt.hint}</p>}
                   </div>
-                  {active && <Check className="h-3.5 w-3.5 shrink-0 text-zinc-200" />}
+                  {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#6c8cd5]" />}
                 </button>
               );
             })
