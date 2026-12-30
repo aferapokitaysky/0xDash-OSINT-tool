@@ -745,8 +745,8 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             self.assertLess(pos["root-1"]["x"], pos["child-1"]["x"])
             self.assertEqual(pos["child-1"]["x"], pos["child-2"]["x"])
             self.assertNotEqual(pos["child-1"]["y"], pos["child-2"]["y"])
-            # AI report parked to the right; human analyst-pad untouched
-            self.assertGreater(pos["ai-1"]["x"], pos["child-1"]["x"])
+            # Existing notes remain at their original positions.
+            self.assertNotIn("ai-1", pos)
             self.assertEqual(state["notes"][0]["x"], 50)
 
             # 2. Move specific card
@@ -757,6 +757,34 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             # 3. Update entity card notes
             upd = await toolkit.execute_tool(3, "update_entity_card", {"entity_id": "root-1", "notes": "Confirmed C2 host"})
             self.assertTrue(upd["ok"])
+
+    async def test_ai_layout_respects_fixed_cards_and_rejects_invalid_moves(self) -> None:
+        fake_http = _FakeAsyncHttpClient()
+        state = {
+            "nodes": [{"id": "pinned", "kind": "IP"}, {"id": "other", "kind": "IP"}],
+            "edges": [{"source": "pinned", "target": "other"}],
+            "pinnedIds": ["pinned"],
+            "positions": {"pinned": {"x": 80, "y": 80}},
+            "notes": [{"id": "pad", "kind": "analyst-pad", "x": 80, "y": 250, "w": 520, "h": 420}],
+            "maps": [],
+        }
+
+        async def request(method: str, path: str, **kwargs):
+            if method == "GET":
+                return _FakeResponse(200, state)
+            state.update(kwargs.get("json") or {})
+            return _FakeResponse(200, {"ok": True})
+
+        fake_http.request = request  # type: ignore[method-assign]
+        async with OxDashToolkit(api_base_url="http://api:4000/api/v1", investigation_id="inv-42", auth_header="Bearer test", http_client=fake_http) as toolkit:
+            result = await toolkit.arrange_board_layout(mode="cascade", root_id="pinned")
+            self.assertEqual(result["arrangedCount"], 1)
+            self.assertEqual(state["positions"]["pinned"], {"x": 80, "y": 80})
+            pos = state["positions"]["other"]
+            for x, y, w, h in [(80, 80, 248, 118), (80, 250, 520, 420)]:
+                self.assertTrue(pos["x"] + 248 <= x or x + w <= pos["x"] or pos["y"] + 118 <= y or y + h <= pos["y"])
+            with self.assertRaises(ValueError):
+                await toolkit.move_board_cards({"pinned": {"x": 0, "y": 0}, "unknown": {"x": 1, "y": 1}, "other": {"x": float("nan"), "y": 1}})
 
     async def test_ai_journal_deduplication_and_text_block_and_topology_and_ioc_extraction(self) -> None:
         fake_http = _FakeAsyncHttpClient()

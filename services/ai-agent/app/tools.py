@@ -626,9 +626,9 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "type": "function",
         "name": "arrange_board_layout",
         "description": (
-            "Automatically arrange all entity cards on the whiteboard into a clean, collision-free visual diagram "
+            "Arrange visible entity cards while keeping pinned cards and existing notes and maps in place "
             "('cascade' left-to-right tree, 'tree-down' top-to-bottom hierarchy, 'radial' hub rings, or 'cluster' grouped zones), "
-            "keeping the AI Journal parked cleanly to the right and never disturbing the human analyst's personal pad."
+            "using estimated card sizes. Inspect the board afterwards because actual rendered sizes can differ."
         ),
         "parameters": {
             "type": "object",
@@ -2209,7 +2209,7 @@ class OxDashToolkit:
         unseen = set(node_ids)
         components: list[list[str]] = []
         while unseen:
-            seed = next(iter(unseen))
+            seed = min(unseen)
             comp: list[str] = []
             q = [seed]
             unseen.remove(seed)
@@ -2365,38 +2365,57 @@ class OxDashToolkit:
                     _place_h(root, cursor_y)
                     cursor_y += comp_h + 96.0
 
-        # Apply computed positions (respecting pinned cards)
+        # Размеры сущностей приблизительные: реальная высота карточки известна только в браузере.
+        import math
+
+        notes = [n for n in (persistable.get("notes") or []) if isinstance(n, dict)]
+        maps = [m for m in (persistable.get("maps") or []) if isinstance(m, dict)]
+        occupied: list[tuple[float, float, float, float]] = []
+        for item in [*notes, *maps, *[n for n in visible_nodes if n["id"] in pinned]]:
+            cid = item.get("id")
+            if not isinstance(cid, str) or cid in hidden:
+                continue
+            pos = positions.get(cid, item)
+            if not isinstance(pos, dict):
+                continue
+            x, y = pos.get("x"), pos.get("y")
+            if not isinstance(x, (int, float)) or not isinstance(y, (int, float)) or not math.isfinite(x) or not math.isfinite(y):
+                continue
+            is_map = item in maps
+            width = item.get("w") if isinstance(item.get("w"), (int, float)) and item["w"] > 0 else (300 if is_map else 580 if item.get("kind") in {"ai-report", "analyst-pad"} else card_w)
+            default_height = 225 if is_map else 420 if item.get("kind") in {"ai-report", "analyst-pad", "text-block"} else 400 if item.get("kind") == "info-fact" else card_h
+            height = 44 if item.get("collapsed") else item.get("h") if isinstance(item.get("h"), (int, float)) and item["h"] > 0 else default_height
+            occupied.append((float(x), float(y), float(width), float(height)))
+
+        def free_position(pos: dict[str, float]) -> dict[str, float]:
+            x, y = pos["x"], pos["y"]
+            while True:
+                conflicts = [box for box in occupied if x < box[0] + box[2] + 36 and x + card_w + 36 > box[0] and y < box[1] + box[3] + 36 and y + card_h + 36 > box[1]]
+                if not conflicts:
+                    return {"x": x, "y": y}
+                y = max(box[1] + box[3] + 36 for box in conflicts)
+
+        # Закреплённые объекты и существующие заметки остаются на своих местах.
+        moved_count = 0
         for nid, pos in new_positions.items():
             if nid not in pinned:
-                positions[nid] = pos
-
-        # Park AI report journal cleanly to the right of the entity graph (never touching human analyst-pad!)
-        entity_right = max((positions[nid]["x"] + card_w for nid in node_ids if nid in positions), default=600.0)
-        entity_top = min((positions[nid]["y"] for nid in node_ids if nid in positions), default=80.0)
-        notes = list(persistable.get("notes") or []) if isinstance(persistable.get("notes"), list) else []
-        ai_note_y = entity_top
-        for idx, n in enumerate(notes):
-            if not isinstance(n, dict) or n.get("kind") == "analyst-pad":
-                continue
-            if n.get("kind") == "ai-report" and n.get("id") not in pinned:
-                nid = str(n["id"])
-                nx, ny = round(entity_right + 120.0, 1), round(ai_note_y, 1)
-                positions[nid] = {"x": nx, "y": ny}
-                notes[idx] = {**n, "x": nx, "y": ny}
-                ai_note_y += float(n.get("h") or 420.0) + 40.0
+                placed = free_position(pos)
+                positions[nid] = placed
+                occupied.append((placed["x"], placed["y"], card_w, card_h))
+                moved_count += 1
 
         persistable["positions"] = positions
-        persistable["notes"] = notes
         await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
         self.board_mutated = True
         return {
             "ok": True,
             "mode": clean_mode,
-            "arrangedCount": len(new_positions),
+            "arrangedCount": moved_count,
             "rootId": root_id,
         }
 
     async def move_board_cards(self, positions: dict[str, Any]) -> dict[str, Any]:
+        import math
         if not isinstance(positions, dict) or not positions:
             raise ValueError("positions must be a non-empty object mapping card_id -> {x, y}")
 
@@ -2405,14 +2424,18 @@ class OxDashToolkit:
             raise ValueError("Could not load investigation graph")
         persistable = _extract_persistable_graph_data(graph)
         cur_pos = dict(persistable.get("positions") or {}) if isinstance(persistable.get("positions"), dict) else {}
+        known_ids = set(cur_pos)
+        for key in ("nodes", "notes", "maps"):
+            known_ids.update(item["id"] for item in (graph.get(key) or []) if isinstance(item, dict) and isinstance(item.get("id"), str))
+        pinned = set(persistable.get("pinnedIds") or [])
 
         moved: dict[str, dict[str, float]] = {}
         for cid, coords in positions.items():
             clean_id = str(cid).strip()
-            if not clean_id or not isinstance(coords, dict):
+            if clean_id not in known_ids or clean_id in pinned or not isinstance(coords, dict):
                 continue
             cx, cy = coords.get("x"), coords.get("y")
-            if isinstance(cx, (int, float)) and isinstance(cy, (int, float)):
+            if isinstance(cx, (int, float)) and not isinstance(cx, bool) and isinstance(cy, (int, float)) and not isinstance(cy, bool) and math.isfinite(cx) and math.isfinite(cy):
                 pos_obj = {"x": round(float(cx), 1), "y": round(float(cy), 1)}
                 cur_pos[clean_id] = pos_obj
                 moved[clean_id] = pos_obj
