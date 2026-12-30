@@ -406,3 +406,11 @@ html.wb-light .query-error-detail { color: #9f1239; }
 .query-error-retry:hover { color: #fff1f2; background: rgba(244, 63, 94, .25); }
 html.wb-light .query-error-retry { color: #881337; border-color: #fda4af; background: #ffe4e6; }
 html.wb-light .query-error-retry:hover { color: #881337; background: #fecdd3; }
+
+html.wb-light .status-badge[data-status="READY"],
+html.wb-light .status-badge[data-status="OK"],
+html.wb-light .status-badge[data-status="SUCCESS"] { color: #047857; border-color: #a7f3d0; background: #ecfdf5; }
+html.wb-light .status-badge[data-status="ERROR"],
+html.wb-light .status-badge[data-status="CRITICAL"] { color: #be123c; border-color: #fecdd3; background: #fff1f2; }
+html.wb-light .status-badge[data-status="HIGH"] { color: #c2410c; border-color: #fed7aa; background: #fff7ed; }
+html.wb-light .status-badge[data-status="MEDIUM"] { color: #92400e; border-color: #fde68a; background: #fffbeb; }

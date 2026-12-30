@@ -200,8 +200,9 @@ export function Badge({ value, className }: { value: string; className?: string 
 
   return (
     <span
+      data-status={value}
       className={cn(
-        'inline-flex items-center rounded-md border border-white/[0.09] bg-[#202024] px-2 py-0.5 font-mono text-[10px] font-medium text-zinc-300',
+        'status-badge inline-flex items-center rounded-md border border-white/[0.09] bg-[#202024] px-2 py-0.5 font-mono text-[10px] font-medium text-zinc-300',
         statusMap[value],
         className,
       )}
