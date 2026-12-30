@@ -470,6 +470,14 @@ export function extractEntityIntel(results: ProviderResult[]): EntityIntelSummar
         addUniqueHighlight(highlights, { key: 'phone-platforms', label: 'Соцсети / Мессенджеры', value: platforms.slice(0, 6).join(', '), provider: prov });
       }
     }
+    if (d.is_disposable_sms === true) {
+      addUniqueChip(chips, { id: 'phone-burner', label: 'Burner SMS', tone: 'rose', title: 'Номер обнаружен на публичных сайтах одноразовых SMS-номеров' });
+    }
+    const orgName = str(d.organization_name);
+    if (orgName) {
+      addUniqueChip(chips, { id: 'phone-osm-org', label: orgName.slice(0, 18), tone: 'emerald', title: `Организация (OpenStreetMap): ${orgName}` });
+      addUniqueHighlight(highlights, { key: 'phone-osm-org', label: 'Организация (OSM)', value: orgName, provider: prov });
+    }
 
     // 4b. PERSON & CROSS-PLATFORM SOCMINT & TELEGRAM
     const idConf = num(d.identity_confidence);

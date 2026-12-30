@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildEnumDomain,
   buildPhoneSearchFormats,
   classifyPhoneHitUrl,
   extractPhoneSnippetIocs,
   matchesPhoneInText,
+  parseOsmOverpassPhoneResponse,
   parseTelegramPhoneHtml,
 } from './phone-osint.util.ts';
 
@@ -98,4 +100,40 @@ test('extractPhoneSnippetIocs extracts linked usernames and emails from search s
   assert.ok(res.usernames.includes('john_smith_ua'));
   assert.ok(!res.usernames.includes('s'));
   assert.deepEqual(res.emails, ['analyst.osint@proton.me']);
+});
+
+test('buildEnumDomain, disposable_sms classification, and parseOsmOverpassPhoneResponse work accurately', () => {
+  assert.equal(buildEnumDomain('12025550143'), '3.4.1.0.5.5.5.2.0.2.1.e164.arpa');
+  assert.equal(buildEnumDomain('123'), '');
+
+  assert.deepEqual(classifyPhoneHitUrl('https://receive-smss.com/sms/14155552671/'), {
+    platform: 'Disposable SMS',
+    category: 'disposable_sms',
+    domain: 'receive-smss.com',
+  });
+
+  const osm = parseOsmOverpassPhoneResponse({
+    elements: [
+      {
+        type: 'node',
+        id: 123456,
+        lat: 50.4501,
+        lon: 30.5234,
+        tags: {
+          name: 'Kyiv Security Lab',
+          office: 'company',
+          'addr:city': 'Kyiv',
+          'addr:street': 'Khreshchatyk',
+          'addr:housenumber': '10',
+          website: 'https://kyivlab.example',
+          email: 'info@kyivlab.example',
+        },
+      },
+    ],
+  });
+  assert.equal(osm.length, 1);
+  assert.equal(osm[0].name, 'Kyiv Security Lab');
+  assert.equal(osm[0].address, 'Kyiv, Khreshchatyk, 10');
+  assert.equal(osm[0].lat, 50.4501);
+  assert.equal(osm[0].lon, 30.5234);
 });

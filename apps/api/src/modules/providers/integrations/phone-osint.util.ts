@@ -1,4 +1,4 @@
-export type PhoneHitCategory = 'social' | 'messenger' | 'classifieds' | 'caller_id' | 'web';
+export type PhoneHitCategory = 'social' | 'messenger' | 'classifieds' | 'caller_id' | 'disposable_sms' | 'web';
 
 export interface PhonePlatformRule {
   platform: string;
@@ -51,6 +51,9 @@ export const PHONE_PLATFORM_RULES: PhonePlatformRule[] = [
   { platform: 'Sync.me', category: 'caller_id', domains: ['sync.me'] },
   { platform: 'ShouldIAnswer', category: 'caller_id', domains: ['shouldianswer.com', 'shouldianswer.net'] },
   { platform: 'Anti-Spam DB', category: 'caller_id', domains: ['telefonnyjdovidnyk.com.ua', 'kto-zvonil.com', 'neberitrubku.ru', 'mysmsbox.ru', 'who-called.co.uk', 'whocallsme.com', 'tellows.com', 'tellows.de', 'tellows.co.uk', 'unknownphone.com', 'spamcalls.net', 'numlookup.com'] },
+
+  // Disposable / public SMS receivers (burner numbers)
+  { platform: 'Disposable SMS', category: 'disposable_sms', domains: ['receive-smss.com', 'sms24.me', 'quackr.io', 'temp-number.org', 'freephonenum.com', 'smstome.com', 'onlinesim.io', 'sms-online.co', 'receive-sms-free.cc', 'temporary-phone-number.com', 'receivesms.co', '7sim.net', 'anonymsms.com'] },
 ];
 
 export interface PhoneFormatVariants {
@@ -262,4 +265,63 @@ export function extractPhoneSnippetIocs(texts: string[]): { usernames: string[];
     usernames: Array.from(usernames).slice(0, 6),
     emails: Array.from(emails).slice(0, 4),
   };
+}
+
+/**
+ * Converts E.164 digits (e.g. "12025550143") into an RFC 6116 ENUM DNS domain
+ * ("3.4.1.0.5.5.5.2.0.2.1.e164.arpa").
+ */
+export function buildEnumDomain(digits: string, zone = 'e164.arpa'): string {
+  const clean = digits.replace(/\D/g, '');
+  if (clean.length < 7 || clean.length > 15) return '';
+  return `${clean.split('').reverse().join('.')}.${zone}`;
+}
+
+export interface OsmBusinessMatch {
+  name: string;
+  category?: string;
+  address?: string;
+  website?: string;
+  email?: string;
+  lat: number;
+  lon: number;
+  osmUrl: string;
+}
+
+export function parseOsmOverpassPhoneResponse(json: unknown): OsmBusinessMatch[] {
+  if (!json || typeof json !== 'object') return [];
+  const elements = (json as { elements?: unknown }).elements;
+  if (!Array.isArray(elements)) return [];
+  const out: OsmBusinessMatch[] = [];
+  for (const el of elements) {
+    if (!el || typeof el !== 'object') continue;
+    const item = el as Record<string, unknown>;
+    const tags = item.tags && typeof item.tags === 'object' ? (item.tags as Record<string, unknown>) : {};
+    const name = typeof tags.name === 'string' ? tags.name.trim() : '';
+    const lat = typeof item.lat === 'number' ? item.lat : typeof (item.center as { lat?: number } | undefined)?.lat === 'number' ? (item.center as { lat: number }).lat : NaN;
+    const lon = typeof item.lon === 'number' ? item.lon : typeof (item.center as { lon?: number } | undefined)?.lon === 'number' ? (item.center as { lon: number }).lon : NaN;
+    if (!name || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const type = typeof item.type === 'string' ? item.type : 'node';
+    const id = item.id;
+    const addressParts = [tags['addr:city'], tags['addr:street'], tags['addr:housenumber']]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    const category =
+      (typeof tags.amenity === 'string' && tags.amenity) ||
+      (typeof tags.shop === 'string' && tags.shop) ||
+      (typeof tags.office === 'string' && tags.office) ||
+      (typeof tags.tourism === 'string' && tags.tourism) ||
+      undefined;
+    out.push({
+      name,
+      category,
+      address: addressParts.length > 0 ? addressParts.join(', ') : undefined,
+      website: typeof tags.website === 'string' ? tags.website : typeof tags['contact:website'] === 'string' ? tags['contact:website'] : undefined,
+      email: typeof tags.email === 'string' ? tags.email : typeof tags['contact:email'] === 'string' ? tags['contact:email'] : undefined,
+      lat,
+      lon,
+      osmUrl: `https://www.openstreetmap.org/${type}/${id}`,
+    });
+    if (out.length >= 5) break;
+  }
+  return out;
 }

@@ -1,3 +1,4 @@
+import * as dns from 'node:dns/promises';
 import {
   BaseProvider,
   ProviderMetadata,
@@ -6,11 +7,14 @@ import {
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
 import {
+  buildEnumDomain,
   buildPhoneSearchFormats,
   classifyPhoneHitUrl,
   extractPhoneSnippetIocs,
   matchesPhoneInText,
+  parseOsmOverpassPhoneResponse,
   parseTelegramPhoneHtml,
+  type OsmBusinessMatch,
   type PhoneHitCategory,
 } from './phone-osint.util';
 
@@ -82,7 +86,7 @@ interface RawWebHit {
   url: string;
   domain: string;
   snippet: string;
-  source: 'bing' | 'duckduckgo';
+  source: 'bing' | 'duckduckgo' | 'reddit' | 'wikipedia';
   platform: string;
   category: PhoneHitCategory;
 }
@@ -119,6 +123,90 @@ async function fetchTextSafe(url: string, timeoutMs = 6_500): Promise<string> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchJsonSafe(url: string, init?: RequestInit, timeoutMs = 5_500): Promise<unknown> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      ...init,
+      headers: { ...UA_HEADERS, Accept: 'application/json', ...(init?.headers ?? {}) },
+      redirect: 'follow',
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function lookupEnumRecords(digits: string): Promise<string[]> {
+  const records: string[] = [];
+  for (const zone of ['e164.arpa', 'e164.org']) {
+    const domain = buildEnumDomain(digits, zone);
+    if (!domain) continue;
+    try {
+      const naptr = await dns.resolveNaptr(domain);
+      for (const r of naptr) {
+        const entry = [r.service, r.regexp, r.replacement].filter(Boolean).join(' ').trim();
+        if (entry) records.push(`${zone}: ${entry}`);
+      }
+    } catch {
+      // NXDOMAIN / NODATA is normal for most consumer numbers
+    }
+  }
+  return Array.from(new Set(records)).slice(0, 6);
+}
+
+async function searchRedditPublic(query: string, limit = 6): Promise<RawWebHit[]> {
+  const json = await fetchJsonSafe(
+    `https://www.reddit.com/search.json?q=${encodeURIComponent(query)}&limit=${limit}&sort=relevance`,
+    undefined,
+    5_000,
+  );
+  const children = (json as { data?: { children?: Array<{ data?: Record<string, unknown> }> } } | null)?.data?.children;
+  if (!Array.isArray(children)) return [];
+  const out: RawWebHit[] = [];
+  for (const item of children) {
+    const d = item?.data;
+    if (!d) continue;
+    const permalink = typeof d.permalink === 'string' ? `https://www.reddit.com${d.permalink}` : '';
+    const title = typeof d.title === 'string' ? d.title.trim() : '';
+    const selftext = typeof d.selftext === 'string' ? d.selftext.trim() : '';
+    if (!permalink || !title) continue;
+    out.push({
+      title: title.slice(0, 160),
+      url: permalink,
+      domain: 'reddit.com',
+      snippet: selftext.slice(0, 240) || `r/${String(d.subreddit || 'reddit')}`,
+      source: 'reddit',
+      platform: 'Reddit',
+      category: 'social',
+    });
+  }
+  return out;
+}
+
+async function searchOsmBusinessPhone(e164: string, national: string): Promise<OsmBusinessMatch[]> {
+  // Use last 9 digits regex (ignoring spaces/dashes) to match OSM phone / contact:phone tags
+  const tail = (national.length >= 7 ? national : e164.replace(/\D/g, '')).slice(-9);
+  if (tail.length < 7) return [];
+  const flexPattern = tail.split('').join('[- .()]*');
+  const overpassQuery = `[out:json][timeout:5];(node["phone"~"${flexPattern}"];node["contact:phone"~"${flexPattern}"];way["phone"~"${flexPattern}"];);out center 5;`;
+  const json = await fetchJsonSafe(
+    'https://overpass-api.de/api/interpreter',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `data=${encodeURIComponent(overpassQuery)}`,
+    },
+    5_500,
+  );
+  return parseOsmOverpassPhoneResponse(json);
 }
 
 async function searchBingRss(query: string, limit = 10): Promise<RawWebHit[]> {
@@ -353,16 +441,34 @@ export class PhoneIntelProvider extends BaseProvider {
     const qMessengers = `(${coreOr}) (site:t.me OR site:telegram.me OR site:tgstat.ru OR site:tgstat.com OR site:wa.me OR site:viber.com OR site:chat.whatsapp.com)`;
     const qClassifieds = `(${coreOr}) (site:olx.ua OR site:olx.pl OR site:olx.kz OR site:avito.ru OR site:auto.ria.com OR site:prom.ua OR site:work.ua OR site:hh.ru OR site:github.com)`;
     const qReputation = `(${coreOr}) (site:getcontact.com OR site:truecaller.com OR site:sync.me OR site:telefonnyjdovidnyk.com.ua OR site:kto-zvonil.com OR site:neberitrubku.ru OR site:shouldianswer.com OR site:who-called.co.uk)`;
+    const qBurner = `("${e164}" OR "${digits}") (site:receive-smss.com OR site:sms24.me OR site:quackr.io OR site:temp-number.org OR site:freephonenum.com OR site:onlinesim.io OR site:anonymsms.com OR site:smstome.com)`;
     const qGeneral = coreOr;
 
-    // Run live Telegram probe + 5 parallel OSINT web/social sweeps
-    const [tgHtml, socialBing, socialDdg, msgBing, classBing, repBing, genBing, genDdg] = await Promise.all([
+    // Run live Telegram probe + ENUM DNS + OSM Business Geo + Reddit JSON + multi-network OSINT sweeps in parallel
+    const [
+      tgHtml,
+      enumRecords,
+      osmMatches,
+      redditHits,
+      socialBing,
+      socialDdg,
+      msgBing,
+      classBing,
+      repBing,
+      burnerBing,
+      genBing,
+      genDdg,
+    ] = await Promise.all([
       fetchTextSafe(`https://t.me/+${digits}`, 5_500),
+      lookupEnumRecords(digits),
+      searchOsmBusinessPhone(e164, national),
+      searchRedditPublic(`"${e164}" OR "${digits}"`, 6),
       searchBingRss(qSocial, 10),
       searchDuckDuckGoHtml(qSocial, 8),
       searchBingRss(qMessengers, 8),
       searchBingRss(qClassifieds, 8),
       searchBingRss(qReputation, 8),
+      searchBingRss(qBurner, 5),
       searchBingRss(qGeneral, 10),
       searchDuckDuckGoHtml(qGeneral, 8),
     ]);
@@ -372,7 +478,17 @@ export class PhoneIntelProvider extends BaseProvider {
     // Deduplicate & verify all discovered URLs
     const seenUrls = new Set<string>();
     const allHits: RawWebHit[] = [];
-    for (const hit of [...socialBing, ...socialDdg, ...msgBing, ...classBing, ...repBing, ...genBing, ...genDdg]) {
+    for (const hit of [
+      ...socialBing,
+      ...socialDdg,
+      ...msgBing,
+      ...classBing,
+      ...repBing,
+      ...burnerBing,
+      ...redditHits,
+      ...genBing,
+      ...genDdg,
+    ]) {
       const key = hit.url.replace(/\/+$/, '').toLowerCase();
       if (seenUrls.has(key)) continue;
       // Verify that the result actually mentions the phone digits (prevents unrelated search noise)
@@ -413,6 +529,9 @@ export class PhoneIntelProvider extends BaseProvider {
     }
 
     const callerIdHits = allHits.filter((h) => h.category === 'caller_id');
+    const disposableSmsHits = allHits.filter((h) => h.category === 'disposable_sms');
+    const isDisposableSms = disposableSmsHits.length > 0;
+    const primaryOsm = osmMatches[0];
     const webMentions = allHits.slice(0, 24).map((h) => ({
       title: h.title,
       url: h.url,
@@ -545,6 +664,30 @@ export class PhoneIntelProvider extends BaseProvider {
         description: `Number ${e164} appears in ${callerIdHits.length} Caller ID / anti-spam lookup listing(s)`,
       });
     }
+    if (isDisposableSms) {
+      riskSignals.push({
+        type: 'disposable_sms_number',
+        severity: 'MEDIUM',
+        score: 6,
+        description: `Number ${e164} is listed on public disposable/temporary SMS receiver site(s): ${disposableSmsHits.map((h) => h.domain).slice(0, 3).join(', ')}`,
+      });
+    }
+    if (enumRecords.length > 0) {
+      riskSignals.push({
+        type: 'enum_sip_mapped',
+        severity: 'INFO',
+        score: 2,
+        description: `Public ENUM DNS (e164.arpa/org) NAPTR records found: ${enumRecords[0]}`,
+      });
+    }
+    if (primaryOsm) {
+      riskSignals.push({
+        type: 'osm_business_phone',
+        severity: 'INFO',
+        score: 2,
+        description: `Number linked on OpenStreetMap to "${primaryOsm.name}"${primaryOsm.address ? ` (${primaryOsm.address})` : ''}`,
+      });
+    }
     if (carrierInfo.lineType === 'VOIP') {
       riskSignals.push({
         type: 'voip_number',
@@ -595,6 +738,30 @@ export class PhoneIntelProvider extends BaseProvider {
         confidence: 0.7,
       });
     }
+    if (primaryOsm) {
+      relatedEntities.push({
+        kind: EntityKind.COMPANY,
+        value: primaryOsm.name,
+        relation: 'osm_business_phone',
+        confidence: 0.88,
+      });
+      if (primaryOsm.website && /^https?:\/\//i.test(primaryOsm.website)) {
+        relatedEntities.push({
+          kind: EntityKind.URL,
+          value: primaryOsm.website,
+          relation: 'osm_business_website',
+          confidence: 0.85,
+        });
+      }
+      if (primaryOsm.email) {
+        relatedEntities.push({
+          kind: EntityKind.EMAIL,
+          value: primaryOsm.email.toLowerCase(),
+          relation: 'osm_business_email',
+          confidence: 0.85,
+        });
+      }
+    }
 
     return {
       data: {
@@ -620,6 +787,11 @@ export class PhoneIntelProvider extends BaseProvider {
         found_platforms: foundPlatforms,
         social_hits_count: socialProfiles.length,
         caller_id_hits_count: callerIdHits.length,
+        is_disposable_sms: isDisposableSms,
+        ...(disposableSmsHits.length > 0 ? { disposable_sms_sources: disposableSmsHits.map((h) => h.url).slice(0, 5) } : {}),
+        ...(enumRecords.length > 0 ? { enum_records: enumRecords } : {}),
+        ...(osmMatches.length > 0 ? { osm_businesses: osmMatches } : {}),
+        ...(primaryOsm ? { latitude: primaryOsm.lat, longitude: primaryOsm.lon, organization_name: primaryOsm.name } : {}),
         web_mentions: webMentions,
         discovered_usernames: extracted.usernames,
         discovered_emails: extracted.emails,
