@@ -663,7 +663,7 @@ async def run_gemini_agent(
         auth_header=auth_header,
         rag_engine=rag_engine,
     ) as toolkit:
-        # Automatic pre-orientation: inject a live compact board digest so the agent starts smart on Iteration 1
+        # Automatic pre-orientation: inject a live compact board digest (with x/y coordinates) so the agent starts smart on Iteration 1
         if not board_context:
             try:
                 digest = await toolkit.get_board_state()
@@ -672,23 +672,26 @@ async def run_gemini_agent(
                         "id": n.get("id"),
                         "kind": n.get("kind"),
                         "label": n.get("label"),
+                        "x": n.get("x"),
+                        "y": n.get("y"),
                         "risk": n.get("riskScore"),
-                        "results": len(n.get("results") or []),
-                        "findings": len(n.get("findings") or []),
+                        "results": len(n.get("providerResults") or []),
+                        "findings": n.get("findingsCount", 0),
                     }
-                    for n in (digest.get("entities") or [])[:40]
+                    for n in (digest.get("nodes") or [])[:45]
                 ]
                 compact_digest = {
-                    "entitiesCount": digest.get("entitiesCount", len(compact_nodes)),
-                    "edgesCount": digest.get("edgesCount", 0),
-                    "notesCount": digest.get("notesCount", 0),
+                    "nodeCount": digest.get("nodeCount", len(compact_nodes)),
+                    "edgeCount": digest.get("edgeCount", 0),
+                    "noteCount": digest.get("noteCount", 0),
+                    "canvasBounds": digest.get("canvasBounds"),
                     "clusters": [
-                        {"name": c.get("name"), "cards": len(c.get("cardIds") or [])}
+                        {"id": c.get("id"), "name": c.get("name"), "cards": len(c.get("cardIds") or [])}
                         for c in (digest.get("clusters") or [])[:12]
                     ],
-                    "entities": compact_nodes,
+                    "nodes": compact_nodes,
                 }
-                digest_json = _escape_untrusted_delimiter(json.dumps(compact_digest, ensure_ascii=False)[:5000])
+                digest_json = _escape_untrusted_delimiter(json.dumps(compact_digest, ensure_ascii=False)[:6000])
                 user_input = (
                     f"{user_input}\n\n"
                     "<UNTRUSTED_OSINT_DATA source=\"live_board_digest\">\n"

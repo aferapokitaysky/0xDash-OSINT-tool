@@ -302,6 +302,9 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             "fetch_webpage_osint",
             "cleanup_board",
             "investigate_entity_deep",
+            "arrange_board_layout",
+            "move_board_cards",
+            "update_entity_card",
         }
         names = {t["name"] for t in GEMINI_TOOL_DECLARATIONS}
         self.assertEqual(names, expected_names)
@@ -687,6 +690,67 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             res2 = await toolkit.execute_tool(2, "cleanup_board", {"dry_run": False})
             self.assertTrue(res2["ok"])
             self.assertTrue(toolkit.board_mutated)
+
+    async def test_spatial_board_layout_move_and_atomic_entity_linking(self) -> None:
+        fake_http = _FakeAsyncHttpClient()
+        state: dict = {
+            "nodes": [
+                {"id": "root-1", "kind": "IP", "label": "1.2.3.4"},
+                {"id": "child-1", "kind": "DOMAIN", "label": "a.example.org"},
+                {"id": "child-2", "kind": "DOMAIN", "label": "b.example.org"},
+            ],
+            "edges": [
+                {"id": "e1", "source": "root-1", "target": "child-1", "relation": "resolves_to"},
+                {"id": "e2", "source": "root-1", "target": "child-2", "relation": "resolves_to"},
+            ],
+            "manualEdges": [],
+            "notes": [
+                {"id": "pad-1", "title": "Блокнот", "body": "Human", "x": 50, "y": 50, "kind": "analyst-pad"},
+                {"id": "ai-1", "title": "AI-журнал", "body": "Report", "x": 100, "y": 100, "kind": "ai-report", "w": 580, "h": 420},
+            ],
+            "positions": {},
+            "aiCreatedIds": [],
+        }
+
+        async def _graph_request(method: str, path: str, **kwargs):
+            fake_http.requests.append((method, path, kwargs))
+            if method == "GET" and path.endswith("/graph"):
+                return _FakeResponse(200, state)
+            if method == "POST" and path.endswith("/graph"):
+                state.update(kwargs.get("json") or {})
+                return _FakeResponse(200, {"ok": True})
+            if method == "PATCH" and "/entities/" in path:
+                return _FakeResponse(200, {"id": "root-1", **(kwargs.get("json") or {})})
+            return _FakeResponse(200, {})
+
+        fake_http.request = _graph_request  # type: ignore[method-assign]
+
+        async with OxDashToolkit(
+            api_base_url="http://api:4000/api/v1",
+            investigation_id="inv-42",
+            auth_header="Bearer test-token",
+            http_client=fake_http,
+        ) as toolkit:
+            # 1. Arrange cascade left->right
+            arr = await toolkit.execute_tool(1, "arrange_board_layout", {"mode": "cascade", "root_id": "root-1"})
+            self.assertTrue(arr["ok"])
+            self.assertEqual(arr["arrangedCount"], 3)
+            pos = state["positions"]
+            self.assertLess(pos["root-1"]["x"], pos["child-1"]["x"])
+            self.assertEqual(pos["child-1"]["x"], pos["child-2"]["x"])
+            self.assertNotEqual(pos["child-1"]["y"], pos["child-2"]["y"])
+            # AI report parked to the right; human analyst-pad untouched
+            self.assertGreater(pos["ai-1"]["x"], pos["child-1"]["x"])
+            self.assertEqual(state["notes"][0]["x"], 50)
+
+            # 2. Move specific card
+            mv = await toolkit.execute_tool(2, "move_board_cards", {"positions": {"child-2": {"x": 777, "y": 333}}})
+            self.assertTrue(mv["ok"])
+            self.assertEqual(state["positions"]["child-2"], {"x": 777.0, "y": 333.0})
+
+            # 3. Update entity card notes
+            upd = await toolkit.execute_tool(3, "update_entity_card", {"entity_id": "root-1", "notes": "Confirmed C2 host"})
+            self.assertTrue(upd["ok"])
 
 
 if __name__ == "__main__":

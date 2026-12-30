@@ -64,6 +64,9 @@ MUTATING_TOOLS = {
     "add_wallet_transaction_to_graph",
     "run_osint_playbook",
     "run_pivot_scan",
+    "arrange_board_layout",
+    "move_board_cards",
+    "update_entity_card",
 }
 
 VALID_CARD_COLORS = {"none", "red", "amber", "emerald", "blue", "violet"}
@@ -117,8 +120,9 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "type": "function",
         "name": "add_entity_to_board",
         "description": (
-            "Add a newly discovered IOC or entity directly to the current investigation board. "
-            "Returns the created/attached entity ID so you can enrich or link it."
+            "Add a newly discovered IOC or entity directly to the current investigation board with smart visual placement. "
+            "Optionally link it to an existing `parent_id` with `relation` (auto-places neatly beside the parent!), "
+            "set custom `(x, y)` coordinates, and tag `color` and `confidence` in a single atomic step."
         ),
         "parameters": {
             "type": "object",
@@ -135,6 +139,33 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 "notes": {
                     "type": "string",
                     "description": "Optional analyst context explaining why this entity was added.",
+                },
+                "parent_id": {
+                    "type": "string",
+                    "description": "Optional existing board card ID to connect from and place neatly beside.",
+                },
+                "relation": {
+                    "type": "string",
+                    "description": "Optional edge label when parent_id is given (e.g., 'resolves_to', 'owns_profile', 'linked_email', 'sends_to').",
+                },
+                "x": {
+                    "type": "number",
+                    "description": "Optional explicit canvas X coordinate.",
+                },
+                "y": {
+                    "type": "number",
+                    "description": "Optional explicit canvas Y coordinate.",
+                },
+                "color": {
+                    "type": "string",
+                    "enum": sorted(VALID_CARD_COLORS),
+                    "description": "Optional accent color: 'red' (malicious/breach), 'amber' (suspicious), 'emerald' (verified), 'blue' (infra/exchange), 'violet' (key actor).",
+                },
+                "confidence": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "Optional 0-100 confidence score badge.",
                 },
             },
             "required": ["kind", "value"],
@@ -586,6 +617,78 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
             "required": ["entity_id"],
         },
     },
+    {
+        "type": "function",
+        "name": "arrange_board_layout",
+        "description": (
+            "Automatically arrange all entity cards on the whiteboard into a clean, collision-free visual diagram "
+            "('cascade' left-to-right tree, 'tree-down' top-to-bottom hierarchy, 'radial' hub rings, or 'cluster' grouped zones), "
+            "keeping the AI Journal parked cleanly to the right and never disturbing the human analyst's personal pad."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "type": "string",
+                    "enum": ["cascade", "tree-down", "radial", "cluster"],
+                    "description": "Visual layout algorithm. Default 'cascade' (main block left, branches stacked cleanly right).",
+                },
+                "root_id": {
+                    "type": "string",
+                    "description": "Optional entity ID to use as the primary root/center of the diagram.",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "move_board_cards",
+        "description": (
+            "Explicitly set exact (x, y) canvas coordinates for one or more cards (entities, notes, or maps) "
+            "to build custom visual zones, timelines, or side-by-side comparisons."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "positions": {
+                    "type": "object",
+                    "description": "Map of card_id -> {x: number, y: number}, e.g. {'ent-1': {'x': 120, 'y': 200}}.",
+                },
+            },
+            "required": ["positions"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "update_entity_card",
+        "description": (
+            "Update an existing entity card's value, kind, or case-scoped analyst notes on the whiteboard."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "entity_id": {
+                    "type": "string",
+                    "description": "UUID of the entity card to update.",
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Optional corrected/normalized value.",
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": sorted(VALID_ENTITY_KINDS),
+                    "description": "Optional corrected entity kind.",
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Optional case-scoped analyst notes attached to this card.",
+                },
+            },
+            "required": ["entity_id"],
+        },
+    },
 ]
 
 
@@ -923,18 +1026,31 @@ class OxDashToolkit:
         edges = graph.get("edges") if isinstance(graph.get("edges"), list) else []
         manual_edges = graph.get("manualEdges") if isinstance(graph.get("manualEdges"), list) else []
         notes = graph.get("notes") if isinstance(graph.get("notes"), list) else []
+        positions = graph.get("positions") if isinstance(graph.get("positions"), dict) else {}
 
         summarized_nodes: list[dict[str, Any]] = []
+        xs: list[float] = []
+        ys: list[float] = []
         for node in nodes[:60]:
             if not isinstance(node, dict):
                 continue
+            nid = node.get("id")
+            pos = positions.get(nid) if isinstance(nid, str) and isinstance(positions.get(nid), dict) else {}
+            nx = pos.get("x") if isinstance(pos.get("x"), (int, float)) else None
+            ny = pos.get("y") if isinstance(pos.get("y"), (int, float)) else None
+            if nx is not None:
+                xs.append(float(nx))
+            if ny is not None:
+                ys.append(float(ny))
             findings = node.get("findings") if isinstance(node.get("findings"), list) else []
             results = node.get("results") if isinstance(node.get("results"), list) else []
             summarized_nodes.append(
                 {
-                    "id": node.get("id"),
+                    "id": nid,
                     "label": node.get("label"),
                     "kind": node.get("kind"),
+                    "x": nx,
+                    "y": ny,
                     "riskScore": node.get("riskScore", 0),
                     "notes": node.get("notes"),
                     "findingsCount": len(findings),
@@ -973,6 +1089,11 @@ class OxDashToolkit:
             "edgeCount": len(edges) + len(manual_edges),
             "noteCount": len(notes),
             "clusterCount": len(clusters),
+            "canvasBounds": (
+                {"minX": round(min(xs), 1), "minY": round(min(ys), 1), "maxX": round(max(xs), 1), "maxY": round(max(ys), 1)}
+                if xs and ys
+                else None
+            ),
             "nodes": summarized_nodes,
             "edges": edges[:120],
             "manualEdges": manual_edges[:120],
@@ -1009,7 +1130,18 @@ class OxDashToolkit:
                     data["positions"] = positions
         await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=data)
 
-    async def add_entity_to_board(self, kind: str, value: str, notes: str = "") -> dict[str, Any]:
+    async def add_entity_to_board(
+        self,
+        kind: str,
+        value: str,
+        notes: str = "",
+        parent_id: str | None = None,
+        relation: str | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        color: str | None = None,
+        confidence: int | None = None,
+    ) -> dict[str, Any]:
         norm_kind = str(kind or "").strip().upper()
         if norm_kind not in VALID_ENTITY_KINDS:
             raise ValueError(f"Unsupported entity kind '{kind}'. Allowed: {sorted(VALID_ENTITY_KINDS)}")
@@ -1028,16 +1160,80 @@ class OxDashToolkit:
         )
         self.board_mutated = True
         entity = created.get("entity") if isinstance(created, dict) and isinstance(created.get("entity"), dict) else created
-        ent_id = entity.get("id") if isinstance(entity, dict) else None
+        ent_id = str(entity.get("id")) if isinstance(entity, dict) and entity.get("id") else None
+
+        placed_pos: dict[str, float] | None = None
+        linked_edge: dict[str, Any] | None = None
         if ent_id:
-            await self._mark_ai_created([str(ent_id)], assign_positions=True)
+            graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+            data = _extract_persistable_graph_data(graph if isinstance(graph, dict) else {})
+            positions = dict(data.get("positions") or {}) if isinstance(data.get("positions"), dict) else {}
+
+            if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+                placed_pos = {"x": round(float(x), 1), "y": round(float(y), 1)}
+                positions[ent_id] = placed_pos
+            elif ent_id not in positions:
+                anchor: tuple[float, float] | None = None
+                clean_parent = str(parent_id or "").strip()
+                if clean_parent and isinstance(positions.get(clean_parent), dict):
+                    ppos = positions[clean_parent]
+                    if isinstance(ppos.get("x"), (int, float)) and isinstance(ppos.get("y"), (int, float)):
+                        anchor = (float(ppos["x"]) + 360.0, float(ppos["y"]))
+                px, py = compute_free_note_position(data, card_w=260.0, card_h=124.0, padding=40.0, anchor=anchor)
+                placed_pos = {"x": px, "y": py}
+                positions[ent_id] = placed_pos
+            else:
+                placed_pos = positions[ent_id]
+
+            data["positions"] = positions
+
+            clean_parent = str(parent_id or "").strip()
+            if clean_parent and clean_parent != ent_id:
+                clean_rel = str(relation or "linked").strip()[:80] or "linked"
+                manual_edges = list(data.get("manualEdges") or []) if isinstance(data.get("manualEdges"), list) else []
+                exists = any(
+                    isinstance(e, dict)
+                    and e.get("source") == clean_parent
+                    and e.get("target") == ent_id
+                    and str(e.get("relation") or "").lower() == clean_rel.lower()
+                    for e in manual_edges
+                )
+                if not exists:
+                    linked_edge = {
+                        "id": f"m-{clean_parent}-{ent_id}-{uuid.uuid4().hex[:6]}",
+                        "source": clean_parent,
+                        "target": ent_id,
+                        "relation": clean_rel,
+                        "sourceName": "ai-copilot",
+                    }
+                    manual_edges.append(linked_edge)
+                    data["manualEdges"] = manual_edges
+
+            if color and str(color).strip().lower() in VALID_CARD_COLORS:
+                norm_color = str(color).strip().lower()
+                card_colors = dict(data.get("cardColors") or {}) if isinstance(data.get("cardColors"), dict) else {}
+                if norm_color == "none":
+                    card_colors.pop(ent_id, None)
+                else:
+                    card_colors[ent_id] = norm_color
+                data["cardColors"] = card_colors
+
+            if isinstance(confidence, (int, float)):
+                card_conf = dict(data.get("cardConfidence") or {}) if isinstance(data.get("cardConfidence"), dict) else {}
+                card_conf[ent_id] = max(0, min(100, int(round(confidence))))
+                data["cardConfidence"] = card_conf
+
+            await self._mark_ai_created([ent_id], data)
+            await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=data)
+
         return {
             "ok": True,
             "entityId": ent_id,
             "kind": norm_kind,
             "value": clean_value,
+            "position": placed_pos,
+            "edge": linked_edge,
             "aiMarked": True,
-            "raw": created,
         }
 
     async def run_osint_enrichment(
@@ -1819,6 +2015,296 @@ class OxDashToolkit:
             "dossier": updated,
         }
 
+    async def arrange_board_layout(
+        self,
+        mode: str = "cascade",
+        root_id: str | None = None,
+    ) -> dict[str, Any]:
+        clean_mode = str(mode or "cascade").strip().lower()
+        if clean_mode not in {"cascade", "tree-down", "radial", "cluster"}:
+            clean_mode = "cascade"
+
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        if not isinstance(graph, dict):
+            raise ValueError("Could not load investigation graph")
+        persistable = _extract_persistable_graph_data(graph)
+
+        nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict) and isinstance(n.get("id"), str)]
+        hidden = set(persistable.get("hiddenIds") or [])
+        pinned = set(persistable.get("pinnedIds") or [])
+        visible_nodes = [n for n in nodes if n["id"] not in hidden]
+        if not visible_nodes:
+            return {"ok": True, "mode": clean_mode, "arrangedCount": 0}
+
+        node_ids = [n["id"] for n in visible_nodes]
+        node_set = set(node_ids)
+        raw_edges = [
+            e for e in [*(graph.get("edges") or []), *(persistable.get("manualEdges") or [])]
+            if isinstance(e, dict) and e.get("source") in node_set and e.get("target") in node_set and e.get("source") != e.get("target")
+        ]
+
+        outgoing: dict[str, list[str]] = {nid: [] for nid in node_ids}
+        undirected: dict[str, list[str]] = {nid: [] for nid in node_ids}
+        for e in raw_edges:
+            s, t = str(e["source"]), str(e["target"])
+            if t not in outgoing[s]:
+                outgoing[s].append(t)
+            if t not in undirected[s]:
+                undirected[s].append(t)
+            if s not in undirected[t]:
+                undirected[t].append(s)
+
+        positions = dict(persistable.get("positions") or {}) if isinstance(persistable.get("positions"), dict) else {}
+        card_w, card_h = 248.0, 118.0
+        col_gap_x, row_gap_y = 148.0, 128.0
+        node_gap_y, node_gap_x = 28.0, 30.0
+        start_x, cursor_y = 80.0, 80.0
+
+        # Split into connected components
+        unseen = set(node_ids)
+        components: list[list[str]] = []
+        while unseen:
+            seed = next(iter(unseen))
+            comp: list[str] = []
+            q = [seed]
+            unseen.remove(seed)
+            idx = 0
+            while idx < len(q):
+                cur = q[idx]
+                idx += 1
+                comp.append(cur)
+                for nb in undirected[cur]:
+                    if nb in unseen:
+                        unseen.remove(nb)
+                        q.append(nb)
+            components.append(comp)
+        components.sort(key=lambda c: (0 if (root_id and root_id in c) else 1, -len(c)))
+
+        new_positions: dict[str, dict[str, float]] = {}
+
+        if clean_mode == "radial":
+            import math
+            for comp in components:
+                root = root_id if (root_id and root_id in comp) else max(comp, key=lambda nid: len(undirected[nid]))
+                depth: dict[str, int] = {root: 0}
+                q = [root]
+                for cur in q:
+                    for nb in undirected[cur]:
+                        if nb not in depth:
+                            depth[nb] = depth[cur] + 1
+                            q.append(nb)
+                rings: dict[int, list[str]] = {}
+                for nid in comp:
+                    rings.setdefault(depth.get(nid, 1), []).append(nid)
+                cx, cy = 620.0, cursor_y + 420.0
+                new_positions[root] = {"x": round(cx - card_w / 2, 1), "y": round(cy - card_h / 2, 1)}
+                max_r = 0.0
+                for lvl, members in sorted(rings.items()):
+                    if lvl == 0:
+                        continue
+                    r = max(290.0 * lvl, (len(members) * (card_w + 48.0)) / (2.0 * math.pi))
+                    max_r = max(max_r, r)
+                    for i, nid in enumerate(members):
+                        angle = -math.pi / 2 + (2.0 * math.pi * i) / max(1, len(members))
+                        new_positions[nid] = {
+                            "x": round(cx + math.cos(angle) * r - card_w / 2, 1),
+                            "y": round(cy + math.sin(angle) * r - card_h / 2, 1),
+                        }
+                cursor_y = cy + max_r + 220.0
+        elif clean_mode == "cluster":
+            clusters = [c for c in (persistable.get("clusters") or []) if isinstance(c, dict)]
+            remaining = set(node_ids)
+            groups: list[list[str]] = []
+            for cl in clusters:
+                members = [cid for cid in (cl.get("cardIds") or []) if cid in remaining]
+                for cid in members:
+                    remaining.discard(cid)
+                if members:
+                    groups.append(members)
+            if remaining:
+                groups.append(sorted(remaining))
+            gx, gy = start_x, 80.0
+            for grp in groups:
+                cols = max(1, min(4, int(len(grp) ** 0.5 + 0.99)))
+                for i, nid in enumerate(grp):
+                    new_positions[nid] = {
+                        "x": round(gx + (i % cols) * (card_w + 40.0), 1),
+                        "y": round(gy + (i // cols) * (card_h + 36.0), 1),
+                    }
+                rows = (len(grp) + cols - 1) // cols
+                gy += rows * (card_h + 36.0) + 96.0
+        else:
+            # 'cascade' (left->right) or 'tree-down' (top->bottom) Reingold-Tilford style subtree allocation
+            for comp in components:
+                root = (
+                    root_id
+                    if (root_id and root_id in comp)
+                    else max(comp, key=lambda nid: len(undirected[nid]) * 10 + len(outgoing[nid]) * 3)
+                )
+                children: dict[str, list[str]] = {nid: [] for nid in comp}
+                depth: dict[str, int] = {root: 0}
+                visited = {root}
+                q = [root]
+                for parent in q:
+                    ordered = [*outgoing[parent], *[nb for nb in undirected[parent] if nb not in outgoing[parent]]]
+                    for nb in ordered:
+                        if nb not in visited:
+                            visited.add(nb)
+                            depth[nb] = depth[parent] + 1
+                            children[parent].append(nb)
+                            q.append(nb)
+
+                if clean_mode == "tree-down":
+                    sub_w: dict[str, float] = {}
+
+                    def _measure_w(nid: str) -> float:
+                        kids = children[nid]
+                        if not kids:
+                            sub_w[nid] = card_w
+                            return card_w
+                        tot = sum(_measure_w(k) for k in kids) + node_gap_x * (len(kids) - 1)
+                        sub_w[nid] = max(card_w, tot)
+                        return sub_w[nid]
+
+                    _measure_w(root)
+
+                    def _place_v(nid: str, left_x: float) -> None:
+                        band = sub_w[nid]
+                        d = depth[nid]
+                        new_positions[nid] = {
+                            "x": round(left_x + (band - card_w) / 2.0, 1),
+                            "y": round(cursor_y + d * (card_h + row_gap_y), 1),
+                        }
+                        kids = children[nid]
+                        if not kids:
+                            return
+                        tot = sum(sub_w[k] for k in kids) + node_gap_x * (len(kids) - 1)
+                        cx = left_x + (band - tot) / 2.0
+                        for k in kids:
+                            _place_v(k, cx)
+                            cx += sub_w[k] + node_gap_x
+
+                    _place_v(root, start_x)
+                    max_d = max(depth.values(), default=0)
+                    cursor_y += (max_d + 1) * (card_h + row_gap_y) + 80.0
+                else:
+                    sub_h: dict[str, float] = {}
+
+                    def _measure_h(nid: str) -> float:
+                        kids = children[nid]
+                        if not kids:
+                            sub_h[nid] = card_h
+                            return card_h
+                        tot = sum(_measure_h(k) for k in kids) + node_gap_y * (len(kids) - 1)
+                        sub_h[nid] = max(card_h, tot)
+                        return sub_h[nid]
+
+                    comp_h = _measure_h(root)
+
+                    def _place_h(nid: str, top_y: float) -> None:
+                        band = sub_h[nid]
+                        d = depth[nid]
+                        new_positions[nid] = {
+                            "x": round(start_x + d * (card_w + col_gap_x), 1),
+                            "y": round(top_y + (band - card_h) / 2.0, 1),
+                        }
+                        kids = children[nid]
+                        if not kids:
+                            return
+                        tot = sum(sub_h[k] for k in kids) + node_gap_y * (len(kids) - 1)
+                        cy = top_y + (band - tot) / 2.0
+                        for k in kids:
+                            _place_h(k, cy)
+                            cy += sub_h[k] + node_gap_y
+
+                    _place_h(root, cursor_y)
+                    cursor_y += comp_h + 96.0
+
+        # Apply computed positions (respecting pinned cards)
+        for nid, pos in new_positions.items():
+            if nid not in pinned:
+                positions[nid] = pos
+
+        # Park AI report journal cleanly to the right of the entity graph (never touching human analyst-pad!)
+        entity_right = max((positions[nid]["x"] + card_w for nid in node_ids if nid in positions), default=600.0)
+        entity_top = min((positions[nid]["y"] for nid in node_ids if nid in positions), default=80.0)
+        notes = list(persistable.get("notes") or []) if isinstance(persistable.get("notes"), list) else []
+        ai_note_y = entity_top
+        for idx, n in enumerate(notes):
+            if not isinstance(n, dict) or n.get("kind") == "analyst-pad":
+                continue
+            if n.get("kind") == "ai-report" and n.get("id") not in pinned:
+                nid = str(n["id"])
+                nx, ny = round(entity_right + 120.0, 1), round(ai_note_y, 1)
+                positions[nid] = {"x": nx, "y": ny}
+                notes[idx] = {**n, "x": nx, "y": ny}
+                ai_note_y += float(n.get("h") or 420.0) + 40.0
+
+        persistable["positions"] = positions
+        persistable["notes"] = notes
+        await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+        self.board_mutated = True
+        return {
+            "ok": True,
+            "mode": clean_mode,
+            "arrangedCount": len(new_positions),
+            "rootId": root_id,
+        }
+
+    async def move_board_cards(self, positions: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(positions, dict) or not positions:
+            raise ValueError("positions must be a non-empty object mapping card_id -> {x, y}")
+
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        if not isinstance(graph, dict):
+            raise ValueError("Could not load investigation graph")
+        persistable = _extract_persistable_graph_data(graph)
+        cur_pos = dict(persistable.get("positions") or {}) if isinstance(persistable.get("positions"), dict) else {}
+
+        moved: dict[str, dict[str, float]] = {}
+        for cid, coords in positions.items():
+            clean_id = str(cid).strip()
+            if not clean_id or not isinstance(coords, dict):
+                continue
+            cx, cy = coords.get("x"), coords.get("y")
+            if isinstance(cx, (int, float)) and isinstance(cy, (int, float)):
+                pos_obj = {"x": round(float(cx), 1), "y": round(float(cy), 1)}
+                cur_pos[clean_id] = pos_obj
+                moved[clean_id] = pos_obj
+
+        if not moved:
+            raise ValueError("No valid {x, y} coordinates provided")
+
+        persistable["positions"] = cur_pos
+        await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+        self.board_mutated = True
+        return {"ok": True, "movedCount": len(moved), "positions": moved}
+
+    async def update_entity_card(
+        self,
+        entity_id: str,
+        value: str | None = None,
+        kind: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        safe_eid = validate_safe_id(entity_id, "entity_id")
+        body: dict[str, Any] = {"investigationId": self.investigation_id}
+        if value is not None and str(value).strip():
+            body["value"] = str(value).strip()
+        if kind is not None:
+            norm_kind = str(kind).strip().upper()
+            if norm_kind not in VALID_ENTITY_KINDS:
+                raise ValueError(f"Unsupported entity kind '{kind}'")
+            body["kind"] = norm_kind
+        if notes is not None:
+            body["notes"] = str(notes).strip()[:4000]
+        if len(body) <= 1:
+            raise ValueError("Provide at least one field to update: value, kind, or notes")
+
+        updated = await self._request_json("PATCH", f"/entities/{safe_eid}", json=body)
+        self.board_mutated = True
+        return {"ok": True, "entity": updated}
+
     # ------------------------------------------------------------------
     # Dispatcher & action trace recorder
     # ------------------------------------------------------------------
@@ -1896,6 +2382,12 @@ class OxDashToolkit:
         if name == "investigate_entity_deep":
             provs = result.get("providersExecuted") or []
             return f"Deep OSINT sweep on {result.get('value') or arguments.get('entity_id')}: ran {len(provs)} providers, {result.get('findingsCount', 0)} findings"
+        if name == "arrange_board_layout":
+            return f"Arranged {result.get('arrangedCount', 0)} board cards in '{result.get('mode', 'cascade')}' layout"
+        if name == "move_board_cards":
+            return f"Moved {result.get('movedCount', 0)} card(s) to custom coordinates"
+        if name == "update_entity_card":
+            return f"Updated entity card {arguments.get('entity_id', '')}"
         return f"Executed {name}"
 
     async def execute_tool(
@@ -1932,6 +2424,9 @@ class OxDashToolkit:
             "fetch_webpage_osint": self.fetch_webpage_osint,
             "cleanup_board": self.cleanup_board,
             "investigate_entity_deep": self.investigate_entity_deep,
+            "arrange_board_layout": self.arrange_board_layout,
+            "move_board_cards": self.move_board_cards,
+            "update_entity_card": self.update_entity_card,
         }
 
         handler = dispatch.get(name)
