@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { safeHttpUrl } from '@/lib/utils';
-import { ENTITY_KIND_LABELS, groupProvidersIntoBlocks } from '@/lib/provider-blocks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -52,7 +51,6 @@ import {
   Eraser,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   EyeOff,
   MessageSquare,
   Signal,
@@ -60,7 +58,6 @@ import {
   Database,
   FileText,
   BookOpen,
-  Zap,
   GitBranch,
   History,
   Compass,
@@ -289,7 +286,6 @@ export function OsintWhiteboard({
   const [ctxConfidenceOpen, setCtxConfidenceOpen] = useState(false);
   const [ctxClusterOpen, setCtxClusterOpen] = useState(false);
   const [ctxQueriesOpen, setCtxQueriesOpen] = useState(false);
-  const [ctxCollapsedBlocks, setCtxCollapsedBlocks] = useState<Record<string, boolean>>({});
   const [clusterNameDraft, setClusterNameDraft] = useState('Кластер 1');
   const [clusterColorDraft, setClusterColorDraft] = useState(CLUSTER_COLORS[0]);
   const [iocModalOpen, setIocModalOpen] = useState(false);
@@ -3268,7 +3264,6 @@ export function OsintWhiteboard({
               const showSingleToolbar = primarySelectedId === node.id;
               const Icon = kindIcon(node.kind);
               const isEnriching = Boolean(enrichingIds[node.id]);
-              const isPivotBusy = pivotBusyId === node.id;
               const isPathNode = Boolean(highlightedPath?.nodeIds.includes(node.id));
               const isHub = hubMode && centrality.hubs.includes(node.id);
               const deg = centrality.degrees[node.id] ?? 0;
@@ -5101,7 +5096,7 @@ export function OsintWhiteboard({
               if (cr) setPan({ x: cr.width / 2 - wx * zoom, y: cr.height / 2 - wy * zoom });
             }}
             title="Миникарта (клик — перейти, M — скрыть)"
-            className="liquid-glass-pill absolute bottom-5 right-[76px] z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 sm:block"
+            className={`liquid-glass-pill absolute bottom-5 right-[64px] z-30 hidden cursor-pointer overflow-hidden rounded-xl p-1 ${aiModalOpen ? '2xl:block' : 'xl:block'}`}
             style={{ width: mw + 8, height: mh + 8 }}
           >
             <svg width={mw} height={mh} className="block rounded-lg bg-[#111113]/80">
@@ -5131,101 +5126,104 @@ export function OsintWhiteboard({
         );
       })()}
 
-      {/* Bottom-Left Compact Collapsible Filter + Reports Fold Toggle (aligned with bottom dock & minimap) */}
+      {/* Bottom-Left Compact Collapsible Filter + Reports Fold Toggle (upward popover so it never covers Bottom Dock) */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute bottom-5 left-4 z-30 hidden md:flex items-center gap-1.5 text-[11px]"
+        className={`absolute bottom-5 left-4 z-30 hidden items-center gap-1.5 text-[11px] ${aiModalOpen ? '2xl:flex' : 'lg:flex'}`}
       >
-        <div className="liquid-glass-pill flex items-center gap-1 rounded-full p-1">
-        <button
-          type="button"
-          onClick={() => setFilterBarOpen((v) => !v)}
-          title="Фильтр карточек на доске"
-          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition ${
-            filterBarOpen || kindFilter !== 'ALL'
-              ? 'bg-[#6c8cd5]/25 text-white font-medium'
-              : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
-          }`}
-        >
-          <Filter className="h-3 w-3 text-[#98aee2]" />
-          <span>
-            {kindFilter === 'ALL'
-              ? 'Фильтр'
-              : (
-                  {
-                    DOMAIN: 'Домены',
-                    IP: 'IP',
-                    USERNAME: 'Ники',
-                    CRYPTO_WALLET: 'Крипто',
-                    EMAIL: 'Email',
-                    RISK: 'Риски',
-                  } as const
-                )[kindFilter]}
-          </span>
-          {kindFilter !== 'ALL' && (
-            <span className="font-mono text-[9.5px] text-[#bacaee]">
-              {filterCounts[kindFilter] ?? 0}
-            </span>
+        <div className="relative flex items-center gap-1">
+          {filterBarOpen && (
+            <div className="liquid-glass-pill wb-select-pop absolute bottom-[calc(100%+8px)] left-0 z-50 flex flex-wrap items-center gap-1 rounded-2xl p-1.5 shadow-2xl w-[280px]">
+              {(
+                [
+                  ['ALL', 'Все'],
+                  ['DOMAIN', 'Домены'],
+                  ['IP', 'IP'],
+                  ['USERNAME', 'Ники'],
+                  ['CRYPTO_WALLET', 'Крипто'],
+                  ['EMAIL', 'Email'],
+                  ['RISK', 'Риски'],
+                ] as const
+              ).map(([key, label]) => {
+                const count = filterCounts[key] ?? 0;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      setKindFilter(key);
+                      setFilterBarOpen(false);
+                      if (key !== 'ALL') {
+                        pushNotification(
+                          count > 0
+                            ? `Фильтр «${label}»: найдено ${count} ${pluralRu(count, 'карточка', 'карточки', 'карточек')}`
+                            : `Фильтр «${label}»: ничего не найдено (0)`,
+                          count > 0 ? 'info' : 'error',
+                          2400,
+                        );
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
+                      kindFilter === key ? 'bg-[#6c8cd5] text-white font-medium' : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <span>{label}</span>
+                    {count > 0 && (
+                      <span className={`font-mono text-[9.5px] ${kindFilter === key ? 'text-white/90' : 'text-zinc-500'}`}>
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           )}
-        </button>
 
-        {kindFilter !== 'ALL' && !filterBarOpen && (
-          <button
-            type="button"
-            onClick={() => setKindFilter('ALL')}
-            title="Сбросить фильтр"
-            className="rounded-full p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        )}
+          <div className="liquid-glass-pill flex items-center gap-1 rounded-full p-1">
+            <button
+              type="button"
+              onClick={() => setFilterBarOpen((v) => !v)}
+              title="Фильтр карточек на доске"
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition ${
+                filterBarOpen || kindFilter !== 'ALL'
+                  ? 'bg-[#6c8cd5]/25 text-white font-medium'
+                  : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+              }`}
+            >
+              <Filter className="h-3 w-3 text-[#98aee2]" />
+              <span>
+                {kindFilter === 'ALL'
+                  ? 'Фильтр'
+                  : (
+                      {
+                        DOMAIN: 'Домены',
+                        IP: 'IP',
+                        USERNAME: 'Ники',
+                        CRYPTO_WALLET: 'Крипто',
+                        EMAIL: 'Email',
+                        RISK: 'Риски',
+                      } as const
+                    )[kindFilter]}
+              </span>
+              {kindFilter !== 'ALL' && (
+                <span className="font-mono text-[9.5px] text-[#bacaee]">
+                  {filterCounts[kindFilter] ?? 0}
+                </span>
+              )}
+            </button>
 
-        {filterBarOpen && (
-          <div className="flex items-center gap-0.5 pl-0.5">
-            {(
-              [
-                ['ALL', 'Все'],
-                ['DOMAIN', 'Домены'],
-                ['IP', 'IP'],
-                ['USERNAME', 'Ники'],
-                ['CRYPTO_WALLET', 'Крипто'],
-                ['EMAIL', 'Email'],
-                ['RISK', 'Риски'],
-              ] as const
-            ).map(([key, label]) => {
-              const count = filterCounts[key] ?? 0;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setKindFilter(key);
-                    setFilterBarOpen(false);
-                    if (key !== 'ALL') {
-                      pushNotification(
-                        count > 0
-                          ? `Фильтр «${label}»: найдено ${count} ${pluralRu(count, 'карточка', 'карточки', 'карточек')}`
-                          : `Фильтр «${label}»: ничего не найдено (0)`,
-                        count > 0 ? 'info' : 'error',
-                        2400,
-                      );
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
-                    kindFilter === key ? 'bg-[#6c8cd5] text-white font-medium' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
-                  }`}
-                >
-                  <span>{label}</span>
-                  {count > 0 && (
-                    <span className={`font-mono text-[9.5px] ${kindFilter === key ? 'text-white/90' : 'text-zinc-500'}`}>
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+            {kindFilter !== 'ALL' && !filterBarOpen && (
+              <button
+                type="button"
+                onClick={() => setKindFilter('ALL')}
+                title="Сбросить фильтр"
+                aria-label="Сбросить фильтр"
+                className="rounded-full p-1 text-zinc-400 transition hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
-        )}
         </div>
 
         {totalResultCount > 0 && !filterBarOpen && (
