@@ -1279,9 +1279,11 @@ function boxesOverlap(a: RectBox, b: RectBox, gapX: number, gapY = gapX): boolea
 
 /**
  * Finds the nearest collision-free coordinate starting from `desired`.
- * Supports `direction: 'vertical'` (stack top-to-bottom first, wrapping rightward),
- * `'vertical-left'` (stack top-to-bottom first, wrapping leftward — ideal for incoming
- * UTXO inputs placed to the left of a transaction), or `'horizontal'`.
+ * Supports:
+ * - `'vertical'` / `'vertical-left'`: stack top-to-bottom first, wrapping rightward or leftward
+ * - `'vertical-centered'` / `'vertical-left-centered'`: search symmetrically around `desired.y`
+ *   (0, +1, -1, +2, -2, ...) so fan-out Bezier arrows stay balanced above & below the parent
+ * - `'horizontal'`: fill left-to-right rows first
  */
 export function findFreeSpot(
   desired: { x: number; y: number },
@@ -1290,17 +1292,28 @@ export function findFreeSpot(
   occupied: RectBox[],
   gap = 36,
   maxPerLine = 4,
-  direction: 'vertical' | 'vertical-left' | 'horizontal' = 'vertical',
+  direction: 'vertical' | 'vertical-left' | 'vertical-centered' | 'vertical-left-centered' | 'horizontal' = 'vertical',
 ): { x: number; y: number } {
-  const gapX = Math.max(gap, 44);
+  const gapX = Math.max(gap, 48);
   const gapY = gap;
   const stepX = w + gapX;
   const stepY = h + gapY;
 
-  if (direction === 'vertical' || direction === 'vertical-left') {
-    const colSign = direction === 'vertical-left' ? -1 : 1;
+  if (direction === 'vertical' || direction === 'vertical-left' || direction === 'vertical-centered' || direction === 'vertical-left-centered') {
+    const colSign = direction === 'vertical-left' || direction === 'vertical-left-centered' ? -1 : 1;
+    const isCentered = direction === 'vertical-centered' || direction === 'vertical-left-centered';
+    const rowOffsets: number[] = [];
+    if (isCentered) {
+      rowOffsets.push(0);
+      for (let r = 1; r <= maxPerLine; r++) {
+        rowOffsets.push(r, -r);
+      }
+    } else {
+      for (let r = 0; r < maxPerLine; r++) rowOffsets.push(r);
+    }
+
     for (let col = 0; col < 16; col++) {
-      for (let row = 0; row < maxPerLine; row++) {
+      for (const row of rowOffsets) {
         const candidate: RectBox = {
           x: Math.round(desired.x + colSign * col * stepX),
           y: Math.round(desired.y + row * stepY),
@@ -1358,7 +1371,8 @@ function estimateNoteCardSize(note: {
 /**
  * Preserves all user-saved / tidied card positions while placing any newly arrived
  * entities (including multi-hop crypto traces and UTXO input->tx->output graphs),
- * OSINT result cards, maps, and notes near their parent/neighbor anchor with guaranteed zero overlaps.
+ * OSINT result cards, maps, and notes in symmetric centered fan-out columns beside
+ * their parent/neighbor anchor with generous horizontal gutters for smooth Bezier arrows.
  */
 export function resolvePositionsWithoutOverlap(params: {
   savedPositions: Record<string, { x: number; y: number }>;
@@ -1413,43 +1427,70 @@ export function resolvePositionsWithoutOverlap(params: {
     }
   }
 
-  // 2. Place NEW entity nodes via BFS from already-positioned anchors:
-  //    - Outgoing neighbors (anchor -> newNode, e.g. wallet -> tx or tx -> output) go to the RIGHT
-  //    - Incoming neighbors (newNode -> anchor, e.g. tx -> wallet or input -> tx) go to the LEFT
-  //    Multi-wave BFS ensures `input -> tx -> output` chains lay out cleanly left-to-right regardless of node array order.
+  // 2. Place NEW entity nodes via wave-batched BFS with symmetric vertical fan-out centering:
+  //    - Wide 148px horizontal gutter gives smooth S-curve Bezier arrows + edge labels room to breathe
+  //    - Outgoing siblings (anchor -> children) fan symmetrically around anchor's vertical center to the RIGHT
+  //    - Incoming siblings (parents -> anchor, e.g. UTXO inputs -> tx) fan symmetrically to the LEFT
   const unplaced = new Set(params.nodes.filter((n) => !hidden.has(n.id) && !out[n.id]).map((n) => n.id));
-  const COL_GAP = 96;
-  const ROW_GAP = 30;
+  const BEZIER_GUTTER_X = 148;
+  const ROW_GAP = 32;
 
   let progressed = true;
   while (progressed && unplaced.size > 0) {
     progressed = false;
+    const outGroups = new Map<string, string[]>();
+    const inGroups = new Map<string, string[]>();
+
     for (const id of Array.from(unplaced)) {
-      const node = nodeById.get(id);
-      if (!node) {
-        unplaced.delete(id);
+      const outEdge = params.edges.find((e) => e.target === id && out[e.source]);
+      if (outEdge) {
+        const list = outGroups.get(outEdge.source) ?? [];
+        list.push(id);
+        outGroups.set(outEdge.source, list);
         continue;
       }
-      const h = estimateEntityCardHeight(node.kind);
-      const outEdge = params.edges.find((e) => e.target === id && out[e.source]);
-      const inEdge = !outEdge ? params.edges.find((e) => e.source === id && out[e.target]) : undefined;
-
-      if (outEdge) {
-        const anchor = out[outEdge.source];
-        const desired = { x: anchor.x + CARD_DIMS.entity.w + COL_GAP, y: anchor.y };
-        const spot = findFreeSpot(desired, CARD_DIMS.entity.w, h, occupied, ROW_GAP, 8, 'vertical');
-        register(id, spot, CARD_DIMS.entity.w, h);
-        unplaced.delete(id);
-        progressed = true;
-      } else if (inEdge) {
-        const anchor = out[inEdge.target];
-        const desired = { x: anchor.x - CARD_DIMS.entity.w - COL_GAP, y: anchor.y };
-        const spot = findFreeSpot(desired, CARD_DIMS.entity.w, h, occupied, ROW_GAP, 8, 'vertical-left');
-        register(id, spot, CARD_DIMS.entity.w, h);
-        unplaced.delete(id);
-        progressed = true;
+      const inEdge = params.edges.find((e) => e.source === id && out[e.target]);
+      if (inEdge) {
+        const list = inGroups.get(inEdge.target) ?? [];
+        list.push(id);
+        inGroups.set(inEdge.target, list);
       }
     }
+
+    const placeFanGroup = (anchorId: string, childIds: string[], side: 'right' | 'left') => {
+      const anchor = out[anchorId];
+      if (!anchor || childIds.length === 0) return;
+      const anchorNode = nodeById.get(anchorId);
+      const anchorH = anchorNode ? estimateEntityCardHeight(anchorNode.kind) : CARD_DIMS.entity.h;
+      const anchorCenterY = anchor.y + anchorH / 2;
+
+      const sorted = childIds
+        .slice()
+        .sort((a, b) => {
+          const ka = nodeById.get(a)?.kind ?? '';
+          const kb = nodeById.get(b)?.kind ?? '';
+          return ka.localeCompare(kb) || a.localeCompare(b);
+        });
+      const heights = sorted.map((cid) => estimateEntityCardHeight(nodeById.get(cid)?.kind ?? ''));
+      const totalH = heights.reduce((sum, h) => sum + h, 0) + Math.max(0, sorted.length - 1) * ROW_GAP;
+      const targetX = side === 'right'
+        ? anchor.x + CARD_DIMS.entity.w + BEZIER_GUTTER_X
+        : anchor.x - CARD_DIMS.entity.w - BEZIER_GUTTER_X;
+      const dir = side === 'right' ? 'vertical-centered' : 'vertical-left-centered';
+
+      let cursorY = Math.round(anchorCenterY - totalH / 2);
+      sorted.forEach((cid, idx) => {
+        const h = heights[idx];
+        const spot = findFreeSpot({ x: targetX, y: cursorY }, CARD_DIMS.entity.w, h, occupied, ROW_GAP, 8, dir);
+        register(cid, spot, CARD_DIMS.entity.w, h);
+        unplaced.delete(cid);
+        cursorY = spot.y + h + ROW_GAP;
+        progressed = true;
+      });
+    };
+
+    outGroups.forEach((childIds, anchorId) => placeFanGroup(anchorId, childIds, 'right'));
+    inGroups.forEach((childIds, anchorId) => placeFanGroup(anchorId, childIds, 'left'));
   }
 
   // Remaining disconnected new entities (not linked to any already-placed anchor)
@@ -1462,7 +1503,7 @@ export function resolvePositionsWithoutOverlap(params: {
     register(id, spot, CARD_DIMS.entity.w, h);
   }
 
-  // 3. Place NEW result cards stacked cleanly vertically beside/below their parent entity
+  // 3. Place NEW result cards stacked cleanly beside/below their parent entity with Bezier clearance
   for (const r of params.resultCards) {
     if (hidden.has(r.id) || out[r.id]) continue;
     const existingSibling = params.resultCards.find((other) => other.entityId === r.entityId && out[other.id]);
@@ -1474,8 +1515,8 @@ export function resolvePositionsWithoutOverlap(params: {
       ? { x: out[existingSibling.id].x, y: out[existingSibling.id].y }
       : parentPos
         ? hasChildEntities
-          ? { x: parentPos.x, y: parentPos.y + parentH + 52 }
-          : { x: parentPos.x + CARD_DIMS.entity.w + 88, y: Math.max(40, parentPos.y - 60) }
+          ? { x: parentPos.x, y: parentPos.y + parentH + 64 }
+          : { x: parentPos.x + CARD_DIMS.entity.w + 132, y: Math.round(parentPos.y + parentH / 2 - CARD_DIMS.result.h / 2) }
         : (fallback[r.id] ?? { x: 440, y: 80 });
     const spot = findFreeSpot(
       desired,
@@ -1489,15 +1530,18 @@ export function resolvePositionsWithoutOverlap(params: {
     register(r.id, spot, 344, CARD_DIMS.result.h);
   }
 
-  // 4. Place NEW map cards cleanly right beside their source card
+  // 4. Place NEW map cards cleanly centered beside their source card
   for (const m of params.allMaps) {
     if (hidden.has(m.id) || out[m.id]) continue;
     const parentPos = m.sourceNodeId ? out[m.sourceNodeId] : undefined;
     const parentW = m.sourceNodeId?.startsWith('res-') ? 344 : CARD_DIMS.entity.w;
+    const parentH = m.sourceNodeId?.startsWith('res-')
+      ? CARD_DIMS.result.h
+      : estimateEntityCardHeight(nodeById.get(m.sourceNodeId ?? '')?.kind ?? '');
     const desired = parentPos
-      ? { x: parentPos.x + parentW + 48, y: parentPos.y }
+      ? { x: parentPos.x + parentW + 132, y: Math.round(parentPos.y + parentH / 2 - CARD_DIMS.map.h / 2) }
       : (fallback[m.id] ?? { x: m.x ?? 820, y: m.y ?? 120 });
-    const spot = findFreeSpot(desired, CARD_DIMS.map.w, CARD_DIMS.map.h, occupied, 28, 4, 'vertical');
+    const spot = findFreeSpot(desired, CARD_DIMS.map.w, CARD_DIMS.map.h, occupied, 28, 4, 'vertical-centered');
     register(m.id, spot, CARD_DIMS.map.w, CARD_DIMS.map.h);
   }
 
