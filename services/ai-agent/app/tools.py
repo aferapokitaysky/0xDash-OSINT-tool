@@ -67,12 +67,17 @@ MUTATING_TOOLS = {
     "arrange_board_layout",
     "move_board_cards",
     "update_entity_card",
+    "remove_board_item",
+    "update_investigation_details",
     "add_text_block",
     "bulk_investigate_board",
     "extract_iocs_to_board",
     "manage_board_visibility",
     "generate_executive_brief",
 }
+
+VALID_ALERT_STATUSES = {"NEW", "ACKED", "RESOLVED", "DISMISSED"}
+VALID_INVESTIGATION_STATUSES = {"OPEN", "IN_PROGRESS", "CLOSED", "ARCHIVED"}
 
 VALID_CARD_COLORS = {"none", "red", "amber", "emerald", "blue", "violet"}
 VALID_CRYPTO_CHAINS = {"auto", "ETH", "BNB", "POL", "ARB", "OP", "BASE", "AVAX", "BTC", "TRX", "SOL", "TON"}
@@ -195,8 +200,9 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                     "items": {"type": "string"},
                     "description": (
                         "Optional list of specific provider names to run (e.g. 'breach-databases-all', 'email-intel', "
-                        "'xposedornot-breach', 'hudsonrock-stealer', 'social-profiles-deep', 'phone-intel', "
-                        "'person-public-intel', 'crtsh-history', 'wayback-urls', 'crypto-blockchain', 'shodan', 'nvd-cisa-kev'). "
+                        "'xposedornot-breach', 'hudsonrock-stealer', 'username-osint', 'phone-intel', "
+                        "'person-public-intel', 'crtsh-history', 'wayback-urls', 'crypto-blockchain', 'crypto-contract', "
+                        "'crypto-aml', 'crypto-labels', 'shodan', 'nvd-cisa-kev', 'malwarebazaar-threatfox'). "
                         "Omit to run all matching providers."
                     ),
                 },
@@ -361,6 +367,119 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 "transfer_id": {"type": "string", "description": "Saved transaction ID from get_wallet_monitor_history."},
             },
             "required": ["monitor_id", "transfer_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "manage_wallet_monitor",
+        "description": "Pause/stop an active wallet monitor ('stop') or restart a paused/errored wallet monitor backfill ('rescan').",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "monitor_id": {"type": "string", "description": "Monitor ID in the current investigation."},
+                "action": {"type": "string", "enum": ["stop", "rescan"], "description": "'stop' to pause monitoring, 'rescan' to clear cursor and rescan from scratch (monitor must be stopped first)."},
+            },
+            "required": ["monitor_id", "action"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_wallet_utxos",
+        "description": "Fetch current unspent transaction outputs (UTXOs) for a Bitcoin (BTC) wallet monitor in the current investigation.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "monitor_id": {"type": "string", "description": "BTC Monitor ID returned by list_wallet_monitors."},
+            },
+            "required": ["monitor_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_wallet_transfer_price",
+        "description": "Fetch the historical USD valuation of a saved wallet transfer at the timestamp it occurred.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "monitor_id": {"type": "string", "description": "Monitor ID in the current investigation."},
+                "transfer_id": {"type": "string", "description": "Saved transfer ID from get_wallet_monitor_history."},
+            },
+            "required": ["monitor_id", "transfer_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "list_watchlists_and_alerts",
+        "description": "List existing Watchlist monitoring rules and recent triggered Alerts (filterable by status and severity).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": ["NEW", "ACKED", "RESOLVED", "DISMISSED"], "description": "Optional alert status filter."},
+                "severity": {"type": "string", "enum": ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"], "description": "Optional alert severity filter."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum number of alerts to return (default 20)."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "triage_alert",
+        "description": "Update an alert's triage status (ACKED, RESOLVED, DISMISSED, or NEW).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "alert_id": {"type": "string", "description": "Alert ID from list_watchlists_and_alerts."},
+                "status": {"type": "string", "enum": ["NEW", "ACKED", "RESOLVED", "DISMISSED"], "description": "Target alert status."},
+            },
+            "required": ["alert_id", "status"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "manage_watchlist_rule",
+        "description": "Update (rename, toggle is_active, or adjust safe pattern filters) or delete an existing Watchlist rule.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "watchlist_id": {"type": "string", "description": "Watchlist rule ID."},
+                "action": {"type": "string", "enum": ["update", "delete"], "description": "'update' to modify rule or 'delete' to remove it."},
+                "name": {"type": "string", "description": "Optional new rule name (for 'update')."},
+                "is_active": {"type": "boolean", "description": "Optional active state toggle (for 'update')."},
+                "pattern": {"type": "object", "description": "Optional updated matching pattern (only safe matching keys allowed)."},
+            },
+            "required": ["watchlist_id", "action"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "remove_board_item",
+        "description": (
+            "Remove an unwanted or mistaken item from the current investigation board: detach an entity ('entity'), "
+            "remove a manual edge ('edge'), delete a cluster ('cluster'), delete a note/text-block ('note', never touches analyst-pad), "
+            "or remove a geo map card ('map')."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "item_type": {"type": "string", "enum": ["entity", "edge", "cluster", "note", "map"], "description": "Type of board item to remove."},
+                "item_id": {"type": "string", "description": "ID of the entity, manual edge, cluster, note, or map card."},
+            },
+            "required": ["item_type", "item_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "update_investigation_details",
+        "description": "Update the current investigation's title, description, status (OPEN/IN_PROGRESS/CLOSED/ARCHIVED), or tags/folder markers.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Optional updated investigation title."},
+                "description": {"type": "string", "description": "Optional updated investigation description."},
+                "status": {"type": "string", "enum": ["OPEN", "IN_PROGRESS", "CLOSED", "ARCHIVED"], "description": "Optional updated status."},
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional full list of tags (including 'folder:<Name>' if organizing into a sidebar folder)."},
+            },
+            "required": [],
         },
     },
     {
@@ -1300,7 +1419,7 @@ class OxDashToolkit:
                 if clean_parent and isinstance(positions.get(clean_parent), dict):
                     ppos = positions[clean_parent]
                     if isinstance(ppos.get("x"), (int, float)) and isinstance(ppos.get("y"), (int, float)):
-                        anchor = (float(ppos["x"]) + 360.0, float(ppos["y"]))
+                        anchor = (float(ppos["x"]) + 410.0, float(ppos["y"]))
                 px, py = compute_free_note_position(data, card_w=260.0, card_h=124.0, padding=40.0, anchor=anchor)
                 placed_pos = {"x": px, "y": py}
                 positions[ent_id] = placed_pos
@@ -1664,6 +1783,75 @@ class OxDashToolkit:
         )
         return {"ok": True, "watchlist": created}
 
+    async def list_watchlists_and_alerts(
+        self,
+        status: str | None = None,
+        severity: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        alert_params: dict[str, Any] = {"limit": max(1, min(50, int(limit or 20)))}
+        if status and str(status).strip().upper() in VALID_ALERT_STATUSES:
+            alert_params["status"] = str(status).strip().upper()
+        if severity and str(severity).strip().upper() in {"INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+            alert_params["severity"] = str(severity).strip().upper()
+        watchlists, alerts = await asyncio.gather(
+            self._request_json("GET", "/watchlists"),
+            self._request_json("GET", "/alerts", params=alert_params),
+        )
+        wl_list = watchlists if isinstance(watchlists, list) else []
+        al_items = alerts.get("items") if isinstance(alerts, dict) and isinstance(alerts.get("items"), list) else (alerts if isinstance(alerts, list) else [])
+        return {
+            "ok": True,
+            "watchlistsCount": len(wl_list),
+            "watchlists": wl_list[:40],
+            "alertsCount": len(al_items),
+            "alertsTotal": alerts.get("total", len(al_items)) if isinstance(alerts, dict) else len(al_items),
+            "alerts": al_items[:50],
+        }
+
+    async def triage_alert(self, alert_id: str, status: str) -> dict[str, Any]:
+        safe_id = validate_safe_id(alert_id, "alert_id")
+        norm_status = str(status or "").strip().upper()
+        if norm_status not in VALID_ALERT_STATUSES:
+            raise ValueError(f"Unsupported alert status '{status}'. Allowed: {sorted(VALID_ALERT_STATUSES)}")
+        updated = await self._request_json("PATCH", f"/alerts/{safe_id}", json={"status": norm_status})
+        return {"ok": True, "alert": updated}
+
+    async def manage_watchlist_rule(
+        self,
+        watchlist_id: str,
+        action: str,
+        name: str | None = None,
+        is_active: bool | None = None,
+        pattern: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        safe_id = validate_safe_id(watchlist_id, "watchlist_id")
+        norm_action = str(action or "").strip().lower()
+        if norm_action == "delete":
+            res = await self._request_json("DELETE", f"/watchlists/{safe_id}")
+            return {"ok": True, "deleted": True, "watchlistId": safe_id, "result": res}
+        if norm_action != "update":
+            raise ValueError("action must be 'update' or 'delete'")
+        payload: dict[str, Any] = {}
+        if name is not None and str(name).strip():
+            payload["name"] = str(name).strip()[:120]
+        if is_active is not None:
+            payload["isActive"] = bool(is_active)
+        if pattern is not None:
+            if not isinstance(pattern, dict):
+                raise ValueError("pattern must be a JSON object")
+            safe_pattern = {k: v for k, v in pattern.items() if k in _ALLOWED_WATCHLIST_PATTERN_KEYS}
+            if not safe_pattern:
+                raise ValueError(
+                    "pattern must contain at least one allowed key: "
+                    + ", ".join(sorted(_ALLOWED_WATCHLIST_PATTERN_KEYS))
+                )
+            payload["pattern"] = safe_pattern
+        if not payload:
+            raise ValueError("Provide at least one field to update: name, is_active, or pattern")
+        updated = await self._request_json("PATCH", f"/watchlists/{safe_id}", json=payload)
+        return {"ok": True, "watchlist": updated}
+
     async def list_available_providers(self) -> dict[str, Any]:
         raw = await self._request_json("GET", "/providers")
         items = raw if isinstance(raw, list) else (raw.get("items") if isinstance(raw, dict) else [])
@@ -1930,6 +2118,143 @@ class OxDashToolkit:
         self.board_mutated = True
         return {"ok": True, "graph": result}
 
+    async def manage_wallet_monitor(self, monitor_id: str, action: str) -> dict[str, Any]:
+        safe_mid = validate_safe_id(monitor_id, "monitor_id")
+        norm_action = str(action or "").strip().lower()
+        if norm_action == "stop":
+            res = await self._request_json(
+                "DELETE", f"/investigations/{self.investigation_id}/wallet-monitors/{safe_mid}",
+            )
+            return {"ok": True, "action": "stop", "monitor": res}
+        if norm_action == "rescan":
+            res = await self._request_json(
+                "POST", f"/investigations/{self.investigation_id}/wallet-monitors/{safe_mid}/rescan",
+            )
+            return {"ok": True, "action": "rescan", "monitor": res}
+        raise ValueError("action must be 'stop' or 'rescan'")
+
+    async def get_wallet_utxos(self, monitor_id: str) -> dict[str, Any]:
+        safe_mid = validate_safe_id(monitor_id, "monitor_id")
+        res = await self._request_json(
+            "GET", f"/investigations/{self.investigation_id}/wallet-monitors/{safe_mid}/utxos",
+        )
+        return {"ok": True, "utxos": res}
+
+    async def get_wallet_transfer_price(self, monitor_id: str, transfer_id: str) -> dict[str, Any]:
+        safe_mid = validate_safe_id(monitor_id, "monitor_id")
+        safe_tid = validate_safe_id(transfer_id, "transfer_id")
+        res = await self._request_json(
+            "GET", f"/investigations/{self.investigation_id}/wallet-monitors/{safe_mid}/transfers/{safe_tid}/price",
+        )
+        return {"ok": True, "price": res}
+
+    async def remove_board_item(self, item_type: str, item_id: str) -> dict[str, Any]:
+        kind = str(item_type or "").strip().lower()
+        clean_id = str(item_id or "").strip()
+        if not clean_id:
+            raise ValueError("item_id is required")
+        if kind == "entity":
+            safe_eid = validate_safe_id(clean_id, "entity_id")
+            await self._request_json("DELETE", f"/investigations/{self.investigation_id}/entities/{safe_eid}")
+            # Also prune stale positions/edges/clusters for this entity
+            graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+            if isinstance(graph, dict):
+                persistable = _extract_persistable_graph_data(graph)
+                if isinstance(persistable.get("positions"), dict):
+                    persistable["positions"].pop(safe_eid, None)
+                if isinstance(persistable.get("cardColors"), dict):
+                    persistable["cardColors"].pop(safe_eid, None)
+                if isinstance(persistable.get("cardConfidence"), dict):
+                    persistable["cardConfidence"].pop(safe_eid, None)
+                if isinstance(persistable.get("manualEdges"), list):
+                    persistable["manualEdges"] = [
+                        e for e in persistable["manualEdges"]
+                        if not (isinstance(e, dict) and (e.get("source") == safe_eid or e.get("target") == safe_eid))
+                    ]
+                if isinstance(persistable.get("clusters"), list):
+                    persistable["clusters"] = [
+                        {**c, "cardIds": [cid for cid in (c.get("cardIds") or []) if cid != safe_eid]}
+                        for c in persistable["clusters"]
+                        if isinstance(c, dict)
+                    ]
+                await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+            self.board_mutated = True
+            return {"ok": True, "removedType": "entity", "removedId": safe_eid}
+
+        graph = await self._request_json("GET", f"/investigations/{self.investigation_id}/graph")
+        if not isinstance(graph, dict):
+            raise ValueError("Could not load investigation graph")
+        persistable = _extract_persistable_graph_data(graph)
+
+        if kind == "edge":
+            before = list(persistable.get("manualEdges") or []) if isinstance(persistable.get("manualEdges"), list) else []
+            after = [e for e in before if not (isinstance(e, dict) and str(e.get("id")) == clean_id)]
+            if len(after) == len(before):
+                raise ValueError(f"Manual edge '{clean_id}' not found on board")
+            persistable["manualEdges"] = after
+        elif kind == "cluster":
+            before = list(persistable.get("clusters") or []) if isinstance(persistable.get("clusters"), list) else []
+            after = [c for c in before if not (isinstance(c, dict) and str(c.get("id")) == clean_id)]
+            if len(after) == len(before):
+                raise ValueError(f"Cluster '{clean_id}' not found on board")
+            persistable["clusters"] = after
+        elif kind == "note":
+            before = list(persistable.get("notes") or []) if isinstance(persistable.get("notes"), list) else []
+            target = next((n for n in before if isinstance(n, dict) and str(n.get("id")) == clean_id), None)
+            if target is None:
+                raise ValueError(f"Note '{clean_id}' not found on board")
+            if target.get("kind") == "analyst-pad":
+                raise ValueError("Protected: cannot delete the human analyst's personal analyst-pad note")
+            persistable["notes"] = [n for n in before if not (isinstance(n, dict) and str(n.get("id")) == clean_id)]
+            if isinstance(persistable.get("positions"), dict):
+                persistable["positions"].pop(clean_id, None)
+            if isinstance(persistable.get("manualEdges"), list):
+                persistable["manualEdges"] = [
+                    e for e in persistable["manualEdges"]
+                    if not (isinstance(e, dict) and (e.get("source") == clean_id or e.get("target") == clean_id))
+                ]
+        elif kind == "map":
+            before = list(persistable.get("maps") or []) if isinstance(persistable.get("maps"), list) else []
+            after = [m for m in before if not (isinstance(m, dict) and str(m.get("id")) == clean_id)]
+            if len(after) == len(before):
+                raise ValueError(f"Map card '{clean_id}' not found on board")
+            persistable["maps"] = after
+            if isinstance(persistable.get("positions"), dict):
+                persistable["positions"].pop(clean_id, None)
+        else:
+            raise ValueError("item_type must be one of: entity, edge, cluster, note, map")
+
+        await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
+        self.board_mutated = True
+        return {"ok": True, "removedType": kind, "removedId": clean_id}
+
+    async def update_investigation_details(
+        self,
+        title: str | None = None,
+        description: str | None = None,
+        status: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if title is not None and str(title).strip():
+            payload["title"] = str(title).strip()[:200]
+        if description is not None:
+            payload["description"] = str(description).strip()[:5000]
+        if status is not None:
+            norm_status = str(status).strip().upper()
+            if norm_status not in VALID_INVESTIGATION_STATUSES:
+                raise ValueError(f"Unsupported status '{status}'. Allowed: {sorted(VALID_INVESTIGATION_STATUSES)}")
+            payload["status"] = norm_status
+        if tags is not None:
+            if not isinstance(tags, list):
+                raise ValueError("tags must be an array of strings")
+            payload["tags"] = [str(t).strip()[:64] for t in tags if str(t).strip()][:50]
+        if not payload:
+            raise ValueError("Provide at least one field to update: title, description, status, or tags")
+        updated = await self._request_json("PATCH", f"/investigations/{self.investigation_id}", json=payload)
+        self.board_mutated = True
+        return {"ok": True, "investigation": updated}
+
     async def run_osint_playbook(
         self,
         playbook_id: str | None = None,
@@ -2118,19 +2443,36 @@ class OxDashToolkit:
             ],
             "IP": [
                 "ip-geo", "bgp-asn", "shodan", "reverse-ip-otx",
-                "vpn-proxy-tor", "dnsbl-blacklist", "threat-intel", "ssl-cert",
+                "vpn-proxy-tor", "dnsbl-blacklist", "threat-intel", "ssl-cert", "abuseipdb",
             ],
-            "EMAIL": ["email-intel", "breach-databases-all", "github-email-leak", "pgp-keyserver"],
-            "USERNAME": ["username-osint", "telegram-public", "breach-databases-all"],
+            "ASN": ["bgp-asn", "bgpview-peeringdb"],
+            "HASH": ["malwarebazaar-threatfox", "virustotal"],
+            "EMAIL": ["email-intel", "breach-databases-all", "github-email-leak", "pgp-keyserver", "holehe", "hibp"],
+            "USERNAME": ["username-osint", "telegram-public", "breach-databases-all", "hudsonrock-stealer", "sherlock"],
             "SOCIAL_PROFILE": ["username-osint", "telegram-public"],
             "PHONE": ["phone-intel", "breach-databases-all"],
             "PERSON": ["person-public-intel", "opensanctions-corp"],
             "COMPANY": ["opensanctions-corp", "gleif-company", "sec-edgar"],
-            "CRYPTO_WALLET": ["crypto-blockchain", "crypto-contract", "ens-resolver"],
-            "URL": ["http-headers", "web-tech-trackers", "js-endpoint-miner", "wayback-urls"],
+            "CRYPTO_WALLET": ["crypto-blockchain", "crypto-contract", "ens-resolver", "crypto-aml", "crypto-labels", "etherscan"],
+            "URL": ["http-headers", "web-tech-trackers", "js-endpoint-miner", "wayback-urls", "virustotal"],
         }
         wanted = recommended_by_kind.get(kind, [])
-        to_run = wanted if force_refresh else [p for p in wanted if p not in existing_ok]
+        # Filter against currently enabled providers so keyed/local tools run automatically when configured
+        enabled_set: set[str] | None = None
+        try:
+            avail = await self.list_available_providers()
+            provs = avail.get("providers") if isinstance(avail, dict) else None
+            if isinstance(provs, list) and provs:
+                enabled_set = {
+                    str(p.get("name"))
+                    for p in provs
+                    if isinstance(p, dict) and p.get("name") and p.get("enabled") is True
+                }
+        except Exception:  # noqa: BLE001
+            enabled_set = None
+
+        candidates = [p for p in wanted if enabled_set is None or p in enabled_set]
+        to_run = candidates if force_refresh else [p for p in candidates if p not in existing_ok]
 
         enrichment_res: dict[str, Any] | None = None
         if to_run:
@@ -2536,7 +2878,7 @@ class OxDashToolkit:
             if linked_id and isinstance(positions.get(linked_id), dict):
                 lp = positions[linked_id]
                 if isinstance(lp.get("x"), (int, float)) and isinstance(lp.get("y"), (int, float)):
-                    anchor = (float(lp["x"]) + 360.0, float(lp["y"]))
+                    anchor = (float(lp["x"]) + 410.0, float(lp["y"]))
             bx, by = compute_free_note_position(persistable, card_w=float(frame_w), card_h=float(frame_h), padding=52.0, anchor=anchor)
 
         block_id = f"txt-{uuid.uuid4().hex[:8]}"
@@ -2881,10 +3223,18 @@ class OxDashToolkit:
             "run_pivot_scan": _t("Выполняю глубокий Pivot-поиск связей…", "Виконую глибокий Pivot-пошук зв'язків…", "Running deep pivot scan…"),
             "get_case_timeline_and_correlations": _t("Изучаю таймлайн и пересечения с другими кейсами…", "Вивчаю таймлайн та перетини з іншими кейсами…", "Loading timeline & cross-case overlaps…"),
             "create_watchlist_rule": _t("Создаю правило мониторинга Watchlist…", "Створюю правило моніторингу Watchlist…", "Creating Watchlist monitoring rule…"),
+            "list_watchlists_and_alerts": _t("Проверяю правила Watchlist и активные алерты…", "Перевіряю правила Watchlist та активні алерти…", "Checking Watchlists and active alerts…"),
+            "triage_alert": _t("Обновляю статус алерта…", "Оновлюю статус алерту…", "Updating alert triage status…"),
+            "manage_watchlist_rule": _t("Обновляю правило Watchlist…", "Оновлюю правило Watchlist…", "Updating Watchlist rule…"),
             "start_wallet_monitor": _t("Подключаю мониторинг кошелька…", "Підключаю моніторинг гаманця…", "Starting wallet monitor…"),
             "list_wallet_monitors": _t("Проверяю статус мониторинга кошельков…", "Перевіряю статус моніторингу гаманців…", "Checking wallet monitors…"),
             "get_wallet_monitor_history": _t("Загружаю историю транзакций кошелька…", "Завантажую історію транзакцій гаманця…", "Loading wallet transaction history…"),
             "add_wallet_transaction_to_graph": _t("Наношу транзакцию кошелька на граф…", "Наношу транзакцію гаманця на граф…", "Adding wallet transaction to graph…"),
+            "manage_wallet_monitor": _t("Управляю мониторингом кошелька…", "Керую моніторингом гаманця…", "Managing wallet monitor…"),
+            "get_wallet_utxos": _t("Загружаю непотраченные выходы (BTC UTXO)…", "Завантажую невитрачені виходи (BTC UTXO)…", "Loading Bitcoin UTXOs…"),
+            "get_wallet_transfer_price": _t("Запрашиваю историческую цену перевода в USD…", "Запитую історичну ціну переказу в USD…", "Fetching historical USD transfer price…"),
+            "remove_board_item": _t("Удаляю элемент с доски…", "Видаляю елемент з дошки…", "Removing item from board…"),
+            "update_investigation_details": _t("Обновляю метаданные расследования…", "Оновлюю метадані розслідування…", "Updating investigation metadata…"),
         }
         return mapping.get(name, _t("Выполняю проверку…", "Виконую перевірку…", "Running a check…"))
 
@@ -2936,6 +3286,19 @@ class OxDashToolkit:
             return _t("Проверил скрытые связи на графе", "Перевірив приховані зв'язки на графі", "Correlated hidden links across graph")
         if name == "create_watchlist_rule":
             return _t(f"Создал правило Watchlist «{arguments.get('name')}»", f"Створив правило Watchlist «{arguments.get('name')}»", f"Created watchlist rule '{arguments.get('name')}'")
+        if name == "list_watchlists_and_alerts":
+            wc, ac = result.get("watchlistsCount", 0), result.get("alertsCount", 0)
+            return _t(f"Загрузил {wc} правил Watchlist и {ac} алертов", f"Завантажив {wc} правил Watchlist та {ac} алертів", f"Loaded {wc} watchlist(s) and {ac} alert(s)")
+        if name == "triage_alert":
+            st = arguments.get("status", "")
+            return _t(f"Обновил статус алерта → {st}", f"Оновив статус алерту → {st}", f"Triaged alert → {st}")
+        if name == "manage_watchlist_rule":
+            act = arguments.get("action", "update")
+            return _t(
+                "Удалил правило Watchlist" if act == "delete" else "Обновил правило Watchlist",
+                "Видалив правило Watchlist" if act == "delete" else "Оновив правило Watchlist",
+                "Deleted watchlist rule" if act == "delete" else "Updated watchlist rule",
+            )
         if name == "start_wallet_monitor":
             return _t(f"Запустил мониторинг кошелька ({arguments.get('chain')})", f"Запустив моніторинг гаманця ({arguments.get('chain')})", f"Started {arguments.get('chain')} wallet monitoring")
         if name == "list_wallet_monitors":
@@ -2945,6 +3308,24 @@ class OxDashToolkit:
             return _t(f"Загрузил {cnt} транзакций кошелька", f"Завантажив {cnt} транзакцій гаманця", f"Loaded {cnt} wallet transaction(s)")
         if name == "add_wallet_transaction_to_graph":
             return _t("Добавил транзакцию и связи на граф", "Додав транзакцію та зв'язки на граф", "Added wallet transaction to graph")
+        if name == "manage_wallet_monitor":
+            act = arguments.get("action", "")
+            return _t(
+                "Остановил мониторинг кошелька" if act == "stop" else "Запустил пересканирование кошелька",
+                "Зупинив моніторинг гаманця" if act == "stop" else "Запустив пересканування гаманця",
+                "Stopped wallet monitor" if act == "stop" else "Triggered wallet monitor rescan",
+            )
+        if name == "get_wallet_utxos":
+            utxos = (result.get("utxos") or {}).get("items") if isinstance(result.get("utxos"), dict) else []
+            cnt = len(utxos) if isinstance(utxos, list) else 0
+            return _t(f"Получил {cnt} BTC UTXO", f"Отримав {cnt} BTC UTXO", f"Loaded {cnt} BTC UTXO(s)")
+        if name == "get_wallet_transfer_price":
+            return _t("Получил историческую USD-оценку транзакции", "Отримав історичну USD-оцінку транзакції", "Fetched historical USD transfer valuation")
+        if name == "remove_board_item":
+            rt = result.get("removedType", arguments.get("item_type", "item"))
+            return _t(f"Удалил с доски ({rt})", f"Видалив з дошки ({rt})", f"Removed board {rt}")
+        if name == "update_investigation_details":
+            return _t("Обновил параметры расследования", "Оновив параметри розслідування", "Updated investigation metadata")
         if name == "list_available_providers":
             cnt = result.get("count", 0)
             return _t(f"Доступно {cnt} OSINT-провайдеров", f"Доступно {cnt} OSINT-провайдерів", f"Listed {cnt} available OSINT providers")
@@ -3037,10 +3418,18 @@ class OxDashToolkit:
             "add_board_note": self.add_board_note,
             "correlate_hidden_links": self.correlate_hidden_links,
             "create_watchlist_rule": self.create_watchlist_rule,
+            "list_watchlists_and_alerts": self.list_watchlists_and_alerts,
+            "triage_alert": self.triage_alert,
+            "manage_watchlist_rule": self.manage_watchlist_rule,
             "start_wallet_monitor": self.start_wallet_monitor,
             "list_wallet_monitors": self.list_wallet_monitors,
             "get_wallet_monitor_history": self.get_wallet_monitor_history,
             "add_wallet_transaction_to_graph": self.add_wallet_transaction_to_graph,
+            "manage_wallet_monitor": self.manage_wallet_monitor,
+            "get_wallet_utxos": self.get_wallet_utxos,
+            "get_wallet_transfer_price": self.get_wallet_transfer_price,
+            "remove_board_item": self.remove_board_item,
+            "update_investigation_details": self.update_investigation_details,
             "list_available_providers": self.list_available_providers,
             "get_entity_dossier": self.get_entity_dossier,
             "create_or_update_cluster": self.create_or_update_cluster,

@@ -81,27 +81,27 @@ export function GeminiStarIcon({ className }: { className?: string }) {
 
 const FALLBACK_MODELS: AiModelOption[] = [
   {
-    id: 'gemini-helium',
-    displayName: 'Gemini Helium',
-    description: 'Молниеносные ответы и быстрый разбор доски',
+    id: 'gemini-2.5-flash',
+    displayName: 'Gemini 2.5 Flash',
+    description: 'Сбалансированное рассуждение с thinking и многошаговым OSINT',
     category: 'flash',
-    badge: 'Fast',
+    badge: 'Recommended',
     inputTokenLimit: 1_048_576,
   },
   {
-    id: 'gemini-4-neon',
-    displayName: 'Gemini 4 Neon',
-    description: 'Сбалансированное рассуждение и многошаговые проверки',
-    category: 'pro',
-    badge: 'Balanced',
-    inputTokenLimit: 1_048_576,
-  },
-  {
-    id: 'gemini-4-carbon',
-    displayName: 'Gemini 4 Carbon',
+    id: 'gemini-2.5-pro',
+    displayName: 'Gemini 2.5 Pro',
     description: 'Максимум аналитики для сложных расследований',
     category: 'pro',
     badge: 'Pro',
+    inputTokenLimit: 1_048_576,
+  },
+  {
+    id: 'gemini-2.0-flash',
+    displayName: 'Gemini 2.0 Flash',
+    description: 'Быстрые ответы и резервная модель при лимитах',
+    category: 'flash',
+    badge: 'Fast',
     inputTokenLimit: 1_048_576,
   },
 ];
