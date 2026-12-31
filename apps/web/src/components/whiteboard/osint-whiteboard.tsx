@@ -943,23 +943,80 @@ export function OsintWhiteboard({
     });
   }, [positions, graph.nodes, graph.edges, manualEdges, hiddenIds, resultCards, allMaps, notes]);
 
-  // Geometry map for Bezier anchors, hit-testing & marquee (exact CARD_DIMS matching DOM heights)
+  // Live exact DOM dimensions of every [data-board-card-id] card (world-space offsetWidth/offsetHeight,
+  // independent of CSS zoom/pan) so arrows & hit-tests ALWAYS anchor flush to the exact card border.
+  const [measuredCardDims, setMeasuredCardDims] = useState<Record<string, { w: number; h: number }>>({});
+
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+
+    let rafId: number | null = null;
+    const syncDims = () => {
+      rafId = null;
+      const elements = root.querySelectorAll<HTMLElement>('[data-board-card-id]');
+      if (elements.length === 0) return;
+      setMeasuredCardDims((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        elements.forEach((el) => {
+          const id = el.dataset.boardCardId;
+          if (!id) return;
+          const w = Math.round(el.offsetWidth);
+          const h = Math.round(el.offsetHeight);
+          if (w <= 0 || h <= 0) return;
+          const existing = prev[id];
+          if (!existing || existing.w !== w || existing.h !== h) {
+            next[id] = { w, h };
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+    };
+
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(syncDims);
+    };
+
+    syncDims();
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+      };
+    }
+
+    const observer = new ResizeObserver(scheduleSync);
+    root.querySelectorAll<HTMLElement>('[data-board-card-id]').forEach((el) => observer.observe(el));
+
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [graph.nodes, resultCards, allMaps, notes, hiddenIds, collapsedReportCards, editingNoteIds, selectedIds]);
+
+  // Geometry map for Bezier anchors, hit-testing & marquee (uses live measured DOM dimensions with safe fallbacks)
   const geometries = useMemo(() => {
     const map: Record<string, CardGeometry> = {};
     for (const n of graph.nodes) {
       if (hiddenIds.includes(n.id)) continue;
       const p = resolvedPositions[n.id] ?? { x: 100, y: 100 };
-      const h = n.kind === 'CRYPTO_WALLET' || n.kind === 'HASH' || n.kind === 'URL' ? 138 : 112;
-      map[n.id] = { id: n.id, x: p.x, y: p.y, w: CARD_DIMS.entity.w, h };
+      const fallbackH = n.kind === 'CRYPTO_WALLET' || n.kind === 'HASH' || n.kind === 'URL' ? 138 : 112;
+      const m = measuredCardDims[n.id];
+      map[n.id] = { id: n.id, x: p.x, y: p.y, w: m?.w ?? CARD_DIMS.entity.w, h: m?.h ?? fallbackH };
     }
     for (const r of resultCards) {
       const p = resolvedPositions[r.id] ?? { x: 440, y: 100 };
       const isCollapsed = Boolean(collapsedReportCards[r.id]);
-      map[r.id] = { id: r.id, x: p.x, y: p.y, w: 344, h: isCollapsed ? 46 : CARD_DIMS.result.h };
+      const m = measuredCardDims[r.id];
+      map[r.id] = { id: r.id, x: p.x, y: p.y, w: m?.w ?? 344, h: m?.h ?? (isCollapsed ? 46 : CARD_DIMS.result.h) };
     }
-    for (const m of allMaps) {
-      const p = resolvedPositions[m.id] ?? { x: 820, y: 160 };
-      map[m.id] = { id: m.id, x: p.x, y: p.y, w: CARD_DIMS.map.w, h: CARD_DIMS.map.h };
+    for (const mCard of allMaps) {
+      const p = resolvedPositions[mCard.id] ?? { x: 820, y: 160 };
+      const m = measuredCardDims[mCard.id];
+      map[mCard.id] = { id: mCard.id, x: p.x, y: p.y, w: m?.w ?? CARD_DIMS.map.w, h: m?.h ?? CARD_DIMS.map.h };
     }
     for (const n of notes) {
       if (hiddenIds.includes(n.id)) continue;
@@ -975,12 +1032,13 @@ export function OsintWhiteboard({
       const isWorkspace = isAiReport || isAnalystPad || isTextBlock;
       const defaultW = isInfoFact ? 282 : isAnalystPad ? 520 : isTextBlock ? 460 : isAiReport ? 580 : CARD_DIMS.note.w;
       const defaultH = isInfoFact ? 150 : isTextBlock ? 320 : isWorkspace ? 420 : CARD_DIMS.note.h;
-      const w = n.w ?? defaultW;
-      const h = n.collapsed ? 44 : (n.h ?? defaultH);
-      map[n.id] = { id: n.id, x: p.x, y: p.y, w, h };
+      const fallbackW = n.w ?? defaultW;
+      const fallbackH = n.collapsed ? 44 : (n.h ?? defaultH);
+      const m = measuredCardDims[n.id];
+      map[n.id] = { id: n.id, x: p.x, y: p.y, w: m?.w ?? fallbackW, h: m?.h ?? fallbackH };
     }
     return map;
-  }, [graph.nodes, hiddenIds, resultCards, allMaps, notes, resolvedPositions, aiCreatedSet, collapsedReportCards]);
+  }, [graph.nodes, hiddenIds, resultCards, allMaps, notes, resolvedPositions, aiCreatedSet, collapsedReportCards, measuredCardDims]);
 
   // All edges — схлопываем дубликаты и встречные рёбра (A↔B) в одну чистую однонаправленную стрелку
   const allEdges = useMemo(() => {
