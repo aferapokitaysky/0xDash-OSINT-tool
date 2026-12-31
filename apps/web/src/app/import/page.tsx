@@ -92,10 +92,15 @@ export default function ImportPage() {
 
         await api.saveGraph(created.id, {
           positions: remappedPositions,
-          notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-          maps: Array.isArray(parsed.maps) ? parsed.maps : [],
+          notes: Array.isArray(parsed.notes) ? parsed.notes.map((note: Record<string, unknown>) => ({ ...note, ...(typeof note.sourceEntityId === 'string' ? { sourceEntityId: idMap[note.sourceEntityId] ?? note.sourceEntityId } : {}) })) : [],
+          maps: Array.isArray(parsed.maps) ? parsed.maps.map((map: Record<string, unknown>) => ({ ...map, ...(typeof map.sourceNodeId === 'string' ? { sourceNodeId: idMap[map.sourceNodeId] ?? map.sourceNodeId } : {}) })) : [],
           manualEdges: remappedManualEdges,
           strokes: Array.isArray(parsed.strokes) ? parsed.strokes : [],
+          hiddenIds: Array.isArray(parsed.hiddenIds) ? parsed.hiddenIds.filter((id): id is string => typeof id === 'string').map((id) => idMap[id] ?? id) : [],
+          pinnedIds: Array.isArray(parsed.pinnedIds) ? parsed.pinnedIds.filter((id): id is string => typeof id === 'string').map((id) => idMap[id] ?? id) : [],
+          cardConfidence: parsed.cardConfidence && typeof parsed.cardConfidence === 'object' && !Array.isArray(parsed.cardConfidence) ? Object.fromEntries(Object.entries(parsed.cardConfidence).map(([id, value]) => [idMap[id] ?? id, value])) : {},
+          ...(typeof parsed.zoom === 'number' && Number.isFinite(parsed.zoom) ? { zoom: parsed.zoom } : {}),
+          ...(parsed.pan && typeof parsed.pan === 'object' ? { pan: parsed.pan } : {}),
           ...(Object.keys(remappedCardColors).length ? { cardColors: remappedCardColors } : {}),
           ...(remappedClusters.length ? { clusters: remappedClusters } : {}),
         });
@@ -114,15 +119,17 @@ export default function ImportPage() {
       const ips = Array.from(new Set(text.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) ?? [])).slice(0, 15);
       const emails = Array.from(new Set(text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [])).slice(0, 15);
 
+      let imported = 0;
       for (const ip of ips) {
-        await api.addEntity(created.id, { kind: 'IP', value: ip }).catch(() => null);
+        if (await api.addEntity(created.id, { kind: 'IP', value: ip }).catch(() => null)) imported++;
       }
       for (const em of emails) {
-        await api.addEntity(created.id, { kind: 'EMAIL', value: em }).catch(() => null);
+        if (await api.addEntity(created.id, { kind: 'EMAIL', value: em }).catch(() => null)) imported++;
       }
 
       client.invalidateQueries({ queryKey: ['investigations'] });
-      setStatus(`Импортировано индикаторов: ${ips.length + emails.length}. Открываю доску…`);
+      const failed = ips.length + emails.length - imported;
+      setStatus(`Импортировано индикаторов: ${imported}.${failed ? ` Не удалось добавить: ${failed}.` : ''} Открываю доску…`);
       setTimeout(() => router.push(`/investigations/${created.id}`), 600);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось импортировать файл.');

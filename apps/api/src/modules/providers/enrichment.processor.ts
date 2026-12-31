@@ -1,6 +1,7 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { normalizeEntityValue } from '../../common/normalize-entity';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 import { PrismaService } from '../prisma/prisma.service';
@@ -53,7 +54,7 @@ export class EnrichmentProcessor extends WorkerHost implements OnModuleDestroy {
   }
 
   private cacheKey(providerName: string, entityKind: string, value: string): string {
-    return `osint:provider-cache:v1:${providerName}:${entityKind}:${value.trim().toLowerCase()}`;
+    return `osint:provider-cache:v2:${providerName}:${entityKind}:${normalizeEntityValue(entityKind, value)}`;
   }
 
   private async getCachedResult(key: string): Promise<ProviderResultEnvelope | null> {
@@ -111,7 +112,7 @@ export class EnrichmentProcessor extends WorkerHost implements OnModuleDestroy {
           const cKey = this.cacheKey(provider.meta.name, entityKind, value);
           let resultEnvelope = !forceRefresh ? await this.getCachedResult(cKey) : null;
           if (resultEnvelope) {
-            resultEnvelope = { ...resultEnvelope, durationMs: 0, fetchedAt: new Date().toISOString() };
+            resultEnvelope = { ...resultEnvelope, durationMs: 0 };
           } else {
             resultEnvelope = await provider.run({ entityKind, value });
             await this.setCachedResult(cKey, resultEnvelope);
@@ -166,7 +167,7 @@ export class EnrichmentProcessor extends WorkerHost implements OnModuleDestroy {
           let relationCount = 0;
           if (resultEnvelope.relatedEntities?.length) {
             for (const rel of resultEnvelope.relatedEntities) {
-              const relNormalized = rel.value?.trim().toLowerCase();
+              const relNormalized = rel.value ? normalizeEntityValue(rel.kind, rel.value) : '';
               if (!relNormalized) continue;
 
               try {

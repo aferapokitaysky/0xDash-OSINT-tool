@@ -6,10 +6,25 @@ export interface FactItem {
   label: string;
   value: string;
   tone?: FactTone;
+  href?: string;
+  hostname?: string;
+  badge?: string;
 }
 
 export interface ExtractedFactBlock {
-  categoryKey: 'ports' | 'stack' | 'ssl' | 'dns' | 'threats' | 'archive';
+  categoryKey:
+    | 'ports'
+    | 'stack'
+    | 'ssl'
+    | 'dns'
+    | 'threats'
+    | 'archive'
+    | 'phone'
+    | 'messengers'
+    | 'socials'
+    | 'crypto'
+    | 'email'
+    | 'corp';
   title: string;
   category: string;
   relation: string;
@@ -82,11 +97,49 @@ function isAlreadyOnGraph(val: string, connectedValues: Set<string>): boolean {
   return connectedValues.has(norm);
 }
 
-function pushUnique(items: FactItem[], label: string, value: string, tone: FactTone = 'neutral') {
+function safeFactHref(raw: string): string | undefined {
+  const s = raw.trim();
+  if (!s) return undefined;
+  return /^(https?:\/\/|viber:\/\/)/i.test(s) ? s : undefined;
+}
+
+function extractHost(url: string): string | undefined {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '').toLowerCase() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function shortLinkDisplay(url: string): string {
+  if (/^viber:\/\//i.test(url)) {
+    const num = url.match(/number=([^&]+)/i)?.[1];
+    return num ? decodeURIComponent(num) : 'viber://chat';
+  }
+  if (/^skype:/i.test(url)) {
+    return url.replace(/^skype:/i, '').replace(/\?.*$/, '');
+  }
+  return url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').slice(0, 44);
+}
+
+function pushUnique(
+  items: FactItem[],
+  label: string,
+  value: string,
+  tone: FactTone = 'neutral',
+  extra?: { href?: string; hostname?: string; badge?: string },
+) {
   const cleanVal = value.trim();
   if (!cleanVal) return;
   if (items.some((i) => i.label === label && i.value.toLowerCase() === cleanVal.toLowerCase())) return;
-  items.push({ label, value: cleanVal, tone });
+  items.push({
+    label,
+    value: cleanVal,
+    tone,
+    ...(extra?.href ? { href: extra.href } : {}),
+    ...(extra?.hostname ? { hostname: extra.hostname } : {}),
+    ...(extra?.badge ? { badge: extra.badge } : {}),
+  });
 }
 
 function parseValidPort(raw: unknown): number | null {
@@ -132,6 +185,17 @@ export function extractEntityFactBlocks(
   const dnsItems: FactItem[] = [];
   const threatItems: FactItem[] = [];
   const archiveItems: FactItem[] = [];
+  const phoneItems: FactItem[] = [];
+  const messengerItems: FactItem[] = [];
+  const socialItems: FactItem[] = [];
+  const cryptoItems: FactItem[] = [];
+  const emailItems: FactItem[] = [];
+  const corpItems: FactItem[] = [];
+  const platformSet = new Set<string>();
+  const discoveredUserSet = new Set<string>();
+  const discoveredEmailSet = new Set<string>();
+  const registeredServiceSet = new Set<string>();
+  const cryptoLabelSet = new Set<string>();
 
   for (const res of okResults) {
     const d = asObj(res.data);
@@ -228,8 +292,8 @@ export function extractEntityFactBlocks(
     if (prefix && !isAlreadyOnGraph(prefix, normalizedConnected)) {
       pushUnique(dnsItems, 'Подсеть', prefix, 'blue');
     }
-    const country = str(d.country ?? d.country_name);
-    const city = str(d.city);
+    const country = res.provider === 'phone-intel' ? '' : str(d.country ?? d.country_name);
+    const city = res.provider === 'phone-intel' ? '' : str(d.city);
     if (country || city) {
       pushUnique(dnsItems, 'Локация', [city, country].filter(Boolean).join(', '), 'neutral');
     }
@@ -298,6 +362,269 @@ export function extractEntityFactBlocks(
     if (Number.isFinite(subCount) && subCount > 0) {
       pushUnique(archiveItems, 'Поддомены', `найдено ${subCount}`, 'blue');
     }
+
+    // 7. PHONE TELECOM, MESSENGERS & SOCMINT PROFILES
+    const isPhoneData = res.provider === 'phone-intel' || Boolean(d.e164 || d.dial_code || Array.isArray(d.messengers));
+    if (isPhoneData) {
+      const e164 = str(d.e164);
+      if (e164 && !isAlreadyOnGraph(e164, normalizedConnected)) {
+        pushUnique(phoneItems, 'E.164', e164, 'blue');
+      }
+      const pCountry = str(d.country);
+      const pIso = str(d.iso_code);
+      if (pCountry && pCountry !== 'Unknown') {
+        pushUnique(phoneItems, 'Страна', pIso && pIso !== 'N/A' ? `${pCountry} (${pIso})` : pCountry, 'neutral');
+      }
+      const pTz = str(d.timezone);
+      if (pTz && pTz !== 'Unknown') {
+        pushUnique(phoneItems, 'Часовой пояс', pTz, 'neutral');
+      }
+      const pCarrier = str(d.carrier);
+      if (pCarrier && pCarrier !== 'Unknown' && !isAlreadyOnGraph(pCarrier, normalizedConnected)) {
+        pushUnique(phoneItems, 'Оператор', pCarrier, 'blue');
+      }
+      const lineType = str(d.line_type);
+      if (lineType && lineType !== 'UNKNOWN') {
+        pushUnique(
+          phoneItems,
+          'Тип линии',
+          lineType === 'VOIP' ? 'VoIP / Вирт.' : lineType === 'MOBILE' ? 'Мобильный' : lineType,
+          lineType === 'VOIP' ? 'amber' : 'emerald',
+        );
+      }
+      if (d.is_disposable_sms === true) {
+        pushUnique(phoneItems, 'SMS-приёмник', 'Вирт. номер (публичный)', 'rose');
+      }
+      const orgName = str(d.organization_name);
+      if (orgName && !isAlreadyOnGraph(orgName, normalizedConnected)) {
+        const firstOsm = Array.isArray(d.osm_businesses) && d.osm_businesses.length > 0 ? asObj(d.osm_businesses[0]) : {};
+        const osmHref = safeFactHref(str(firstOsm.osmUrl));
+        pushUnique(
+          phoneItems,
+          'Организация',
+          orgName,
+          'emerald',
+          osmHref ? { href: osmHref, hostname: 'openstreetmap.org', badge: 'OSM' } : undefined,
+        );
+      }
+      if (Array.isArray(d.enum_records) && d.enum_records.length > 0) {
+        pushUnique(phoneItems, 'ENUM SIP', str(d.enum_records[0]).slice(0, 60), 'blue');
+      }
+    }
+
+    if (Array.isArray(d.messengers)) {
+      for (const entry of d.messengers) {
+        const m = asObj(entry);
+        const plat = str(m.platform);
+        const st = str(m.status).toUpperCase();
+        const note = str(m.note);
+        const href = safeFactHref(str(m.url));
+        if (!href) continue;
+        const isLocalApp = /^viber:\/\//i.test(href) || st === 'LOCAL_APP';
+        const domain = str(m.domain) || extractHost(href) || `${plat.toLowerCase()}.com`;
+        if (!plat) continue;
+        const badge = st === 'FOUND' ? 'Найден' : st === 'MENTIONED' ? 'Упомянут' : isLocalApp ? 'APP' : 'Открыть';
+        const displayVal =
+          st === 'FOUND' && note
+            ? note.slice(0, 42)
+            : shortLinkDisplay(href);
+        const tone: FactTone = st === 'FOUND' ? 'emerald' : st === 'MENTIONED' ? 'blue' : isLocalApp ? 'amber' : 'neutral';
+        pushUnique(messengerItems, plat, displayVal, tone, {
+          href,
+          hostname: domain,
+          badge,
+        });
+      }
+    }
+
+    if (Array.isArray(d.found_platforms)) {
+      for (const p of d.found_platforms) {
+        const ps = str(p);
+        if (ps) platformSet.add(ps);
+      }
+    }
+    if (Array.isArray(d.profiles)) {
+      for (const entry of d.profiles) {
+        const po = asObj(entry);
+        const ps = str(po.platform);
+        const pUrl = safeFactHref(str(po.url));
+        const pName = str(po.name ?? po.display_name ?? po.username);
+        if (ps) platformSet.add(ps);
+        if (pUrl && !isAlreadyOnGraph(pUrl, normalizedConnected)) {
+          const host = extractHost(pUrl);
+          pushUnique(
+            socialItems,
+            ps || host || 'Профиль',
+            pName ? pName.slice(0, 42) : shortLinkDisplay(pUrl),
+            'violet',
+            { href: pUrl, hostname: host, badge: 'Профиль' },
+          );
+        }
+      }
+    }
+    if (Array.isArray(d.discovered_usernames)) {
+      for (const u of d.discovered_usernames) {
+        const us = str(u).replace(/^@/, '');
+        if (us && !isAlreadyOnGraph(us, normalizedConnected)) discoveredUserSet.add(`@${us}`);
+      }
+    }
+    if (Array.isArray(d.discovered_emails)) {
+      for (const em of d.discovered_emails) {
+        const es = str(em);
+        if (es && !isAlreadyOnGraph(es, normalizedConnected)) discoveredEmailSet.add(es);
+      }
+    }
+    if (Array.isArray(d.web_mentions) && d.web_mentions.length > 0) {
+      pushUnique(socialItems, 'Веб-упоминания', `найдено ${d.web_mentions.length}`, 'blue');
+    }
+    const callerHits = Number(d.caller_id_hits_count ?? 0);
+    if (Number.isFinite(callerHits) && callerHits > 0) {
+      pushUnique(socialItems, 'Caller ID / Отзывы', `найдено ${callerHits}`, 'amber');
+    }
+
+    // Telegram public profile/channel metadata
+    if (res.provider === 'telegram-public') {
+      const tgType = str(d.entity_type);
+      if (tgType) pushUnique(socialItems, 'Тип Telegram', tgType, 'blue');
+      const subs = Number(d.subscribers ?? d.members_count ?? 0);
+      if (Number.isFinite(subs) && subs > 0) pushUnique(socialItems, 'Подписчики', subs.toLocaleString('ru-RU'), 'emerald');
+      if (d.verified === true) pushUnique(socialItems, 'Верификация', 'Verified ✓', 'emerald');
+      if (d.scam === true) pushUnique(threatItems, 'Telegram SCAM', 'Помечен как SCAM', 'rose');
+      if (d.fragment_nft === true) pushUnique(socialItems, 'Fragment TON', 'NFT-юзернейм', 'violet');
+    }
+
+    // 8. CRYPTO WALLET & WEB3 (crypto-blockchain, etherscan, crypto-contract, crypto-labels, crypto-aml, ens-resolver)
+    const isCryptoData =
+      res.provider.startsWith('crypto-') ||
+      res.provider === 'etherscan' ||
+      res.provider === 'ens-resolver' ||
+      Boolean(d.balance_usd !== undefined || d.total_usd !== undefined || d.ens_name || d.is_contract !== undefined);
+    if (isCryptoData) {
+      const chain = str(d.chain ?? d.network);
+      if (chain) pushUnique(cryptoItems, 'Сеть', chain.toUpperCase(), 'blue');
+      if (Array.isArray(d.active_chains) && d.active_chains.length > 0) {
+        const chs = d.active_chains.map((c) => str(c).toUpperCase()).filter(Boolean);
+        if (chs.length > 0) pushUnique(cryptoItems, 'Активные сети', chs.slice(0, 6).join(', '), 'blue');
+      }
+      const usdVal = Number(d.total_usd ?? d.balance_usd ?? NaN);
+      if (Number.isFinite(usdVal) && usdVal > 0) {
+        pushUnique(cryptoItems, 'Баланс USD', `$${usdVal.toLocaleString('en-US', { maximumFractionDigits: 2 })}`, 'emerald');
+      } else {
+        const bal = str(d.balance ?? d.native_balance);
+        if (bal && bal !== '0') pushUnique(cryptoItems, 'Баланс', bal.slice(0, 28), 'emerald');
+      }
+      const txCount = Number(d.tx_count ?? d.transactions_count ?? d.txCount ?? 0);
+      if (Number.isFinite(txCount) && txCount > 0) {
+        pushUnique(cryptoItems, 'Транзакции', String(txCount), 'neutral');
+      }
+      const ens = str(d.ens_name ?? d.ens);
+      if (ens && !isAlreadyOnGraph(ens, normalizedConnected)) {
+        pushUnique(cryptoItems, 'ENS', ens, 'violet');
+      }
+      if (d.is_contract === true) {
+        const cname = str(d.contract_name ?? d.token_name);
+        pushUnique(cryptoItems, 'Смарт-контракт', cname || 'Да', 'amber');
+      }
+      const rawLabels = Array.isArray(d.labels) ? d.labels : d.entity_label ? [d.entity_label] : [];
+      for (const l of rawLabels) {
+        const ls = typeof l === 'string' ? l.trim() : str(asObj(l).name ?? asObj(l).label);
+        if (ls) cryptoLabelSet.add(ls);
+      }
+      if (d.sanctioned === true || d.ofac_match === true) {
+        pushUnique(threatItems, 'Крипто-санкции', 'OFAC / Санкционный адрес', 'rose');
+      }
+      const amlRisk = str(d.aml_risk ?? d.risk_level);
+      if (amlRisk && /high|critical|severe|sanction/i.test(amlRisk)) {
+        pushUnique(threatItems, 'AML риск', amlRisk, 'rose');
+      }
+    }
+
+    // 9. EMAIL INTEL, SMTP, HOLEHE & PGP
+    const isEmailData =
+      res.provider === 'email-intel' ||
+      res.provider === 'holehe' ||
+      res.provider === 'pgp-keyserver' ||
+      Boolean(d.smtp_status || d.gravatar_found !== undefined || Array.isArray(d.registered_services));
+    if (isEmailData) {
+      const smtpStatus = str(d.smtp_status);
+      if (smtpStatus) {
+        const map: Record<string, { text: string; tone: FactTone }> = {
+          exists: { text: 'Ящик существует (250 OK)', tone: 'emerald' },
+          not_found: { text: 'Ящик не найден (550)', tone: 'rose' },
+          catch_all: { text: 'Catch-All домен', tone: 'amber' },
+        };
+        const mapped = map[smtpStatus.toLowerCase()] ?? { text: smtpStatus, tone: 'neutral' as FactTone };
+        pushUnique(emailItems, 'SMTP проверка', mapped.text, mapped.tone);
+      }
+      if (d.smtp_starttls === true) pushUnique(emailItems, 'STARTTLS', 'Поддерживается', 'emerald');
+      if (d.disposable === true) pushUnique(emailItems, 'Тип почты', 'Одноразовый домен', 'rose');
+      if (d.gravatar_found === true) {
+        const gUrl = safeFactHref(str(d.gravatar_url));
+        pushUnique(
+          emailItems,
+          'Gravatar',
+          gUrl ? shortLinkDisplay(gUrl) : 'Профиль найден',
+          'blue',
+          gUrl ? { href: gUrl, hostname: 'gravatar.com', badge: 'Профиль' } : undefined,
+        );
+      }
+      const holeheList = Array.isArray(d.registered_services)
+        ? d.registered_services
+        : Array.isArray(d.services)
+          ? d.services
+          : [];
+      for (const s of holeheList) {
+        const ss = typeof s === 'string' ? s.trim() : str(asObj(s).name ?? asObj(s).domain);
+        if (ss) registeredServiceSet.add(ss);
+      }
+      if (Array.isArray(d.pgp_keys) && d.pgp_keys.length > 0) {
+        pushUnique(emailItems, 'PGP ключи', `найдено ${d.pgp_keys.length}`, 'violet');
+      }
+    }
+
+    // 10. CORPORATE, PERSON, SANCTIONS & ASN (gleif, sec-edgar, opensanctions, person-public-intel, bgpview)
+    const isCorpData =
+      res.provider === 'gleif-company' ||
+      res.provider === 'sec-edgar' ||
+      res.provider === 'opensanctions-corp' ||
+      res.provider === 'person-public-intel' ||
+      res.provider === 'bgpview-peeringdb' ||
+      res.provider === 'bgp-asn';
+    if (isCorpData) {
+      const legalName = str(d.legal_name ?? d.company_name);
+      if (legalName && !isAlreadyOnGraph(legalName, normalizedConnected)) {
+        pushUnique(corpItems, 'Юр. название', legalName.slice(0, 64), 'blue');
+      }
+      const lei = str(d.lei);
+      if (lei) pushUnique(corpItems, 'LEI', lei, 'emerald');
+      const jurisdiction = str(d.jurisdiction);
+      if (jurisdiction) pushUnique(corpItems, 'Юрисдикция', jurisdiction, 'neutral');
+      const entityStatus = str(d.entity_status ?? d.registration_status);
+      if (entityStatus) {
+        pushUnique(corpItems, 'Статус', entityStatus, /active|issued/i.test(entityStatus) ? 'emerald' : 'amber');
+      }
+      const cik = str(d.cik);
+      if (cik) pushUnique(corpItems, 'SEC CIK', cik, 'blue');
+      const sic = str(d.sic_description);
+      if (sic) pushUnique(corpItems, 'Отрасль (SIC)', sic.slice(0, 56), 'neutral');
+      const translit = str(d.transliterated_name);
+      if (translit) pushUnique(corpItems, 'Транслитерация', translit, 'blue');
+      if (Array.isArray(d.orcid_profiles) && d.orcid_profiles.length > 0) {
+        pushUnique(corpItems, 'ORCID', `найдено ${d.orcid_profiles.length}`, 'emerald');
+      }
+      const sanctionsCnt = Number(d.sanctions_count ?? (Array.isArray(d.sanctions_matches) ? d.sanctions_matches.length : 0));
+      if (Number.isFinite(sanctionsCnt) && sanctionsCnt > 0) {
+        pushUnique(threatItems, 'Санкции (OpenSanctions)', `${sanctionsCnt} совпадений`, 'rose');
+      }
+      const prefixesCnt = Number(d.announced_prefixes_count ?? (Array.isArray(d.prefixes) ? d.prefixes.length : 0));
+      if (Number.isFinite(prefixesCnt) && prefixesCnt > 0) {
+        pushUnique(corpItems, 'BGP префиксы', String(prefixesCnt), 'blue');
+      }
+      const ixCnt = Number(d.ix_count ?? 0);
+      if (Number.isFinite(ixCnt) && ixCnt > 0) {
+        pushUnique(corpItems, 'Точки обмена (IX)', String(ixCnt), 'neutral');
+      }
+    }
   }
 
   // Emit merged array facts (deduplicated across all providers)
@@ -328,6 +655,21 @@ export function extractEntityFactBlocks(
   }
   if (endpointSet.size > 0) {
     pushUnique(archiveItems, 'JS-эндпоинты', Array.from(endpointSet).slice(0, 4).join(', '), 'violet');
+  }
+  if (platformSet.size > 0) {
+    pushUnique(socialItems, 'Площадки', Array.from(platformSet).slice(0, 8).join(', '), 'violet');
+  }
+  if (discoveredUserSet.size > 0) {
+    pushUnique(socialItems, 'Связанные ники', Array.from(discoveredUserSet).slice(0, 5).join(', '), 'blue');
+  }
+  if (discoveredEmailSet.size > 0) {
+    pushUnique(socialItems, 'Связанные email', Array.from(discoveredEmailSet).slice(0, 4).join(', '), 'emerald');
+  }
+  if (registeredServiceSet.size > 0) {
+    pushUnique(emailItems, 'Сервисы (регистрации)', Array.from(registeredServiceSet).slice(0, 8).join(', '), 'violet');
+  }
+  if (cryptoLabelSet.size > 0) {
+    pushUnique(cryptoItems, 'Метки / Биржи', Array.from(cryptoLabelSet).slice(0, 5).join(', '), 'amber');
   }
 
   const blocks: ExtractedFactBlock[] = [];
@@ -395,6 +737,72 @@ export function extractEntityFactBlocks(
       relation: 'reputation',
       color: '#f43f5e',
       items: threatItems.slice(0, 5),
+    });
+  }
+
+  if (phoneItems.length > 0) {
+    blocks.push({
+      categoryKey: 'phone',
+      title: 'Телеком и номер',
+      category: 'INFO · Телефон',
+      relation: 'telecom_info',
+      color: '#38bdf8',
+      items: phoneItems.slice(0, 6),
+    });
+  }
+
+  if (messengerItems.length > 0) {
+    blocks.push({
+      categoryKey: 'messengers',
+      title: 'Мессенджеры',
+      category: 'INFO · Мессенджеры',
+      relation: 'messengers',
+      color: '#a78bfa',
+      items: messengerItems.slice(0, 6),
+    });
+  }
+
+  if (socialItems.length > 0) {
+    blocks.push({
+      categoryKey: 'socials',
+      title: 'Соцсети и упоминания',
+      category: 'INFO · Соцсети',
+      relation: 'social_footprint',
+      color: '#8b5cf6',
+      items: socialItems.slice(0, 5),
+    });
+  }
+
+  if (cryptoItems.length > 0) {
+    blocks.push({
+      categoryKey: 'crypto',
+      title: 'Крипто и Web3',
+      category: 'INFO · Крипто',
+      relation: 'crypto_intel',
+      color: '#10b981',
+      items: cryptoItems.slice(0, 6),
+    });
+  }
+
+  if (emailItems.length > 0) {
+    blocks.push({
+      categoryKey: 'email',
+      title: 'Почта и сервисы',
+      category: 'INFO · Почта',
+      relation: 'email_intel',
+      color: '#60a5fa',
+      items: emailItems.slice(0, 6),
+    });
+  }
+
+  if (corpItems.length > 0) {
+    blocks.push({
+      categoryKey: 'corp',
+      title: 'Досье и реестры',
+      category: 'INFO · Досье',
+      relation: 'entity_profile',
+      color: '#fbbf24',
+      items: corpItems.slice(0, 6),
     });
   }
 

@@ -182,7 +182,7 @@ export class GraphService {
           where: { id: { in: Array.from(visited) }, ...(accessibleEntity ?? {}) },
           include: {
             findings: { orderBy: { createdAt: 'desc' }, take: 20 },
-            results: { orderBy: { fetchedAt: 'desc' }, take: 40 },
+            results: { orderBy: { fetchedAt: 'desc' }, distinct: ['provider'] },
           },
         })
       : [];

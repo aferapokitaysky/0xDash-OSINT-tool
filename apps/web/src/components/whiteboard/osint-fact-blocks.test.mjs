@@ -144,3 +144,138 @@ test('extractEntityFactBlocks extracts object SSL issuer, merges cross-provider 
   // NaN checked_lists with listed_count=0 must be ignored rather than rendering '0 / NaN'
   assert.equal(threatBlock, undefined);
 });
+
+test('extractEntityFactBlocks creates Telecom, Messengers & Socials INFO blocks for PHONE entities', () => {
+  const node = {
+    id: 'n-phone',
+    label: '+380689573445',
+    kind: 'PHONE',
+    riskScore: 1,
+    results: [
+      {
+        id: 'r-phone',
+        provider: 'phone-intel',
+        status: 'OK',
+        data: {
+          e164: '+380689573445',
+          country: 'Ukraine',
+          iso_code: 'UA',
+          timezone: 'UTC+2',
+          carrier: 'Kyivstar',
+          line_type: 'MOBILE',
+          messengers: [
+            { platform: 'Telegram', domain: 'telegram.org', status: 'FOUND', url: 'https://t.me/alex_ua', note: 'Alex · @alex_ua' },
+            { platform: 'WhatsApp', domain: 'whatsapp.com', status: 'CHECK_DIRECT', url: 'https://wa.me/380689573445', note: 'Direct link' },
+            { platform: 'Signal', domain: 'signal.org', status: 'CHECK_DIRECT', url: 'https://signal.me/#p/+380689573445', note: 'Direct link' },
+          ],
+          found_platforms: ['Telegram', 'Instagram'],
+          profiles: [{ platform: 'Instagram', url: 'https://instagram.com/alex_ua', name: '@alex_ua' }],
+          discovered_usernames: ['alex_ua'],
+          web_mentions: [{ title: 'Hit 1', url: 'https://instagram.com/alex_ua' }],
+        },
+      },
+    ],
+  };
+
+  // Mark Kyivstar and +380689573445 as already connected on graph
+  const connected = new Set(['+380689573445', 'kyivstar']);
+  const blocks = extractEntityFactBlocks(node, connected);
+
+  const phoneBlock = blocks.find((b) => b.categoryKey === 'phone');
+  assert.ok(phoneBlock, 'Expected Telecom INFO block');
+  assert.ok(phoneBlock.items.some((i) => i.label === 'Страна' && i.value === 'Ukraine (UA)'));
+  // Carrier Kyivstar is already on the graph, so it must not be duplicated
+  assert.ok(!phoneBlock.items.some((i) => i.label === 'Оператор'));
+
+  const msgBlock = blocks.find((b) => b.categoryKey === 'messengers');
+  assert.ok(msgBlock, 'Expected Messengers INFO block');
+  const tgItem = msgBlock.items.find((i) => i.label === 'Telegram');
+  assert.ok(tgItem && tgItem.href === 'https://t.me/alex_ua' && tgItem.hostname === 'telegram.org' && tgItem.badge === 'Найден');
+  const waItem = msgBlock.items.find((i) => i.label === 'WhatsApp');
+  assert.ok(waItem && waItem.href === 'https://wa.me/380689573445' && waItem.hostname === 'whatsapp.com' && waItem.value === 'wa.me/380689573445');
+
+  const socBlock = blocks.find((b) => b.categoryKey === 'socials');
+  assert.ok(socBlock, 'Expected Socials INFO block');
+  const igItem = socBlock.items.find((i) => i.label === 'Instagram');
+  assert.ok(igItem && igItem.href === 'https://instagram.com/alex_ua' && igItem.hostname === 'instagram.com');
+  assert.ok(socBlock.items.some((i) => i.label === 'Связанные ники' && i.value.includes('@alex_ua')));
+});
+
+test('extractEntityFactBlocks creates Crypto, Email & Corporate INFO blocks across all remaining entity types', () => {
+  const cryptoNode = {
+    id: 'n-eth',
+    label: '0x28c6c06298d514db089934071355e5743bf21d60',
+    kind: 'CRYPTO_WALLET',
+    riskScore: 0,
+    results: [
+      {
+        id: 'r-c1',
+        provider: 'crypto-blockchain',
+        status: 'OK',
+        data: {
+          active_chains: ['eth', 'arb'],
+          total_usd: 125430.5,
+          tx_count: 842,
+          labels: ['Binance Hot Wallet'],
+        },
+      },
+      {
+        id: 'r-c2',
+        provider: 'ens-resolver',
+        status: 'OK',
+        data: { ens_name: 'treasury.eth' },
+      },
+    ],
+  };
+  const cryptoBlocks = extractEntityFactBlocks(cryptoNode, new Set());
+  const cBlock = cryptoBlocks.find((b) => b.categoryKey === 'crypto');
+  assert.ok(cBlock, 'Expected Crypto INFO block');
+  assert.ok(cBlock.items.some((i) => i.label === 'Активные сети' && i.value === 'ETH, ARB'));
+  assert.ok(cBlock.items.some((i) => i.label === 'ENS' && i.value === 'treasury.eth'));
+  assert.ok(cBlock.items.some((i) => i.label === 'Метки / Биржи' && i.value.includes('Binance Hot Wallet')));
+
+  const emailNode = {
+    id: 'n-em',
+    label: 'analyst@example.org',
+    kind: 'EMAIL',
+    riskScore: 0,
+    results: [
+      {
+        id: 'r-e1',
+        provider: 'email-intel',
+        status: 'OK',
+        data: { smtp_status: 'exists', smtp_starttls: true, gravatar_found: true },
+      },
+      {
+        id: 'r-e2',
+        provider: 'holehe',
+        status: 'OK',
+        data: { registered_services: ['github', 'twitter', 'spotify'] },
+      },
+    ],
+  };
+  const emailBlocks = extractEntityFactBlocks(emailNode, new Set());
+  const eBlock = emailBlocks.find((b) => b.categoryKey === 'email');
+  assert.ok(eBlock, 'Expected Email INFO block');
+  assert.ok(eBlock.items.some((i) => i.label === 'SMTP проверка' && i.value.includes('250 OK')));
+  assert.ok(eBlock.items.some((i) => i.label === 'Сервисы (регистрации)' && i.value.includes('github')));
+
+  const corpNode = {
+    id: 'n-corp',
+    label: 'ACME Holdings Ltd',
+    kind: 'COMPANY',
+    riskScore: 0,
+    results: [
+      {
+        id: 'r-g1',
+        provider: 'gleif-company',
+        status: 'OK',
+        data: { lei: '5493001KJTIIGC8Y1R12', jurisdiction: 'GB', entity_status: 'ACTIVE' },
+      },
+    ],
+  };
+  const corpBlocks = extractEntityFactBlocks(corpNode, new Set());
+  const gBlock = corpBlocks.find((b) => b.categoryKey === 'corp');
+  assert.ok(gBlock, 'Expected Corporate INFO block');
+  assert.ok(gBlock.items.some((i) => i.label === 'LEI' && i.value === '5493001KJTIIGC8Y1R12'));
+});

@@ -31,13 +31,55 @@ export function handlePosition(geom: CardGeometry, side: HandleSide): { x: numbe
   }
 }
 
-export function bestAnchors(a: CardGeometry, b: CardGeometry, pad = 3): AnchorResult {
+export type EdgeLayoutFlow = 'auto' | 'horizontal' | 'vertical';
+
+export function bestAnchors(
+  a: CardGeometry,
+  b: CardGeometry,
+  pad = 3,
+  flow: EdgeLayoutFlow = 'auto',
+): AnchorResult {
   const acx = a.x + a.w / 2;
   const acy = a.y + a.h / 2;
   const bcx = b.x + b.w / 2;
   const bcy = b.y + b.h / 2;
   const dx = bcx - acx;
   const dy = bcy - acy;
+
+  const horizRightGap = b.x - (a.x + a.w);
+  const horizLeftGap = a.x - (b.x + b.w);
+  const vertDownGap = b.y - (a.y + a.h);
+  const vertUpGap = a.y - (b.y + b.h);
+
+  if (flow === 'vertical') {
+    if (vertDownGap >= -8) {
+      return { x1: acx, y1: a.y + a.h + pad, x2: bcx, y2: b.y - pad, axis: 'vertical' };
+    }
+    if (vertUpGap >= -8) {
+      return { x1: acx, y1: a.y - pad, x2: bcx, y2: b.y + b.h + pad, axis: 'vertical' };
+    }
+  } else if (flow === 'horizontal') {
+    if (horizRightGap >= -8) {
+      return { x1: a.x + a.w + pad, y1: acy, x2: b.x - pad, y2: bcy, axis: 'horizontal' };
+    }
+    if (horizLeftGap >= -8) {
+      return { x1: a.x - pad, y1: acy, x2: b.x + b.w + pad, y2: bcy, axis: 'horizontal' };
+    }
+  }
+
+  // Auto mode: prefer the axis with a clear edge-to-edge gap so wide cards stacked vertically connect top/bottom cleanly
+  const maxVertGap = Math.max(vertDownGap, vertUpGap);
+  const maxHorizGap = Math.max(horizRightGap, horizLeftGap);
+  if (maxVertGap >= 16 && maxHorizGap < 16) {
+    return dy >= 0
+      ? { x1: acx, y1: a.y + a.h + pad, x2: bcx, y2: b.y - pad, axis: 'vertical' }
+      : { x1: acx, y1: a.y - pad, x2: bcx, y2: b.y + b.h + pad, axis: 'vertical' };
+  }
+  if (maxHorizGap >= 16 && maxVertGap < 16) {
+    return dx >= 0
+      ? { x1: a.x + a.w + pad, y1: acy, x2: b.x - pad, y2: bcy, axis: 'horizontal' }
+      : { x1: a.x - pad, y1: acy, x2: b.x + b.w + pad, y2: bcy, axis: 'horizontal' };
+  }
 
   if (Math.abs(dx) >= Math.abs(dy)) {
     return dx >= 0
@@ -47,6 +89,130 @@ export function bestAnchors(a: CardGeometry, b: CardGeometry, pad = 3): AnchorRe
   return dy >= 0
     ? { x1: acx, y1: a.y + a.h + pad, x2: bcx, y2: b.y - pad, axis: 'vertical' }
     : { x1: acx, y1: a.y - pad, x2: bcx, y2: b.y + b.h + pad, axis: 'vertical' };
+}
+
+export interface SmoothEdgeRoute {
+  path: string;
+  labelX: number;
+  labelY: number;
+}
+
+/**
+ * Computes smooth S-curved cubic Bezier paths for all visible edges with automatic
+ * non-crossing port fan-out along card sides and exact midpoint label coordinates (t=0.5).
+ */
+export function computeSmoothBezierEdges(
+  edges: Array<{ id: string; source: string; target: string }>,
+  geometries: Record<string, CardGeometry>,
+  flow: EdgeLayoutFlow = 'auto',
+  pad = 3,
+): Record<string, SmoothEdgeRoute> {
+  type EdgeSlot = {
+    edge: { id: string; source: string; target: string };
+    a: CardGeometry;
+    b: CardGeometry;
+    sourceSide: HandleSide;
+    targetSide: HandleSide;
+    axis: 'horizontal' | 'vertical';
+  };
+
+  const slots: EdgeSlot[] = [];
+  const sideBuckets = new Map<string, Array<{ edgeId: string; isSource: boolean; sortKey: number }>>();
+
+  const addBucket = (cardId: string, side: HandleSide, edgeId: string, isSource: boolean, sortKey: number) => {
+    const key = `${cardId}:${side}`;
+    const list = sideBuckets.get(key) ?? [];
+    list.push({ edgeId, isSource, sortKey });
+    sideBuckets.set(key, list);
+  };
+
+  for (const edge of edges) {
+    const a = geometries[edge.source];
+    const b = geometries[edge.target];
+    if (!a || !b || edge.source === edge.target) continue;
+    const anchor = bestAnchors(a, b, pad, flow);
+    let sourceSide: HandleSide;
+    let targetSide: HandleSide;
+    if (anchor.axis === 'horizontal') {
+      if (anchor.x2 >= anchor.x1) {
+        sourceSide = 'right';
+        targetSide = 'left';
+      } else {
+        sourceSide = 'left';
+        targetSide = 'right';
+      }
+    } else if (anchor.y2 >= anchor.y1) {
+      sourceSide = 'bottom';
+      targetSide = 'top';
+    } else {
+      sourceSide = 'top';
+      targetSide = 'bottom';
+    }
+    slots.push({ edge, a, b, sourceSide, targetSide, axis: anchor.axis });
+    const aSort = sourceSide === 'left' || sourceSide === 'right' ? b.y + b.h / 2 : b.x + b.w / 2;
+    const bSort = targetSide === 'left' || targetSide === 'right' ? a.y + a.h / 2 : a.x + a.w / 2;
+    addBucket(edge.source, sourceSide, edge.id, true, aSort);
+    addBucket(edge.target, targetSide, edge.id, false, bSort);
+  }
+
+  // Sort each side bucket by neighbor coordinate so curves fan out without crossing
+  const portIndexMap = new Map<string, { index: number; count: number }>();
+  sideBuckets.forEach((list, key) => {
+    list.sort((x, y) => x.sortKey - y.sortKey || x.edgeId.localeCompare(y.edgeId));
+    list.forEach((entry, idx) => {
+      portIndexMap.set(`${key}:${entry.edgeId}:${entry.isSource ? 's' : 't'}`, { index: idx, count: list.length });
+    });
+  });
+
+  const portCoord = (card: CardGeometry, side: HandleSide, idx: number, count: number): { x: number; y: number } => {
+    const isHoriz = side === 'left' || side === 'right';
+    const span = isHoriz ? card.h : card.w;
+    const usable = Math.max(0, span * 0.65);
+    const step = count > 1 ? Math.min(12, usable / (count - 1)) : 0;
+    const offset = (idx - (count - 1) / 2) * step;
+    if (side === 'right') return { x: card.x + card.w + pad, y: card.y + card.h / 2 + offset };
+    if (side === 'left') return { x: card.x - pad, y: card.y + card.h / 2 + offset };
+    if (side === 'bottom') return { x: card.x + card.w / 2 + offset, y: card.y + card.h + pad };
+    return { x: card.x + card.w / 2 + offset, y: card.y - pad };
+  };
+
+  const routes: Record<string, SmoothEdgeRoute> = {};
+  for (const s of slots) {
+    const sp = portIndexMap.get(`${s.edge.source}:${s.sourceSide}:${s.edge.id}:s`) ?? { index: 0, count: 1 };
+    const tp = portIndexMap.get(`${s.edge.target}:${s.targetSide}:${s.edge.id}:t`) ?? { index: 0, count: 1 };
+    const p1 = portCoord(s.a, s.sourceSide, sp.index, sp.count);
+    const p2 = portCoord(s.b, s.targetSide, tp.index, tp.count);
+
+    let cx1: number;
+    let cy1: number;
+    let cx2: number;
+    let cy2: number;
+    if (s.axis === 'horizontal') {
+      const dist = Math.abs(p2.x - p1.x);
+      const offset = Math.max(40, Math.min(160, dist * 0.48));
+      const dir = s.sourceSide === 'right' ? 1 : -1;
+      cx1 = p1.x + dir * offset;
+      cy1 = p1.y;
+      cx2 = p2.x - dir * offset;
+      cy2 = p2.y;
+    } else {
+      const dist = Math.abs(p2.y - p1.y);
+      const offset = Math.max(40, Math.min(160, dist * 0.48));
+      const dir = s.sourceSide === 'bottom' ? 1 : -1;
+      cx1 = p1.x;
+      cy1 = p1.y + dir * offset;
+      cx2 = p2.x;
+      cy2 = p2.y - dir * offset;
+    }
+
+    const path = `M ${p1.x} ${p1.y} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${p2.x} ${p2.y}`;
+    // Exact cubic Bezier midpoint at t = 0.5
+    const labelX = 0.125 * p1.x + 0.375 * cx1 + 0.375 * cx2 + 0.125 * p2.x;
+    const labelY = 0.125 * p1.y + 0.375 * cy1 + 0.375 * cy2 + 0.125 * p2.y;
+    routes[s.edge.id] = { path, labelX, labelY };
+  }
+
+  return routes;
 }
 
 export function bezierPath(
@@ -424,7 +590,7 @@ export function computeRadialLayout(
     const minimumCircumference = ids.length > 1 ? (halfDiagonal * 2 + 36) / (2 * Math.sin(Math.PI / ids.length)) : 0;
     const radius = Math.max(previousRadius + previousHalfDiagonal + halfDiagonal + 54, minimumCircumference);
     ids.forEach((id, index) => {
-      const angle = -Math.PI / 2 + index * Math.PI * 2 / ids.length;
+      const angle = -Math.PI / 2 + (level - 1) * Math.PI / 2 + index * Math.PI * 2 / ids.length;
       out[id] = { x: Math.round(center.x + Math.cos(angle) * radius - size(id).w / 2), y: Math.round(center.y + Math.sin(angle) * radius - size(id).h / 2) };
     });
     previousRadius = radius;
@@ -678,10 +844,16 @@ export function computeCascadeTreeLayout(params: {
     }
 
     // 2. Строим остовное дерево BFS от корня (приоритет исходящих связей)
+    const infoOwners = new Set((params.notes as Array<{ kind?: string; sourceEntityId?: string }>)
+      .filter((note) => note.kind === 'info-fact' && note.sourceEntityId && !hidden.has((note as { id?: string }).id ?? ''))
+      .map((note) => note.sourceEntityId));
+    const peers = !params.rootId && component.length > 1 && component.every((id) =>
+      byId.get(id)?.kind === byId.get(root)?.kind && (infoOwners.has(id) || results.has(id) || maps.has(id)))
+      ? component.slice().sort() : [root];
     const children = new Map<string, string[]>(component.map((id) => [id, []]));
-    const depth = new Map<string, number>([[root, 0]]);
-    const visited = new Set<string>([root]);
-    const bfsQueue: string[] = [root];
+    const depth = new Map<string, number>(peers.map((id) => [id, 0]));
+    const visited = new Set<string>(peers);
+    const bfsQueue: string[] = [...peers];
 
     for (let i = 0; i < bfsQueue.length; i++) {
       const parent = bfsQueue[i];
@@ -710,7 +882,7 @@ export function computeCascadeTreeLayout(params: {
       subtreeCount.set(id, total);
       return total;
     };
-    countSubtree(root);
+    peers.forEach(countSubtree);
 
     for (const [, kids] of Array.from(children.entries())) {
       kids.sort((a, b) => {
@@ -746,7 +918,17 @@ export function computeCascadeTreeLayout(params: {
 
       const subtreeWidth = new Map<string, number>();
       const measureWidth = (id: string): number => {
-        const ownW = sizeOf(id, 'entity').w;
+        const detailIds = [
+          ...(params.notes as Array<{ id: string; kind?: string; sourceEntityId?: string }>)
+            .filter((note) => note.kind === 'info-fact' && note.sourceEntityId === id && !hidden.has(note.id))
+            .map((note) => ({ id: note.id, kind: 'note' as const })),
+          ...(results.get(id) ?? []).map((card) => ({ id: card.id, kind: 'result' as const })),
+          ...(maps.get(id) ?? []).map((map) => ({ id: map.id, kind: 'map' as const })),
+        ];
+        const detailWidth = detailIds.length
+          ? Math.min(3, detailIds.length) * (Math.max(...detailIds.map((item) => sizeOf(item.id, item.kind).w)) + NODE_GAP_X) - NODE_GAP_X
+          : 0;
+        const ownW = Math.max(sizeOf(id, 'entity').w, detailWidth);
         const kids = children.get(id) ?? [];
         if (kids.length === 0) {
           subtreeWidth.set(id, ownW);
@@ -757,7 +939,7 @@ export function computeCascadeTreeLayout(params: {
         subtreeWidth.set(id, total);
         return total;
       };
-      measureWidth(root);
+      peers.forEach(measureWidth);
 
       const placeVertical = (id: string, leftX: number) => {
         const d = depth.get(id) ?? 0;
@@ -776,7 +958,11 @@ export function computeCascadeTreeLayout(params: {
           childLeft += kw + NODE_GAP_X;
         }
       };
-      placeVertical(root, START_X);
+      let rootLeft = START_X;
+      for (const peer of peers) {
+        placeVertical(peer, rootLeft);
+        rootLeft += (subtreeWidth.get(peer) ?? sizeOf(peer, 'entity').w) + NODE_GAP_X;
+      }
     } else {
       // Слева → направо: главный блок слева по центру, справа столбцом его ветки, ещё правее — их ветки
       const colMaxW = new Map<number, number>();
@@ -805,7 +991,7 @@ export function computeCascadeTreeLayout(params: {
         subtreeHeight.set(id, total);
         return total;
       };
-      const totalCompH = measureHeight(root);
+      const totalCompH = peers.reduce((sum, peer, index) => sum + measureHeight(peer) + (index ? NODE_GAP_Y : 0), 0);
 
       const placeHorizontal = (id: string, topY: number) => {
         const d = depth.get(id) ?? 0;
@@ -824,7 +1010,11 @@ export function computeCascadeTreeLayout(params: {
           childTop += kh + NODE_GAP_Y;
         }
       };
-      placeHorizontal(root, cursorY);
+      let rootTop = cursorY;
+      for (const peer of peers) {
+        placeHorizontal(peer, rootTop);
+        rootTop += (subtreeHeight.get(peer) ?? sizeOf(peer, 'entity').h) + NODE_GAP_Y;
+      }
       compBottom = Math.max(compBottom, cursorY + totalCompH);
     }
 
@@ -832,28 +1022,56 @@ export function computeCascadeTreeLayout(params: {
       if (output[id]) compBottom = Math.max(compBottom, output[id].y + sizeOf(id, 'entity').h);
     }
 
-    // 6. Видимые карточки отчётов и карт компонента — компактной многострочной сеткой под деревом (не в одну линию!)
-    const detailItems: Array<{ id: string; kind: 'result' | 'map'; ownerX: number; ownerId: string }> = [];
+    // 6. Видимые карточки отчётов, INFO-блоков и карт компонента — компактной многострочной сеткой под деревом
+    const detailItems: Array<{ id: string; kind: 'result' | 'map' | 'note'; ownerX: number; ownerId: string }> = [];
+    const infoNotesByOwner = new Map<string, Array<{ id: string }>>();
+    for (const note of params.notes as Array<{ id: string; kind?: string; sourceEntityId?: string }>) {
+      if (hidden.has(note.id) || output[note.id]) continue;
+      if (note.kind === 'info-fact' && note.sourceEntityId && byId.has(note.sourceEntityId)) {
+        infoNotesByOwner.set(note.sourceEntityId, [...(infoNotesByOwner.get(note.sourceEntityId) ?? []), note]);
+      }
+    }
     for (const id of component) {
       const ox = output[id]?.x ?? START_X;
+      for (const infoNote of infoNotesByOwner.get(id) ?? []) detailItems.push({ id: infoNote.id, kind: 'note', ownerX: ox, ownerId: id });
       for (const card of results.get(id) ?? []) detailItems.push({ id: card.id, kind: 'result', ownerX: ox, ownerId: id });
       for (const map of maps.get(id) ?? []) detailItems.push({ id: map.id, kind: 'map', ownerX: ox, ownerId: id });
     }
     if (detailItems.length > 0) {
-      detailItems.sort((a, b) => a.ownerX - b.ownerX || a.ownerId.localeCompare(b.ownerId));
-      const gridCols = Math.min(6, Math.max(3, Math.ceil(Math.sqrt(detailItems.length * 1.35))));
-      const cellW = Math.max(...detailItems.map((it) => sizeOf(it.id, it.kind).w)) + 28;
-      const cellH = Math.max(...detailItems.map((it) => sizeOf(it.id, it.kind).h)) + 28;
-      const shelfTopY = compBottom + 64;
-      detailItems.forEach((item, idx) => {
-        const col = idx % gridCols;
-        const row = Math.floor(idx / gridCols);
-        commit(item.id, START_X + col * cellW, shelfTopY + row * cellH);
-        const placed = output[item.id];
-        if (placed) {
-          compBottom = Math.max(compBottom, placed.y + sizeOf(item.id, item.kind).h);
+      const owners = component.filter((id) => detailItems.some((item) => item.ownerId === id))
+        .sort((a, b) => orientation === 'horizontal'
+          ? output[a].y - output[b].y || output[a].x - output[b].x
+          : output[a].x - output[b].x || output[a].y - output[b].y);
+      if (orientation === 'horizontal') {
+        const detailX = Math.max(...component.map((id) => output[id].x + sizeOf(id, 'entity').w)) + COL_GAP_X;
+        let nextY = cursorY;
+        for (const owner of owners) {
+          const items = detailItems.filter((item) => item.ownerId === owner);
+          let y = Math.max(nextY, output[owner].y);
+          for (const item of items) {
+            commit(item.id, detailX, y);
+            y = output[item.id].y + sizeOf(item.id, item.kind).h + NODE_GAP_Y;
+            compBottom = Math.max(compBottom, y);
+          }
+          nextY = y + NODE_GAP_Y;
         }
-      });
+      } else {
+        const detailY = compBottom + ROW_GAP_Y;
+        let nextX = START_X;
+        for (const owner of owners) {
+          const items = detailItems.filter((item) => item.ownerId === owner);
+          const cellWidth = Math.max(...items.map((item) => sizeOf(item.id, item.kind).w)) + NODE_GAP_X;
+          const cellHeight = Math.max(...items.map((item) => sizeOf(item.id, item.kind).h)) + NODE_GAP_Y;
+          const columns = Math.min(3, items.length);
+          const width = columns * cellWidth - NODE_GAP_X;
+          const x = Math.max(nextX, output[owner].x + (sizeOf(owner, 'entity').w - width) / 2);
+          items.forEach((item, index) => {
+            commit(item.id, x + (index % columns) * cellWidth, detailY + Math.floor(index / columns) * cellHeight);
+            compBottom = Math.max(compBottom, output[item.id].y + sizeOf(item.id, item.kind).h);
+          });
+          nextX = x + width + NODE_GAP_X;
+        }
+      }
     }
 
     cursorY = compBottom + COMPONENT_GAP_Y;
@@ -1010,11 +1228,19 @@ export function computeTidyLayout(params: {
       }
       x = columnX;
     }
-    // Отчёты и карты не должны перекрывать пути между основными сущностями.
-    const detailsY = Math.max(componentBottom, ...component.map((id) => output[id].y + dimensions(id, 'entity').h)) + 48;
+    // Отчёты, INFO-блоки и карты не должны перекрывать пути между основными сущностями.
+    const infoNotesByOwner = new Map<string, Array<{ id: string }>>();
+    for (const note of params.notes as Array<{ id: string; kind?: string; sourceEntityId?: string }>) {
+      if (hidden.has(note.id) || output[note.id]) continue;
+      if (note.kind === 'info-fact' && note.sourceEntityId && byId.has(note.sourceEntityId)) {
+        infoNotesByOwner.set(note.sourceEntityId, [...(infoNotesByOwner.get(note.sourceEntityId) ?? []), note]);
+      }
+    }
+    const detailsY = Math.max(componentBottom, ...component.map((id) => output[id].y + dimensions(id, 'entity').h)) + 72;
     const owners = component.slice().sort((a, b) => output[a].x - output[b].x || output[a].y - output[b].y || a.localeCompare(b));
     for (const owner of owners) {
       const details = [
+        ...(infoNotesByOwner.get(owner) ?? []).map((note) => ({ id: note.id, kind: 'note' as const })),
         ...(results.get(owner) ?? []).map((card) => ({ id: card.id, kind: 'result' as const })),
         ...(maps.get(owner) ?? []).map((card) => ({ id: card.id, kind: 'map' as const })),
       ];

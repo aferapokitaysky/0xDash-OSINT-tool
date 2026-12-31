@@ -1,4 +1,5 @@
 import { parseLimit, sliceCursorPage } from '../../common/pagination';
+import { normalizeEntityValue } from '../../common/normalize-entity';
 import { Injectable, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -153,12 +154,24 @@ export class EntitiesService {
       throw new ForbiddenException('Access denied to this entity');
     }
 
+    if (dto.notes !== undefined && dto.investigationId && !(await this.accessControl.canAccessInvestigation(user, dto.investigationId))) {
+      throw new ForbiddenException('Access denied to this investigation');
+    }
+
     const nextValue = dto.value !== undefined ? dto.value.trim() : existing.value;
     const nextKind = dto.kind ?? (existing.kind as EntityKind);
-    const nextNormalized = nextValue.toLowerCase();
+    const nextNormalized = normalizeEntityValue(nextKind, nextValue);
 
     let updated = existing;
     if (nextValue !== existing.value || nextKind !== existing.kind) {
+      if (user.role !== 'ADMIN') {
+        const otherCases = await this.prisma.investigationEntity.count({
+          where: { entityId: id, investigation: { ownerId: { not: user.id } } },
+        });
+        if (otherCases > 0) {
+          throw new ForbiddenException('Cannot change an entity used by another investigation');
+        }
+      }
       try {
         updated = await this.prisma.entity.update({
           where: { id },
@@ -177,10 +190,6 @@ export class EntitiesService {
     }
 
     if (dto.notes !== undefined && dto.investigationId) {
-      const canCase = await this.accessControl.canAccessInvestigation(user, dto.investigationId);
-      if (!canCase) {
-        throw new ForbiddenException('Access denied to this investigation');
-      }
       await this.prisma.investigationEntity.upsert({
         where: { investigationId_entityId: { investigationId: dto.investigationId, entityId: id } },
         create: {

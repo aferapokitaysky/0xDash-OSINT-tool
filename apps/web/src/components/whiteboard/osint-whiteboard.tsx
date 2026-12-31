@@ -74,7 +74,6 @@ import {
   Filter,
 } from 'lucide-react';
 import { findPotentialEntityDuplicates, findRepeatedResultFields, suggestBoardLinks } from './board-link-suggestions';
-import { routeBoardEdges } from './board-edge-routing';
 import { Whiteboard3DModal } from './whiteboard-3d';
 import { GeoMapCard } from './geo-map-card';
 import { GlobalGeoMapModal } from './global-geo-map';
@@ -117,6 +116,7 @@ import {
   computeClusterLayout,
   computeDegreeCentrality,
   computeRadialLayout,
+  computeSmoothBezierEdges,
   computeTidyLayout,
   draftBezierFromHandle,
   extractCoords,
@@ -496,7 +496,6 @@ export function OsintWhiteboard({
   }, []);
   const [isMoving, setIsMoving] = useState<boolean>(false);
   const [draggingCardIds, setDraggingCardIds] = useState<string[]>([]);
-  const lastEdgeRoutesRef = useRef<ReturnType<typeof routeBoardEdges>>({});
   const [rawJsonCards, setRawJsonCards] = useState<Record<string, boolean>>({});
   const [showMinimap, setShowMinimap] = useState<boolean>(true);
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
@@ -683,7 +682,10 @@ export function OsintWhiteboard({
       await api.saveGraph(investigation.id, payload as unknown as Record<string, unknown>);
       lastLocalSaveAtRef.current = Date.now();
       bcRef.current?.ch.postMessage({ type: 'updated', peerId: bcRef.current.peerId });
-      if (saveVersionRef.current === version) setSaveStatus('saved');
+      if (saveVersionRef.current === version) {
+        pendingSaveRef.current = null;
+        setSaveStatus('saved');
+      }
     });
     saveChainRef.current = save.catch(() => {
       if (saveVersionRef.current === version) {
@@ -1085,26 +1087,10 @@ export function OsintWhiteboard({
   }, [graph.edges, resultCards, allMaps, manualEdges, geometries, appliedLayoutFlow]);
 
   // Keep orthogonal A* routes rock-solid on clicks & panning; only bypass A* for edges attached to actively dragged cards
-  const edgeRoutes = useMemo<ReturnType<typeof routeBoardEdges>>(() => {
-    if (draggingCardIds.length > 0) {
-      const dragSet = new Set(draggingCardIds);
-      const kept: ReturnType<typeof routeBoardEdges> = {};
-      for (const edge of allEdges) {
-        if (!dragSet.has(edge.source) && !dragSet.has(edge.target) && lastEdgeRoutesRef.current[edge.id]) {
-          kept[edge.id] = lastEdgeRoutesRef.current[edge.id];
-        }
-      }
-      return kept;
-    }
-    const computed = routeBoardEdges(allEdges, geometries, appliedLayoutFlow);
-    return computed;
-  }, [allEdges, geometries, appliedLayoutFlow, draggingCardIds]);
-
-  useEffect(() => {
-    if (draggingCardIds.length === 0) {
-      lastEdgeRoutesRef.current = edgeRoutes;
-    }
-  }, [edgeRoutes, draggingCardIds.length]);
+  const smoothEdges = useMemo(
+    () => computeSmoothBezierEdges(allEdges, geometries, appliedLayoutFlow),
+    [allEdges, geometries, appliedLayoutFlow],
+  );
 
   // Mutations
   const addEntityMut = useMutation({
@@ -1430,9 +1416,9 @@ export function OsintWhiteboard({
 
     blocks.forEach((blk) => {
       const factId = `note-fact-${entityId}-${blk.categoryKey}`;
-      const bodyText = blk.items.map((it) => `${it.label}: ${it.value}`).join('\n');
-      const cardW = 256;
-      const cardH = Math.min(240, Math.max(106, 54 + blk.items.length * 36));
+      const bodyText = blk.items.map((it) => `${it.label}: ${it.href ? `${it.value} (${it.href})` : it.value}`).join('\n');
+      const cardW = 282;
+      const cardH = Math.min(310, Math.max(112, 54 + blk.items.length * 44));
       const existingIdx = nextNotes.findIndex((n) => n.id === factId);
 
       if (existingIdx >= 0) {
@@ -1700,7 +1686,7 @@ export function OsintWhiteboard({
   }
 
   function exportJson() {
-    const blob = new Blob([JSON.stringify({ investigation, graph, notes, maps: allMaps, manualEdges, strokes }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ investigation, graph: { ...graph, positions }, notes, maps, manualEdges, strokes, hiddenIds, cardColors, cardConfidence, clusters, pinnedIds, zoom, pan }, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1723,8 +1709,8 @@ export function OsintWhiteboard({
         const a = geometries[edge.source];
         const b = geometries[edge.target];
         if (!a || !b) return '';
-        const { x1, y1, x2, y2, axis } = bestAnchors(a, b);
-        const path = edgeRoutes[edge.id]?.path ?? bezierPath(x1, y1, x2, y2, axis);
+        const { x1, y1, x2, y2, axis } = bestAnchors(a, b, 3, appliedLayoutFlow);
+        const path = smoothEdges[edge.id]?.path ?? bezierPath(x1, y1, x2, y2, axis);
         return `<path d="${path}" fill="none" stroke="#98aee2" stroke-opacity="0.55" stroke-width="1.6"/>`;
       })
       .join('');
@@ -1862,7 +1848,14 @@ export function OsintWhiteboard({
   useEffect(() => {
     function isTyping(target: EventTarget | null): boolean {
       const el = target as HTMLElement | null;
-      return Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable));
+      if (!el) return false;
+      if (el.isContentEditable) return true;
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+      if (el.tagName === 'INPUT') {
+        const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+        return !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color'].includes(type);
+      }
+      return false;
     }
     function onKeyDown(e: KeyboardEvent) {
       if (e.code === 'Space' && !isTyping(e.target)) {
@@ -1918,11 +1911,14 @@ export function OsintWhiteboard({
         return;
       }
       if (mod && e.code === 'KeyY') { e.preventDefault(); redo(); return; }
-      if (mod && e.code === 'KeyA') {
+      if (mod && (e.code === 'KeyA' || e.key.toLowerCase() === 'a' || e.key.toLowerCase() === 'ф')) {
         e.preventDefault();
         e.stopPropagation();
         window.getSelection()?.removeAllRanges();
-        setSelectedIds(Object.keys(geometries));
+        const allIds = Object.keys(geometries);
+        setSelectedIds(allIds);
+        setSelectedEdgeId(null);
+        if (allIds.length > 0) showToast(`Выделено блоков: ${allIds.length}`);
         return;
       }
       if (mod && e.code === 'KeyD') { e.preventDefault(); duplicateSelectedNotes(); return; }
@@ -1961,11 +1957,11 @@ export function OsintWhiteboard({
     function onWindowBlur() {
       setSpacePressed(false);
     }
-    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
     };
@@ -1981,6 +1977,14 @@ export function OsintWhiteboard({
   function onCanvasPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     setContextMenu(null);
     setDropSpawnMenu(null);
+
+    // Blur any previously focused input/textarea when clicking the board so Cmd+A targets blocks
+    const active = document.activeElement as HTMLElement | null;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) {
+      if (!(e.target as HTMLElement | null)?.closest('input, textarea, [contenteditable="true"]')) {
+        active.blur();
+      }
+    }
 
     // Never hijack right-click on cards/edges — let their own onContextMenu fire cleanly
     if (e.button === 2 && e.target !== e.currentTarget) return;
@@ -2469,6 +2473,7 @@ export function OsintWhiteboard({
 
   function tidyBoard() {
     pushHistory();
+    const dimensions = Object.fromEntries(Array.from(containerRef.current?.querySelectorAll<HTMLElement>('[data-board-card-id]') ?? []).map((element) => [element.dataset.boardCardId!, { w: element.offsetWidth, h: element.offsetHeight }]));
     const nextPos = computeTidyLayout({
       nodes: graph.nodes,
       edges: [...graph.edges, ...manualEdges],
@@ -2477,15 +2482,15 @@ export function OsintWhiteboard({
       notes,
       hiddenIds,
       fixedPositions: Object.fromEntries([
-        ...notes.map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
+        ...notes.filter((note) => note.kind !== 'info-fact').map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
         ...pinnedIds.filter((id) => resolvedPositions[id]).map((id) => [id, resolvedPositions[id]] as const),
       ]),
-      dimensions: Object.fromEntries(Array.from(containerRef.current?.querySelectorAll<HTMLElement>('[data-board-card-id]') ?? []).map((element) => [element.dataset.boardCardId!, { w: element.offsetWidth, h: element.offsetHeight }])),
+      dimensions,
     });
     const mergedPositions = { ...positions, ...nextPos };
     setPositions(mergedPositions);
     const rect = containerRef.current?.getBoundingClientRect();
-    const arranged = Object.entries(nextPos).map(([id, position]) => ({ ...geometries[id], ...position })).filter((card) => card.w && card.h);
+    const arranged = Object.entries(nextPos).map(([id, position]) => ({ ...geometries[id], ...position, ...(dimensions[id] ?? {}) })).filter((card) => card.w && card.h);
     if (rect && arranged.length) {
       const minX = Math.min(...arranged.map((card) => card.x));
       const minY = Math.min(...arranged.map((card) => card.y));
@@ -2527,7 +2532,7 @@ export function OsintWhiteboard({
       rootId: rootEntityId,
       orientation,
       fixedPositions: Object.fromEntries([
-        ...notes.map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
+        ...notes.filter((note) => note.kind !== 'info-fact').map((note) => [note.id, resolvedPositions[note.id] ?? { x: note.x, y: note.y }] as const),
         ...pinnedIds.filter((id) => resolvedPositions[id]).map((id) => [id, resolvedPositions[id]] as const),
       ]),
       dimensions,
@@ -2602,8 +2607,8 @@ export function OsintWhiteboard({
     } else {
       return;
     }
-    const fixedIds = new Set([...pinnedIds, ...notes.map((note) => note.id)]);
-    const occupied = Object.values(geometries).filter((card) => fixedIds.has(card.id)).map(({ x, y, w, h }) => ({ x, y, w, h }));
+    const fixedIds = new Set([...pinnedIds, ...notes.filter((note) => note.kind !== 'info-fact').map((note) => note.id)]);
+    const occupied = Object.values(geometries).filter((card) => fixedIds.has(card.id)).map((card) => ({ x: card.x, y: card.y, ...(dimensions[card.id] ?? { w: card.w, h: card.h }) }));
     const adjusted = { ...positions };
     for (const card of Object.values(geometries)) {
       if (fixedIds.has(card.id)) {
@@ -2611,9 +2616,10 @@ export function OsintWhiteboard({
         continue;
       }
       const desired = nextPos[card.id] ?? { x: card.x, y: card.y };
-      const spot = findFreeSpot(desired, card.w, card.h, occupied, 36, 8, 'vertical');
+      const { w, h } = dimensions[card.id] ?? card;
+      const spot = findFreeSpot(desired, w, h, occupied, 36, 8, 'vertical');
       adjusted[card.id] = spot;
-      occupied.push({ ...spot, w: card.w, h: card.h });
+      occupied.push({ ...spot, w, h });
     }
     setPositions(adjusted);
     const rect = containerRef.current?.getBoundingClientRect();
@@ -3214,13 +3220,13 @@ export function OsintWhiteboard({
               const a = geometries[edge.source];
               const b = geometries[edge.target];
               if (!a || !b) return null;
-              const { x1, y1, x2, y2, axis } = bestAnchors(a, b);
-              const route = edgeRoutes[edge.id];
-              const d = route?.path ?? bezierPath(x1, y1, x2, y2, axis);
+              const { x1, y1, x2, y2, axis } = bestAnchors(a, b, 3, appliedLayoutFlow);
+              const smooth = smoothEdges[edge.id];
+              const d = smooth?.path ?? bezierPath(x1, y1, x2, y2, axis);
               const isPathEdge = Boolean(highlightedPath?.edgeIds.includes(edge.id));
               const isHighlighted = isPathEdge || selectedSet.has(edge.source) || selectedSet.has(edge.target) || selectedEdgeId === edge.id;
-              const midX = route?.label.x ?? (x1 + x2) / 2;
-              const midY = route?.label.y ?? (y1 + y2) / 2;
+              const midX = smooth?.labelX ?? (x1 + x2) / 2;
+              const midY = smooth?.labelY ?? (y1 + y2) / 2;
               return (
                 <g key={edge.id}>
                   {edge.sourceName && <title>{edge.sourceName}</title>}
@@ -3268,7 +3274,7 @@ export function OsintWhiteboard({
                               : 'rgba(220, 224, 235, 0.34)'
                     }
                     strokeWidth={isPathEdge ? 2.6 : isHighlighted ? 2.1 : edge.label === 'inferred_link' ? 1.7 : clusterColorByCard[edge.source] ? 1.65 : 1.45}
-                    strokeDasharray={edge.manual ? '5 4' : edge.label === 'inferred_link' ? '4 4' : undefined}
+                    strokeLinecap="round"
                     markerEnd={isPathEdge ? 'url(#wb-arrow-path)' : isHighlighted ? 'url(#wb-arrow-active)' : 'url(#wb-arrow)'}
                   />
                   {edge.label && (showAllEdgeLabels || isHighlighted || graph.edges.length + manualEdges.length <= 12) && (
@@ -3864,7 +3870,7 @@ export function OsintWhiteboard({
                     </div>
                   </div>
                   {!isCollapsedFact && (
-                    <div className="wb-scroll max-h-[200px] space-y-1.5 overflow-y-auto px-3 py-2 text-[11px]">
+                    <div className="wb-scroll max-h-[270px] space-y-1.5 overflow-y-auto px-3 py-2 text-[11px]">
                       {factItems.length > 0 ? (
                         factItems.map((it, i) => {
                           const toneCls =
@@ -3879,6 +3885,74 @@ export function OsintWhiteboard({
                                     : it.tone === 'violet'
                                       ? 'text-violet-300'
                                       : 'text-zinc-200';
+                          const safeItemHref = it.href && /^(https?:\/\/|viber:\/\/)/i.test(it.href) ? it.href : null;
+                          if (safeItemHref) {
+                            const isLocalApp = /^viber:\/\//i.test(safeItemHref);
+                            const badgeCls =
+                              it.tone === 'emerald'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : it.tone === 'blue'
+                                  ? 'bg-sky-500/20 text-sky-300'
+                                  : it.tone === 'amber'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : it.tone === 'violet'
+                                      ? 'bg-violet-500/20 text-violet-300'
+                                      : 'bg-white/[0.07] text-zinc-400';
+                            return (
+                              <div
+                                key={`${it.label}-${i}`}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                className="group/link flex items-center justify-between gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.025] px-2 py-1.5 transition hover:border-[#6c8cd5]/50 hover:bg-white/[0.06]"
+                              >
+                                <a
+                                  href={safeItemHref}
+                                  target={isLocalApp ? undefined : '_blank'}
+                                  rel={isLocalApp ? undefined : 'noopener noreferrer'}
+                                  title={isLocalApp ? 'Локальная ссылка — открывается в установленном приложении на устройстве' : undefined}
+                                  className="flex min-w-0 flex-1 items-center gap-2"
+                                >
+                                  {it.hostname && <SiteFavicon hostname={it.hostname} size={15} />}
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate text-[11px] font-medium text-zinc-100 group-hover/link:text-white">
+                                        {it.label}
+                                      </span>
+                                      {it.badge && (
+                                        <span className={`shrink-0 rounded px-1 py-0.5 text-[8.5px] font-semibold uppercase ${badgeCls}`}>
+                                          {it.badge}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className={`truncate font-mono text-[10px] ${toneCls}`}>{it.value}</div>
+                                  </div>
+                                </a>
+                                <div className="flex shrink-0 items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      copyText(safeItemHref, `${it.label} ссылка`);
+                                    }}
+                                    title="Скопировать ссылку"
+                                    aria-label={`Скопировать ссылку ${it.label}`}
+                                    className="rounded p-1 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-100"
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                  </button>
+                                  <a
+                                    href={safeItemHref}
+                                    target={isLocalApp ? undefined : '_blank'}
+                                    rel={isLocalApp ? undefined : 'noopener noreferrer'}
+                                    title={isLocalApp ? 'Открыть в приложении (если установлено)' : 'Открыть ссылку'}
+                                    aria-label={`Открыть ${it.label}`}
+                                    className="rounded p-1 text-zinc-500 transition hover:bg-white/10 hover:text-zinc-100"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                </div>
+                              </div>
+                            );
+                          }
                           return (
                             <div key={`${it.label}-${i}`} className="leading-snug">
                               <div className="text-[9.5px] uppercase tracking-wider text-zinc-500">{it.label}</div>
@@ -4687,7 +4761,7 @@ export function OsintWhiteboard({
                   <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxConfidenceOpen ? 'rotate-180' : ''}`} />
                 </button>
                 <div className={`wb-collapse ${ctxConfidenceOpen ? 'is-open' : ''}`} aria-hidden={!ctxConfidenceOpen}>
-                  <div className="mb-1.5 mt-1 space-y-0.5 rounded-lg bg-[#141416] p-1">
+                  <div className="space-y-0.5 rounded-lg bg-[#141416] p-1">
                     {CONFIDENCE_LEVELS.map((lvl) => (
                       <button
                         key={lvl.value}
@@ -4716,7 +4790,7 @@ export function OsintWhiteboard({
                   <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxClusterOpen ? 'rotate-180' : ''}`} />
                 </button>
                 <div className={`wb-collapse ${ctxClusterOpen ? 'is-open' : ''}`} aria-hidden={!ctxClusterOpen}>
-                  <div className="mb-1.5 mt-1.5 space-y-2.5 rounded-xl border border-white/[0.08] bg-[#141416] p-2.5">
+                  <div className="space-y-2.5 rounded-xl border border-white/[0.08] bg-[#141416] p-2.5">
                     <input
                       value={clusterNameDraft}
                       onChange={(e) => setClusterNameDraft(e.target.value)}
@@ -4764,7 +4838,7 @@ export function OsintWhiteboard({
                       <ChevronDown className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${ctxQueriesOpen ? 'rotate-180' : ''}`} />
                     </button>
                     <div className={`wb-collapse ${ctxQueriesOpen ? 'is-open' : ''}`} aria-hidden={!ctxQueriesOpen}>
-                      <div className="wb-scroll mb-1.5 mt-1 max-h-44 overflow-y-auto space-y-0.5 rounded-lg bg-[#141416] p-1">
+                      <div className="wb-scroll max-h-44 overflow-y-auto space-y-0.5 rounded-lg bg-[#141416] p-1">
                         {buildOsintQueries(targetNode.kind, targetNode.label).map((q) => (
                           <a
                             key={q.label}

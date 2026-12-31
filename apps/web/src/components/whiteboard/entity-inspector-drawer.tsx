@@ -246,7 +246,7 @@ export function EntityInspectorDrawer({
       for (const entry of phData.messengers) {
         const m = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
         const rawUrl = typeof m.url === 'string' ? m.url.trim() : '';
-        if (!/^(https?:|viber:|skype:)/i.test(rawUrl)) continue;
+        if (!/^(https?:\/\/|viber:\/\/)/i.test(rawUrl)) continue;
         messengers.push({
           platform: String(m.platform || 'Messenger'),
           domain: String(m.domain || ''),
@@ -671,7 +671,7 @@ export function EntityInspectorDrawer({
         {tab === 'feed' && (
           <div className="space-y-4">
             {/* Profile Hero Banner */}
-            <div className="flex items-center gap-3.5 rounded-2xl border border-white/[0.08] bg-gradient-to-r from-[#6c8cd5]/12 via-white/[0.02] to-transparent p-3.5">
+            <div className="flex items-center gap-3 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3">
               {socialFeed.avatarUrl ? (
                 <img
                   src={socialFeed.avatarUrl}
@@ -680,14 +680,14 @@ export function EntityInspectorDrawer({
                   className="h-12 w-12 shrink-0 rounded-full border border-white/15 object-cover"
                 />
               ) : (
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-[#6c8cd5]/30 bg-[#6c8cd5]/15 font-mono text-sm font-bold text-[#bacaee]">
-                  @{socialFeed.handle.slice(0, 2).toUpperCase()}
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#6c8cd5]/25 bg-[#6c8cd5]/10 text-[#bacaee]">
+                  {node.kind === 'PHONE' ? <span className="text-xs font-semibold">№</span> : <span className="font-mono text-xs font-semibold">{socialFeed.handle.slice(0, 2).toUpperCase()}</span>}
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate font-mono text-sm font-semibold text-white">@{socialFeed.handle}</span>
-                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 break-all font-mono text-sm font-semibold text-white">{node.kind === 'USERNAME' ? '@' : ''}{socialFeed.handle}</span>
+                  <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[10px] text-zinc-400">
                     {socialFeed.profiles.length} профилей
                   </span>
                   {socialFeed.webMentions.length > 0 && (
@@ -747,7 +747,7 @@ export function EntityInspectorDrawer({
                 <div className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
                   Вероятные ники и альт-аккаунты
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))] gap-1">
                   {socialFeed.suggestedHandles.map((cand) => (
                     <button
                       key={cand}
@@ -784,11 +784,11 @@ export function EntityInspectorDrawer({
                       href={dork.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1.5 text-[11px] text-zinc-200 transition hover:border-[#6c8cd5]/50 hover:bg-[#6c8cd5]/15 hover:text-white"
+                      className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-[11px] text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#6c8cd5]"
                     >
                       <SiteFavicon hostname="google.com" size={13} />
-                      <span>{dork.label}</span>
-                      <ExternalLink className="h-2.5 w-2.5 text-zinc-500" />
+                      <span className="min-w-0 flex-1 leading-snug">{dork.label}</span>
+                      <ExternalLink className="h-3 w-3 shrink-0 text-zinc-500" />
                     </a>
                   ))}
                 </div>
@@ -805,21 +805,27 @@ export function EntityInspectorDrawer({
                   {socialFeed.messengers.map((m) => {
                     const isFound = m.status === 'FOUND';
                     const isMentioned = m.status === 'MENTIONED';
+                    const isLocalApp = /^viber:\/\//i.test(m.url) || m.status === 'LOCAL_APP';
                     return (
-                      <a
+                      <div
                         key={m.platform}
-                        href={m.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
                         className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 transition ${
                           isFound
                             ? 'border-emerald-500/35 bg-emerald-500/10 hover:border-emerald-400/60'
                             : isMentioned
                               ? 'border-sky-500/30 bg-sky-500/[0.08] hover:border-sky-400/50'
-                              : 'border-white/[0.08] bg-white/[0.025] hover:border-[#6c8cd5]/45 hover:bg-white/[0.05]'
+                              : isLocalApp
+                                ? 'border-amber-500/25 bg-amber-500/[0.05] hover:border-amber-400/50'
+                                : 'border-white/[0.08] bg-white/[0.025] hover:border-[#6c8cd5]/45 hover:bg-white/[0.05]'
                         }`}
                       >
-                        <div className="flex min-w-0 items-start gap-2">
+                        <a
+                          href={m.url}
+                          target={isLocalApp ? undefined : '_blank'}
+                          rel={isLocalApp ? undefined : 'noopener noreferrer'}
+                          title={isLocalApp ? 'Локальная ссылка — требуется установленный клиент приложения' : undefined}
+                          className="flex min-w-0 flex-1 items-start gap-2"
+                        >
                           <SiteFavicon hostname={m.domain || `${m.platform.toLowerCase()}.com`} size={18} />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
@@ -830,17 +836,39 @@ export function EntityInspectorDrawer({
                                     ? 'bg-emerald-500/20 text-emerald-300'
                                     : isMentioned
                                       ? 'bg-sky-500/20 text-sky-300'
-                                      : 'bg-white/[0.07] text-zinc-400'
+                                      : isLocalApp
+                                        ? 'bg-amber-500/20 text-amber-300'
+                                        : 'bg-white/[0.07] text-zinc-400'
                                 }`}
                               >
-                                {isFound ? 'Найден' : isMentioned ? 'Упомянут' : 'Открыть'}
+                                {isFound ? 'Найден' : isMentioned ? 'Упомянут' : isLocalApp ? 'APP' : 'Открыть'}
                               </span>
                             </div>
                             {m.note && <div className="mt-0.5 line-clamp-2 text-[10.5px] text-zinc-400">{m.note}</div>}
                           </div>
+                        </a>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onCopy(m.url, `${m.platform} ссылка`)}
+                            title="Скопировать ссылку"
+                            aria-label={`Скопировать ссылку ${m.platform}`}
+                            className="rounded-md p-1 text-zinc-500 transition hover:bg-white/10 hover:text-white"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                          <a
+                            href={m.url}
+                            target={isLocalApp ? undefined : '_blank'}
+                            rel={isLocalApp ? undefined : 'noopener noreferrer'}
+                            title={isLocalApp ? 'Открыть в приложении (если установлено)' : 'Открыть ссылку'}
+                            aria-label={`Открыть ${m.platform}`}
+                            className="rounded-md p-1 text-zinc-500 transition hover:bg-white/10 hover:text-white"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
                         </div>
-                        <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-zinc-500" />
-                      </a>
+                      </div>
                     );
                   })}
                 </div>
@@ -857,7 +885,7 @@ export function EntityInspectorDrawer({
               {socialFeed.profiles.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-white/[0.08] p-4 text-center text-xs text-zinc-500">
                   {node.kind === 'PHONE'
-                    ? 'Нажмите «Проверить» сверху — провайдер проверит Telegram, WhatsApp, Viber, Signal, соцсети (IG/FB/VK/OK/TT/X/LI), доски объявлений и антиспам-базы.'
+                    ? 'Подтверждённых профилей пока нет. Ссылки выше помогают продолжить поиск вручную.'
                     : 'Нажмите «Проверить» сверху — провайдер просканирует 46 соцсетей и соберёт упоминания из поиска.'}
                 </p>
               ) : (
