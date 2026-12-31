@@ -32,7 +32,7 @@ import {
 } from '@/lib/api';
 import type { AiProgressEvent } from '@/lib/realtime';
 import { useAuth } from '@/components/providers';
-import { Badge, Button, QueryError, Skeleton } from '@/components/ui/primitives';
+import { Badge, Button, GlassSelect, QueryError, Skeleton } from '@/components/ui/primitives';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { CryptoLogo, resolveNodeCryptoNetworks } from './crypto-badge';
 import { cn } from '@/lib/utils';
@@ -192,7 +192,7 @@ export function AiAnalystModal({
   const abortRef = useRef<AbortController | null>(null);
 
   const [provider, setProvider] = useState<'gemini' | 'ollama'>('gemini');
-  const [language, setLanguage] = useState<'ru' | 'en'>('ru');
+  const [language, setLanguage] = useState<'ru' | 'uk' | 'en'>('ru');
   const [selectedModel, setSelectedModel] = useState<string>(() => {
     if (typeof window === 'undefined') return 'gemini-2.5-flash';
     try {
@@ -1029,9 +1029,11 @@ export function AiAnalystModal({
                             {msg.result?.actions && msg.result.actions.length > 0 && (
                               <div className="space-y-1 rounded-xl border border-white/[0.06] bg-[#121216] p-2">
                                 <div className="flex items-center justify-between text-[10px] text-zinc-400">
-                                  <span>Выполнено действий: {msg.result.actions.length}</span>
+                                  <span>{language === 'uk' ? 'Виконано дій' : language === 'en' ? 'Actions completed' : 'Выполнено действий'}: {msg.result.actions.length}</span>
                                   {msg.result.boardMutated && (
-                                    <span className="text-emerald-400">Доска обновлена</span>
+                                    <span className="text-emerald-400">
+                                      {language === 'uk' ? 'Дошка оновлена' : language === 'en' ? 'Board updated' : 'Доска обновлена'}
+                                    </span>
                                   )}
                                 </div>
                                 {msg.result.actions.map((act, idx) => (
@@ -1194,13 +1196,16 @@ export function AiAnalystModal({
                         {liveProgress.length > 0
                           ? language === 'en'
                             ? `Working (steps: ${liveProgress.filter((p) => p.phase === 'tool_done').length})…`
+                            : language === 'uk' ? `Асистент працює (кроків: ${liveProgress.filter((p) => p.phase === 'tool_done').length})…`
                             : `Ассистент работает (шагов: ${liveProgress.filter((p) => p.phase === 'tool_done').length})…`
                           : messages.length > 1
                             ? language === 'en'
                               ? 'Checking board updates and continuing…'
+                              : language === 'uk' ? 'Перевіряю оновлення дошки та продовжую…'
                               : 'Сверяю обновления доски и продолжаю…'
                             : language === 'en'
                               ? 'Analyzing request and board context…'
+                              : language === 'uk' ? 'Аналізую запит і контекст дошки…'
                               : 'Анализирую запрос и контекст доски…'}
                       </span>
                     </div>
@@ -1619,14 +1624,7 @@ export function AiAnalystModal({
                       />
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setLanguage((l) => (l === 'ru' ? 'en' : 'ru'))}
-                      title="Язык ответов (RU / EN)"
-                      className="h-7 shrink-0 rounded-full px-1.5 font-mono text-[10px] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100"
-                    >
-                      {language.toUpperCase()}
-                    </button>
+                    <GlassSelect compact value={language} onChange={(value) => setLanguage(value as 'ru' | 'uk' | 'en')} ariaLabel={language === 'en' ? 'Response language' : language === 'uk' ? 'Мова відповіді' : 'Язык ответа'} options={[{ value: 'ru', label: 'RU' }, { value: 'uk', label: 'UK' }, { value: 'en', label: 'EN' }]} />
                   </div>
 
                   {sendMut.isPending ? (

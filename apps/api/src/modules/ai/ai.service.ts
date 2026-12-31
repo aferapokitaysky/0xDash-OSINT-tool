@@ -19,7 +19,7 @@ import { EventsGateway } from '../events/events.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 
 export type AiProviderName = 'gemini' | 'ollama';
-export type AiLanguage = 'ru' | 'en';
+export type AiLanguage = 'ru' | 'uk' | 'en';
 
 export interface AnalyzeInvestigationDto {
   provider?: AiProviderName;
@@ -708,7 +708,7 @@ export class AiService implements OnModuleInit {
       );
     }
 
-    const language: AiLanguage = dto.language === 'en' ? 'en' : 'ru';
+    const language: AiLanguage = dto.language === 'en' || dto.language === 'uk' ? dto.language : 'ru';
     const model =
       dto.model?.trim() ||
       (provider === 'gemini' ? status.geminiModel : status.ollamaModel);
@@ -983,7 +983,7 @@ export class AiService implements OnModuleInit {
     const langInstruction =
       language === 'ru'
         ? 'Respond strictly in Russian (Русский язык).'
-        : 'Respond strictly in English.';
+        : language === 'uk' ? 'Respond strictly in Ukrainian (українська мова).' : 'Respond strictly in English.';
 
     const systemPrompt = [
       'You are an elite OSINT & Cyber Threat Intelligence senior analyst.',
@@ -1213,7 +1213,7 @@ export class AiService implements OnModuleInit {
 
     if (!parsed) {
       const fallbackHeading =
-        language === 'ru' ? '## Аналитический отчёт' : '## Intelligence Report';
+        language === 'ru' ? '## Аналитический отчёт' : language === 'uk' ? '## Аналітичний звіт' : '## Intelligence Report';
       return {
         summary: cleaned.slice(0, 600),
         hypotheses: [],
@@ -1307,13 +1307,14 @@ export class AiService implements OnModuleInit {
     language: AiLanguage,
   ): string {
     const isRu = language === 'ru';
+    const isUk = language === 'uk';
     const sections: string[] = [
-      `## ${isRu ? 'Резюме' : 'Executive Summary'}\n\n${summary}`,
+      `## ${isRu ? 'Резюме' : isUk ? 'Підсумок' : 'Executive Summary'}\n\n${summary}`,
     ];
 
     if (hypotheses.length > 0) {
       sections.push(
-        `## ${isRu ? 'Гипотезы' : 'Hypotheses'}\n\n${hypotheses
+        `## ${isRu ? 'Гипотезы' : isUk ? 'Гіпотези' : 'Hypotheses'}\n\n${hypotheses
           .map(
             (h) =>
               `- **${h.title}** (${Math.round(h.confidence * 100)}%): ${h.reasoning}`,
@@ -1324,7 +1325,7 @@ export class AiService implements OnModuleInit {
 
     if (contradictions.length > 0) {
       sections.push(
-        `## ${isRu ? 'Противоречия и пробелы' : 'Contradictions & Gaps'}\n\n${contradictions
+        `## ${isRu ? 'Противоречия и пробелы' : isUk ? 'Суперечності та прогалини' : 'Contradictions & Gaps'}\n\n${contradictions
           .map((c) => `- ${c}`)
           .join('\n')}`,
       );
@@ -1332,7 +1333,7 @@ export class AiService implements OnModuleInit {
 
     if (nextSteps.length > 0) {
       sections.push(
-        `## ${isRu ? 'Следующие шаги' : 'Recommended Next Steps'}\n\n${nextSteps
+        `## ${isRu ? 'Следующие шаги' : isUk ? 'Наступні кроки' : 'Recommended Next Steps'}\n\n${nextSteps
           .map((s) => `- ${s}`)
           .join('\n')}`,
       );

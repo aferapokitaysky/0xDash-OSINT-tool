@@ -180,6 +180,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
       const p = loadUiPrefs();
       applyUiPrefs(p);
       setThemeMode(p.theme);
+      setUiLang(p.lang);
     };
     sync();
     window.addEventListener('osint:prefs-changed', sync);
