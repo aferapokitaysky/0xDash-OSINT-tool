@@ -208,7 +208,7 @@ const ACCENT_COLORS: Array<{ id: string; label: string; dot: string; border: str
 
 const PEN_COLORS = ['#5b8def', '#fb7185', '#fbbf24', '#34d399', '#e4e4e7'];
 
-const CLUSTER_COLORS = ['#eab308', '#f97316', '#ef4444', '#ec4899', '#6c8cd5', '#3b82f6', '#14b8a6', '#22c55e', '#f4f4f5'];
+const CLUSTER_COLORS = ['#6e85b7', '#529b82', '#c79a4b', '#c46666', '#8d7ab5', '#5b9bb5', '#a1a1aa'];
 
 const CONFIDENCE_LEVELS = [
   { value: 100, label: 'Подтверждено (100%)', color: 'text-emerald-400' },
@@ -943,45 +943,102 @@ export function OsintWhiteboard({
     });
   }, [positions, graph.nodes, graph.edges, manualEdges, hiddenIds, resultCards, allMaps, notes]);
 
-  // Geometry map for Bezier anchors, hit-testing & marquee (exact CARD_DIMS matching DOM heights)
+  // Live exact DOM dimensions of every [data-board-card-id] card (world-space offsetWidth/offsetHeight,
+  // independent of CSS zoom/pan) so arrows & hit-tests ALWAYS anchor flush to the exact card border.
+  const [measuredCardDims, setMeasuredCardDims] = useState<Record<string, { w: number; h: number }>>({});
+
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+
+    let rafId: number | null = null;
+    const syncDims = () => {
+      rafId = null;
+      const elements = root.querySelectorAll<HTMLElement>('[data-board-card-id]');
+      if (elements.length === 0) return;
+      setMeasuredCardDims((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        elements.forEach((el) => {
+          const id = el.dataset.boardCardId;
+          if (!id) return;
+          const w = Math.round(el.offsetWidth);
+          const h = Math.round(el.offsetHeight);
+          if (w <= 0 || h <= 0) return;
+          const existing = prev[id];
+          if (!existing || existing.w !== w || existing.h !== h) {
+            next[id] = { w, h };
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+    };
+
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(syncDims);
+    };
+
+    syncDims();
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+      };
+    }
+
+    const observer = new ResizeObserver(scheduleSync);
+    root.querySelectorAll<HTMLElement>('[data-board-card-id]').forEach((el) => observer.observe(el));
+
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [graph.nodes, resultCards, allMaps, notes, hiddenIds, collapsedReportCards, editingNoteIds, selectedIds]);
+
+  // Geometry map for Bezier anchors, hit-testing & marquee (uses live measured DOM dimensions with safe fallbacks)
   const geometries = useMemo(() => {
     const map: Record<string, CardGeometry> = {};
     for (const n of graph.nodes) {
       if (hiddenIds.includes(n.id)) continue;
       const p = resolvedPositions[n.id] ?? { x: 100, y: 100 };
-      const h = n.kind === 'CRYPTO_WALLET' || n.kind === 'HASH' || n.kind === 'URL' ? 138 : 112;
-      map[n.id] = { id: n.id, x: p.x, y: p.y, w: CARD_DIMS.entity.w, h };
+      const fallbackH = n.kind === 'CRYPTO_WALLET' || n.kind === 'HASH' || n.kind === 'URL' ? 138 : 112;
+      const m = measuredCardDims[n.id];
+      map[n.id] = { id: n.id, x: p.x, y: p.y, w: m?.w ?? CARD_DIMS.entity.w, h: m?.h ?? fallbackH };
     }
     for (const r of resultCards) {
       const p = resolvedPositions[r.id] ?? { x: 440, y: 100 };
       const isCollapsed = Boolean(collapsedReportCards[r.id]);
-      map[r.id] = { id: r.id, x: p.x, y: p.y, w: 344, h: isCollapsed ? 46 : CARD_DIMS.result.h };
+      const m = measuredCardDims[r.id];
+      map[r.id] = { id: r.id, x: p.x, y: p.y, w: m?.w ?? 344, h: m?.h ?? (isCollapsed ? 46 : CARD_DIMS.result.h) };
     }
-    for (const m of allMaps) {
-      const p = resolvedPositions[m.id] ?? { x: 820, y: 160 };
-      map[m.id] = { id: m.id, x: p.x, y: p.y, w: CARD_DIMS.map.w, h: CARD_DIMS.map.h };
+    for (const mCard of allMaps) {
+      const p = resolvedPositions[mCard.id] ?? { x: 820, y: 160 };
+      const m = measuredCardDims[mCard.id];
+      map[mCard.id] = { id: mCard.id, x: p.x, y: p.y, w: m?.w ?? CARD_DIMS.map.w, h: m?.h ?? CARD_DIMS.map.h };
     }
     for (const n of notes) {
       if (hiddenIds.includes(n.id)) continue;
       const p = resolvedPositions[n.id] ?? { x: n.x, y: n.y };
       const isInfoFact = n.kind === 'info-fact';
+      const isAnalystPad = n.kind === 'analyst-pad';
       const isTextBlock = n.kind === 'text-block';
-      const isWorkspace =
+      const isAiReport =
         !isInfoFact &&
-        (n.kind === 'ai-report' ||
-          n.kind === 'analyst-pad' ||
-          isTextBlock ||
-          aiCreatedSet.has(n.id) ||
-          (n.w ?? 0) >= 420 ||
-          n.body.length > 260);
-      const defaultW = isInfoFact ? 256 : isTextBlock ? 460 : n.kind === 'analyst-pad' ? 520 : 580;
-      const defaultH = isInfoFact ? 150 : isTextBlock ? 300 : 420;
-      const w = n.w ?? (isWorkspace || isInfoFact ? defaultW : CARD_DIMS.note.w);
-      const h = n.collapsed ? 44 : (n.h ?? (isWorkspace || isInfoFact ? defaultH : CARD_DIMS.note.h));
-      map[n.id] = { id: n.id, x: p.x, y: p.y, w, h };
+        !isAnalystPad &&
+        !isTextBlock &&
+        (n.kind === 'ai-report' || (!n.kind && aiCreatedSet.has(n.id)));
+      const isWorkspace = isAiReport || isAnalystPad || isTextBlock;
+      const defaultW = isInfoFact ? 282 : isAnalystPad ? 520 : isTextBlock ? 460 : isAiReport ? 580 : CARD_DIMS.note.w;
+      const defaultH = isInfoFact ? 150 : isTextBlock ? 320 : isWorkspace ? 420 : CARD_DIMS.note.h;
+      const fallbackW = n.w ?? defaultW;
+      const fallbackH = n.collapsed ? 44 : (n.h ?? defaultH);
+      const m = measuredCardDims[n.id];
+      map[n.id] = { id: n.id, x: p.x, y: p.y, w: m?.w ?? fallbackW, h: m?.h ?? fallbackH };
     }
     return map;
-  }, [graph.nodes, hiddenIds, resultCards, allMaps, notes, resolvedPositions, aiCreatedSet, collapsedReportCards]);
+  }, [graph.nodes, hiddenIds, resultCards, allMaps, notes, resolvedPositions, aiCreatedSet, collapsedReportCards, measuredCardDims]);
 
   // All edges — схлопываем дубликаты и встречные рёбра (A↔B) в одну чистую однонаправленную стрелку
   const allEdges = useMemo(() => {
@@ -1109,23 +1166,24 @@ export function OsintWhiteboard({
       pushHistory();
       const rect = containerRef.current?.getBoundingClientRect();
       const fromGeom = fromId ? geometries[fromId] : undefined;
+      const newCardH = created.entity.kind === 'CRYPTO_WALLET' || created.entity.kind === 'HASH' || created.entity.kind === 'URL' ? 138 : 112;
       const desiredX = pos
         ? pos.x - 122
         : fromGeom
-          ? fromGeom.x + fromGeom.w + 90
+          ? fromGeom.x + fromGeom.w + 148
           : rect
             ? (rect.width / 2 - pan.x) / zoom - 122
             : 260;
       const desiredY = pos
-        ? pos.y - 32
+        ? pos.y - Math.round(newCardH / 2)
         : fromGeom
-          ? fromGeom.y
+          ? Math.round(fromGeom.y + fromGeom.h / 2 - newCardH / 2)
           : rect
-            ? (rect.height / 2 - pan.y) / zoom - 32
+            ? (rect.height / 2 - pan.y) / zoom - Math.round(newCardH / 2)
             : 200;
       const spot = pos
         ? { x: desiredX, y: desiredY }
-        : findFreeSpot({ x: desiredX, y: desiredY }, CARD_DIMS.entity.w, CARD_DIMS.entity.h, Object.values(geometries), 36, 6, 'vertical');
+        : findFreeSpot({ x: desiredX, y: desiredY }, CARD_DIMS.entity.w, newCardH, Object.values(geometries), 32, 6, 'vertical-centered');
 
       const nextPos = { ...resolvedPositions, [created.entity.id]: spot };
       const nextEdges = fromId ? addUniqueEdge(manualEdges, fromId, created.entity.id, 'linked') : manualEdges;
@@ -1406,13 +1464,25 @@ export function OsintWhiteboard({
     pushHistory();
     const baseGeom = geometries[entityId];
     const basePos = resolvedPositions[entityId] ?? { x: baseGeom?.x ?? 200, y: baseGeom?.y ?? 200 };
+    const baseW = baseGeom?.w ?? 244;
+    const baseH = baseGeom?.h ?? 112;
+    const parentCenterY = basePos.y + baseH / 2;
     const occupied = Object.values(geometries);
     const nextNotes = [...notes];
     let nextEdges = [...manualEdges];
     const nextPositions = { ...resolvedPositions };
     let createdCount = 0;
     let updatedCount = 0;
-    let cursorY = basePos.y;
+
+    // Pre-compute total height of newly created INFO fact cards so they fan out symmetrically around parentCenterY
+    const FACT_GAP_Y = 24;
+    const FACT_GUTTER_X = 148;
+    const newBlockHeights = blocks
+      .filter((blk) => !nextNotes.some((n) => n.id === `note-fact-${entityId}-${blk.categoryKey}`))
+      .map((blk) => Math.min(310, Math.max(112, 54 + blk.items.length * 44)));
+    const totalNewH =
+      newBlockHeights.reduce((sum, h) => sum + h, 0) + Math.max(0, newBlockHeights.length - 1) * FACT_GAP_Y;
+    let cursorY = Math.round(parentCenterY - totalNewH / 2);
 
     blocks.forEach((blk) => {
       const factId = `note-fact-${entityId}-${blk.categoryKey}`;
@@ -1438,12 +1508,12 @@ export function OsintWhiteboard({
         updatedCount++;
       } else {
         const desired = {
-          x: basePos.x + (baseGeom?.w ?? 244) + 72,
+          x: basePos.x + baseW + FACT_GUTTER_X,
           y: cursorY,
         };
-        const spot = findFreeSpot(desired, cardW, cardH, occupied, 24, 6, 'vertical');
+        const spot = findFreeSpot(desired, cardW, cardH, occupied, FACT_GAP_Y, 6, 'vertical-centered');
         occupied.push({ id: factId, x: spot.x, y: spot.y, w: cardW, h: cardH });
-        cursorY = spot.y + cardH + 18;
+        cursorY = spot.y + cardH + FACT_GAP_Y;
         nextNotes.push({
           id: factId,
           title: blk.title,
@@ -1485,11 +1555,11 @@ export function OsintWhiteboard({
     const id = `umap-${crypto.randomUUID().slice(0, 8)}`;
     const nearGeom = nearId ? geometries[nearId] : undefined;
     const rect = containerRef.current?.getBoundingClientRect();
-    const desiredX = atPos ? atPos.x - 150 : nearGeom ? nearGeom.x + nearGeom.w + 90 : rect ? (rect.width / 2 - pan.x) / zoom - 150 : 420;
-    const desiredY = atPos ? atPos.y - 40 : nearGeom ? nearGeom.y : rect ? (rect.height / 2 - pan.y) / zoom - 91 : 260;
+    const desiredX = atPos ? atPos.x - 150 : nearGeom ? nearGeom.x + nearGeom.w + 132 : rect ? (rect.width / 2 - pan.x) / zoom - 150 : 420;
+    const desiredY = atPos ? atPos.y - 40 : nearGeom ? Math.round(nearGeom.y + nearGeom.h / 2 - CARD_DIMS.map.h / 2) : rect ? (rect.height / 2 - pan.y) / zoom - 91 : 260;
     const { x, y } = atPos
       ? { x: desiredX, y: desiredY }
-      : findFreeSpot({ x: desiredX, y: desiredY }, CARD_DIMS.map.w, CARD_DIMS.map.h, Object.values(geometries), 38, 4, 'vertical');
+      : findFreeSpot({ x: desiredX, y: desiredY }, CARD_DIMS.map.w, CARD_DIMS.map.h, Object.values(geometries), 32, 4, 'vertical-centered');
     const mapCard: BoardMapCard = { id, label: 'Amsterdam, Netherlands', lat: 52.3676, lon: 4.9041, x, y, sourceNodeId: nearId };
     const nextMaps = [...maps, mapCard];
     const nextPos = { ...resolvedPositions, [id]: { x, y } };
@@ -2178,16 +2248,11 @@ export function OsintWhiteboard({
   function startCardDrag(e: React.PointerEvent, id: string) {
     if (e.button === 2) return;
     if (effectiveTool === 'pan' || effectiveTool === 'draw') return;
-    const targetEl = e.target as HTMLElement | null;
-    if (targetEl?.closest('input, textarea, select, button, a, .wb-selectable')) return;
-    e.preventDefault();
-    e.stopPropagation();
-    window.getSelection()?.removeAllRanges();
-    setContextMenu(null);
-    setDropSpawnMenu(null);
-    setSelectedEdgeId(null);
 
+    // Handle active arrow-connection mode BEFORE input/textarea early-return so clicking ANY part of a note connects cleanly!
     if (connectingFrom && connectingFrom !== id) {
+      e.preventDefault();
+      e.stopPropagation();
       const nextEdges = addUniqueEdge(manualEdges, connectingFrom, id, 'linked');
       setConnectingFrom(null);
       setTool('select');
@@ -2203,10 +2268,21 @@ export function OsintWhiteboard({
     }
 
     if (effectiveTool === 'connect') {
+      e.preventDefault();
+      e.stopPropagation();
       setConnectingFrom(id);
       setSelectedIds([id]);
       return;
     }
+
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('input, textarea, select, button, a, .wb-selectable')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.getSelection()?.removeAllRanges();
+    setContextMenu(null);
+    setDropSpawnMenu(null);
+    setSelectedEdgeId(null);
 
     let nextSelection: string[];
     if (e.shiftKey) {
@@ -2747,19 +2823,18 @@ export function OsintWhiteboard({
     const c = clusterColorByCard[id];
     if (!c) return {};
     return {
-      borderColor: `${c}aa`,
-      backgroundColor: '#141418',
-      backgroundImage: `linear-gradient(135deg, ${c}46 0%, ${c}26 55%, ${c}14 100%)`,
-      boxShadow: `inset 0 0 0 1px ${c}33, 0 8px 24px -12px ${c}55`,
+      backgroundColor: `color-mix(in srgb, ${c} 5%, #16161a)`,
+      borderColor: 'rgba(255, 255, 255, 0.09)',
+      borderLeftWidth: 3,
+      borderLeftColor: c,
     };
   };
 
-  const CLUSTER_PALETTE = ['#6c8cd5', '#34d399', '#fbbf24', '#f87171', '#a78bfa', '#38bdf8'];
   function cycleClusterColor(clusterId: string) {
     const next = clusters.map((c) => {
       if (c.id !== clusterId) return c;
-      const idx = CLUSTER_PALETTE.indexOf(c.color);
-      const nextColor = CLUSTER_PALETTE[(idx + 1) % CLUSTER_PALETTE.length];
+      const idx = CLUSTER_COLORS.indexOf(c.color);
+      const nextColor = CLUSTER_COLORS[(idx + 1) % CLUSTER_COLORS.length];
       return { ...c, color: nextColor };
     });
     setClusters(next);
@@ -2887,7 +2962,7 @@ export function OsintWhiteboard({
           {linkSuggestions.map((item) => (
             <div key={item.key} className="mb-2 rounded-xl border border-white/10 p-3">
               <p className="break-words font-medium">{graph.nodes.find((node) => node.id === item.source)?.label} → {item.value}</p>
-              {item.sharedValue && <p className="mt-1 break-all text-xs text-amber-200">Общее значение: {item.sharedValue}. Это совпадение не подтверждает общего владельца.</p>}
+              {item.sharedValue && <p className="mt-1 break-words [overflow-wrap:anywhere] text-xs text-amber-200">Общее значение: {item.sharedValue}. Это совпадение не подтверждает общего владельца.</p>}
               <p className="mt-1 break-words text-xs text-zinc-400">{item.provider} · {item.field} · {item.fetchedAt}</p>
               {item.supportingSource && <p className="mt-1 break-words text-xs text-zinc-400">{item.supportingSource.provider} · {item.supportingSource.field} · {item.supportingSource.fetchedAt}</p>}
               <div className="mt-2 flex gap-2"><button type="button" className="rounded-lg bg-[#6c8cd5] px-2 py-1 text-xs text-white" onClick={() => {
@@ -3378,17 +3453,13 @@ export function OsintWhiteboard({
                 className="pointer-events-none absolute z-20"
               >
                 <div
-                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow-md whitespace-nowrap"
-                  style={{
-                    backgroundColor: '#17171c',
-                    borderColor: `${cluster.color}99`,
-                  }}
+                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-md border border-white/[0.11] bg-[#16161a]/95 px-2 py-0.5 text-[10.5px] font-medium text-zinc-200 shadow-[0_6px_18px_-8px_rgba(0,0,0,0.85)] whitespace-nowrap"
                 >
                   <button
                     type="button"
                     onClick={() => cycleClusterColor(cluster.id)}
                     title="Сменить цвет кластера и всех дочерних блоков"
-                    className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/30 transition hover:scale-125"
+                    className="h-2 w-2 shrink-0 rounded-[2px] transition hover:scale-125"
                     style={{ backgroundColor: cluster.color }}
                   />
                   {aiCreatedSet.has(cluster.id) && (
@@ -3396,9 +3467,9 @@ export function OsintWhiteboard({
                       <GeminiStarIcon className="h-3 w-3" />
                     </span>
                   )}
-                  <span className="max-w-[260px] truncate">{cluster.name}</span>
+                  <span className="max-w-[240px] truncate">{cluster.name}</span>
                   {members.length > 1 && (
-                    <span className="rounded-full bg-white/[0.08] px-1.5 py-0 text-[9.5px] font-mono text-zinc-300">
+                    <span className="rounded bg-white/[0.06] px-1 py-0 text-[9.5px] font-mono text-zinc-400">
                       {members.length}
                     </span>
                   )}
@@ -3406,7 +3477,7 @@ export function OsintWhiteboard({
                     type="button"
                     onClick={() => removeCluster(cluster.id)}
                     title="Удалить кластер"
-                    className="ml-0.5 text-zinc-400 hover:text-white"
+                    className="ml-0.5 text-zinc-500 transition hover:text-zinc-200"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -3643,56 +3714,62 @@ export function OsintWhiteboard({
                       )}
                     </div>
                   </div>
-                  <div className="mt-1 flex items-center justify-between gap-2">
+                  <div className="mt-1.5">
                     <p
-                      className={`font-mono text-[13px] font-semibold text-white ${selected ? 'line-clamp-2 break-all leading-snug' : 'truncate'}`}
+                      className={`font-mono text-[13px] font-semibold leading-[1.35] text-white break-words [word-break:normal] [overflow-wrap:anywhere] ${selected ? 'line-clamp-3' : 'line-clamp-2'}`}
                       title={node.label}
                     >
                       {extractSiteMeta(node.kind, node.label)?.displayLabel ?? node.label}
                     </p>
-                    {(repeatedFieldsByEntity.get(node.id)?.length ?? 0) > 0 && <span className="shrink-0 rounded-full bg-[#6c8cd5]/15 px-1.5 py-0.5 text-[9px] text-[#98aee2]" title="Одинаковые поля в результатах разных провайдеров">{repeatedFieldsByEntity.get(node.id)?.length} общих</span>}
-                    {(() => {
-                      const resCount = (node.results ?? []).filter((r) => !hiddenIds.includes(`res-${r.id}`)).length;
-                      if (resCount === 0) return null;
-                      const isExpanded = showAllReports
-                        ? expandedReportNodes[node.id] !== false
-                        : Boolean(expandedReportNodes[node.id]);
-                      return (
-                        <button
-                          type="button"
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setExpandedReportNodes((prev) => ({ ...prev, [node.id]: !isExpanded }));
-                          }}
-                          title={isExpanded ? 'Свернуть сводный отчёт обратно в карточку' : `Открыть сводный отчёт (${resCount} пров.)`}
-                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-medium transition ${
-                            isExpanded
-                              ? 'bg-[#6c8cd5]/25 text-[#c7d6f5] hover:bg-[#6c8cd5]/35'
-                              : 'bg-white/[0.08] text-zinc-300 hover:bg-white/[0.14] hover:text-white'
-                          }`}
-                        >
-                          <Database className="h-2.5 w-2.5" />
-                          <span>{resCount}</span>
-                          {isExpanded ? <ChevronDown className="h-2.5 w-2.5" /> : <ChevronRight className="h-2.5 w-2.5" />}
-                        </button>
-                      );
-                    })()}
                   </div>
                   {(() => {
                     const intel = entityIntelMap[node.id];
-                    if (!intel || intel.chips.length === 0) return null;
+                    const chips = intel?.chips ?? [];
+                    const sharedCount = repeatedFieldsByEntity.get(node.id)?.length ?? 0;
+                    const resCount = (node.results ?? []).filter((r) => !hiddenIds.includes(`res-${r.id}`)).length;
+                    if (chips.length === 0 && sharedCount === 0 && resCount === 0) return null;
+                    const isExpanded = showAllReports
+                      ? expandedReportNodes[node.id] !== false
+                      : Boolean(expandedReportNodes[node.id]);
                     return (
                       <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-white/[0.06] pt-1.5">
-                        {intel.chips.map((chip) => (
+                        {chips.map((chip) => (
                           <span
                             key={chip.id}
                             title={chip.title ?? chip.label}
-                            className={`inline-flex max-w-[110px] items-center truncate rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-medium leading-tight ${intelChipClasses(chip.tone)}`}
+                            className={`inline-flex max-w-[116px] items-center truncate rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-medium leading-tight ${intelChipClasses(chip.tone)}`}
                           >
                             {chip.label}
                           </span>
                         ))}
+                        {sharedCount > 0 && (
+                          <span
+                            className="inline-flex shrink-0 items-center rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[9.5px] text-zinc-300"
+                            title="Одинаковые поля в результатах разных провайдеров"
+                          >
+                            {sharedCount} общих
+                          </span>
+                        )}
+                        {resCount > 0 && (
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedReportNodes((prev) => ({ ...prev, [node.id]: !isExpanded }));
+                            }}
+                            title={isExpanded ? 'Свернуть сводный отчёт обратно в карточку' : `Открыть сводный отчёт (${resCount} пров.)`}
+                            className={`ml-auto inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-medium transition ${
+                              isExpanded
+                                ? 'border-[#6c8cd5]/40 bg-[#6c8cd5]/15 text-[#c7d6f5] hover:bg-[#6c8cd5]/25'
+                                : 'border-white/[0.08] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.1] hover:text-white'
+                            }`}
+                          >
+                            <Database className="h-2.5 w-2.5" />
+                            <span>{resCount}</span>
+                            {isExpanded ? <ChevronDown className="h-2.5 w-2.5" /> : <ChevronRight className="h-2.5 w-2.5" />}
+                          </button>
+                        )}
                       </div>
                     );
                   })()}
@@ -4064,7 +4141,13 @@ export function OsintWhiteboard({
                         ? 'rounded-xl border border-white/[0.12] bg-[#18181b] shadow-[0_16px_40px_-16px_rgba(0,0,0,0.75)]'
                         : 'rounded-xl wb-card'
                 } ${isCardDimmed(note.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(note.id)} ${
-                  selected ? 'wb-card-selected z-20' : isDropHover(note.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
+                  selected
+                    ? 'wb-card-selected z-20'
+                    : isDropHover(note.id)
+                      ? 'ring-2 ring-[#5b8def] z-20'
+                      : connectingFrom && connectingFrom !== note.id
+                        ? 'z-10 cursor-crosshair hover:ring-2 hover:ring-[#5b8def]'
+                        : 'z-10'
                 }`}
               >
                 {pinnedIds.includes(note.id) && (
@@ -4117,7 +4200,9 @@ export function OsintWhiteboard({
                       <input
                         value={note.title}
                         aria-label="Название заметки"
-                        onPointerDown={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => {
+                          if (!connectingFrom && effectiveTool !== 'connect') e.stopPropagation();
+                        }}
                         onChange={(e) => {
                           const next = notes.map((n) => (n.id === note.id ? { ...n, title: e.target.value } : n));
                           setNotes(next);
@@ -4209,7 +4294,9 @@ export function OsintWhiteboard({
                 {/* Optional Source URL Bar for Text Info Blocks */}
                 {!isCollapsed && isTextBlock && (safeSourceUrl || isEditing) && (
                   <div
-                    onPointerDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => {
+                      if (!connectingFrom && effectiveTool !== 'connect') e.stopPropagation();
+                    }}
                     className="flex shrink-0 items-center gap-2 border-b border-white/[0.06] bg-white/[0.02] px-3.5 py-1.5 text-[11px]"
                   >
                     {sourceHost && <SiteFavicon hostname={sourceHost} size={14} />}
@@ -4245,6 +4332,7 @@ export function OsintWhiteboard({
                 {!isCollapsed && (
                   <div
                     onPointerDown={(e) => {
+                      if (connectingFrom || effectiveTool === 'connect') return;
                       if (isEditing) {
                         e.stopPropagation();
                         return;
@@ -4862,7 +4950,7 @@ export function OsintWhiteboard({
                 <div className="flex items-center justify-between gap-1 px-1">
                   {targetNode && (
                     <Link
-                      href={`/entities/${targetNode.id}`}
+                      href={`/entities/${targetNode.id}?investigation=${encodeURIComponent(investigation.id)}`}
                       onClick={() => setContextMenu(null)}
                       className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] text-zinc-300 transition hover:bg-[#27272c] hover:text-white"
                     >
@@ -6111,6 +6199,7 @@ export function OsintWhiteboard({
           <EntityInspectorDrawer
             key={inspectNode.id}
             node={inspectNode}
+            investigationId={investigation.id}
             allNodes={graph.nodes.filter((n) => !hiddenIds.includes(n.id))}
             allEdges={allEdges}
             isAiCreated={aiCreatedSet.has(inspectNode.id)}

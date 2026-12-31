@@ -55,6 +55,7 @@ jobs:
           apps/web/src/components/whiteboard/whiteboard-3d-physics.test.mjs
           apps/web/src/components/whiteboard/osint-fact-blocks.test.mjs
           apps/web/src/lib/provider-blocks.test.mjs
+          apps/web/src/lib/dossier-data.test.mjs
 
   python-ai-agent:
     runs-on: ubuntu-latest

@@ -246,7 +246,7 @@ export interface AiAgentAction {
 export interface AiAnalysisResult {
   provider: 'gemini' | 'ollama';
   model: string;
-  language: 'ru' | 'en';
+  language: 'ru' | 'uk' | 'en';
   generatedAt: string;
   summary: string;
   hypotheses: Array<{ title: string; confidence: string | number; reasoning: string }>;
@@ -547,7 +547,7 @@ export const api = {
   clearAiConfig: () => request<AiStatus>('/ai/config', { method: 'DELETE' }),
   analyzeInvestigation: (
     investigationId: string,
-    body: { provider?: 'gemini' | 'ollama'; language?: 'ru' | 'en'; model?: string } = {},
+    body: { provider?: 'gemini' | 'ollama'; language?: 'ru' | 'uk' | 'en'; model?: string } = {},
     signal?: AbortSignal,
   ) => request<AiAnalysisResult>(`/ai/investigations/${investigationId}/analyze`, { method: 'POST', body: JSON.stringify(body), signal }),
   runAiAgent: (
@@ -555,7 +555,7 @@ export const api = {
     body: {
       prompt: string;
       provider?: 'gemini' | 'ollama';
-      language?: 'ru' | 'en';
+      language?: 'ru' | 'uk' | 'en';
       model?: string;
       maxIterations?: number;
       previousInteractionId?: string;

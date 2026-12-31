@@ -292,7 +292,7 @@ def load_agent_charter() -> str:
 
 
 def _build_system_instruction(language: str, investigation_id: str) -> str:
-    lang_label = "Russian" if language.lower().startswith("ru") else language
+    lang_label = {"ru": "Russian", "uk": "Ukrainian", "en": "English"}.get(language.lower(), language)
     charter = load_agent_charter()
     header = (
         f"Active investigation ID: `{investigation_id}`.\n"
@@ -974,7 +974,7 @@ async def run_ollama_analysis(
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to fetch RAG context for Ollama: %s", exc)
 
-    lang_label = "Russian" if language.lower().startswith("ru") else language
+    lang_label = {"ru": "Russian", "uk": "Ukrainian", "en": "English"}.get(language.lower(), language)
     system_prompt = (
         "You are 0xDash OSINT Analyst AI. "
         f"Respond strictly in {lang_label} as a single valid JSON object with keys: "

@@ -913,6 +913,9 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
         self.assertIn("доск", OxDashToolkit._describe_tool_start("get_board_state", {}, "ru").lower())
         self.assertIn("дошк", OxDashToolkit._describe_tool_start("get_board_state", {}, "uk").lower())
         self.assertIn("board", OxDashToolkit._describe_tool_start("get_board_state", {}, "en").lower())
+        for language in ("ru", "uk", "en"):
+            self.assertNotIn("unknown_tool", OxDashToolkit._describe_tool_start("unknown_tool", {}, language))
+            self.assertNotIn("unknown_tool", OxDashToolkit._summarize_tool_result("unknown_tool", {}, {}, True, language))
 
         summary_ru = OxDashToolkit._summarize_tool_result("get_board_state", {}, {"nodeCount": 6, "edgeCount": 4, "noteCount": 1}, True, "ru")
         self.assertIn("6", summary_ru)

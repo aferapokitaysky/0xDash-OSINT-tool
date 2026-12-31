@@ -55,6 +55,7 @@ function severityBadgeClasses(severity: string): string {
 
 export function EntityInspectorDrawer({
   node,
+  investigationId,
   allNodes,
   allEdges,
   isAiCreated,
@@ -73,6 +74,7 @@ export function EntityInspectorDrawer({
   onClose,
 }: {
   node: GraphNode;
+  investigationId: string;
   allNodes: GraphNode[];
   allEdges: Array<{ id: string; source: string; target: string; label?: string; manual?: boolean }>;
   isAiCreated: boolean;
@@ -522,11 +524,10 @@ export function EntityInspectorDrawer({
             </div>
           </div>
         ) : (
-          <div className="mt-2.5 flex items-start justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0f0f13] px-3 py-2">
-            <p className="min-w-0 flex-1 break-all font-mono text-[13px] font-semibold leading-5 text-white">
-              {node.label}
-            </p>
-            <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
+          <div className="mt-3 rounded-xl border border-white/[0.08] bg-[#0f0f13] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-medium uppercase tracking-wide text-zinc-500">Полное значение</span>
+              <div className="flex shrink-0 items-center gap-1">
               {onUpdateEntity && (
                 <button
                   type="button"
@@ -537,6 +538,7 @@ export function EntityInspectorDrawer({
                     setEditingHeader(true);
                   }}
                   title="Редактировать значение и тип карточки"
+                  aria-label="Редактировать значение и тип карточки"
                   className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.08] hover:text-white"
                 >
                   <Pencil className="h-3.5 w-3.5" />
@@ -546,11 +548,14 @@ export function EntityInspectorDrawer({
                 type="button"
                 onClick={copyMainValue}
                 title="Скопировать полное значение"
+                aria-label={copiedMain ? 'Значение скопировано' : 'Скопировать полное значение'}
                 className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.08] hover:text-white"
               >
                 {copiedMain ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
               </button>
+              </div>
             </div>
+            <p className="mt-1 break-words [word-break:normal] [overflow-wrap:anywhere] font-mono text-[13px] font-semibold leading-5 text-white">{node.label}</p>
           </div>
         )}
 
@@ -625,7 +630,7 @@ export function EntityInspectorDrawer({
               <GeminiStarIcon className="h-3 w-3" /> В AI
             </button>
             <Link
-              href={`/entities/${node.id}`}
+              href={`/entities/${node.id}?investigation=${encodeURIComponent(investigationId)}`}
 
               title="Открыть полную страницу-досье сущности с историей и отчётами"
               className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white"

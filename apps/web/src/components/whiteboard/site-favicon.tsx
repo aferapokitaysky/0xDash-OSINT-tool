@@ -99,11 +99,13 @@ export function SiteFavicon({
   size = 16,
   className = '',
   fallback,
+  loading = 'lazy',
 }: {
   hostname: string;
   size?: number;
   className?: string;
   fallback?: React.ReactNode;
+  loading?: 'lazy' | 'eager';
 }) {
   const [failed, setFailed] = useState(false);
 
@@ -121,7 +123,7 @@ export function SiteFavicon({
       alt=""
       width={size}
       height={size}
-      loading="lazy"
+      loading={loading}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       style={{ width: size, height: size }}

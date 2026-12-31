@@ -19,14 +19,14 @@ const optionalSafeModel = z.preprocess(
 
 const analyzeInvestigationSchema = z.object({
   provider: z.enum(['gemini', 'ollama']).optional(),
-  language: z.enum(['ru', 'en']).optional(),
+  language: z.enum(['ru', 'uk', 'en']).optional(),
   model: optionalSafeModel,
 });
 
 const agentRunSchema = z.object({
   prompt: z.string().trim().min(1).max(24_000),
   provider: z.enum(['gemini', 'ollama']).optional(),
-  language: z.enum(['ru', 'en']).optional(),
+  language: z.enum(['ru', 'uk', 'en']).optional(),
   model: optionalSafeModel,
   maxIterations: z.number().int().min(1).max(16).optional(),
   previousInteractionId: z.preprocess(

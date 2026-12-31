@@ -803,7 +803,7 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "parameters": {
             "type": "object",
             "properties": {
-                "language": {"type": "string", "enum": ["ru", "en"], "description": "Report language (default 'ru')."},
+                "language": {"type": "string", "enum": ["ru", "uk", "en"], "description": "Report language (default 'ru')."},
             },
             "required": [],
         },
@@ -2782,22 +2782,25 @@ class OxDashToolkit:
         topo = await self.analyze_graph_topology()
         nodes = board.get("nodes") or []
         is_ru = str(language or "ru").lower().startswith("ru")
+        is_uk = str(language or "ru").lower().startswith("uk")
 
         high_risk = [n for n in nodes if (n.get("riskScore") or 0) > 0]
         lines = [
             f"- **Объектов на доске:** {board.get('nodeCount', 0)} · **Связей:** {board.get('edgeCount', 0)} · **Кластеров:** {board.get('clusterCount', 0)}"
             if is_ru
-            else f"- **Board entities:** {board.get('nodeCount', 0)} · **Edges:** {board.get('edgeCount', 0)} · **Clusters:** {board.get('clusterCount', 0)}",
+            else f"- **Об’єктів на дошці:** {board.get('nodeCount', 0)} · **Зв’язків:** {board.get('edgeCount', 0)} · **Кластерів:** {board.get('clusterCount', 0)}"
+            if is_uk else f"- **Board entities:** {board.get('nodeCount', 0)} · **Edges:** {board.get('edgeCount', 0)} · **Clusters:** {board.get('clusterCount', 0)}",
         ]
         if topo.get("topHubs"):
             hub_str = ", ".join(f"`{h['label']}` ({h['degree']})" for h in topo["topHubs"][:5])
-            lines.append(f"- **Ключевые хабы:** {hub_str}" if is_ru else f"- **Key hubs:** {hub_str}")
+            lines.append(f"- **Ключевые хабы:** {hub_str}" if is_ru else f"- **Ключові вузли:** {hub_str}" if is_uk else f"- **Key hubs:** {hub_str}")
         if high_risk:
-            risk_str = ", ".join(f"`{n['label']}` (риск {n['riskScore']})" for n in high_risk[:6])
-            lines.append(f"- **Индикаторы с риском:** {risk_str}" if is_ru else f"- **Risk indicators:** {risk_str}")
+            risk_word = "риск" if is_ru else "ризик" if is_uk else "risk"
+            risk_str = ", ".join(f"`{n['label']}` ({risk_word} {n['riskScore']})" for n in high_risk[:6])
+            lines.append(f"- **Индикаторы с риском:** {risk_str}" if is_ru else f"- **Індикатори ризику:** {risk_str}" if is_uk else f"- **Risk indicators:** {risk_str}")
 
         brief_body = "\n".join(lines)
-        title = "Сводка кейса (Executive Brief)" if is_ru else "Case Executive Brief"
+        title = "Сводка расследования" if is_ru else "Підсумок розслідування" if is_uk else "Investigation summary"
         note_res = await self.add_board_note(title=title, body=brief_body, mode="append")
         return {"ok": True, "brief": brief_body, "journal": note_res}
 
@@ -2883,7 +2886,7 @@ class OxDashToolkit:
             "get_wallet_monitor_history": _t("Загружаю историю транзакций кошелька…", "Завантажую історію транзакцій гаманця…", "Loading wallet transaction history…"),
             "add_wallet_transaction_to_graph": _t("Наношу транзакцию кошелька на граф…", "Наношу транзакцію гаманця на граф…", "Adding wallet transaction to graph…"),
         }
-        return mapping.get(name, _t("Выполняю OSINT-операцию…", "Виконую OSINT-операцію…", f"Running {name}…"))
+        return mapping.get(name, _t("Выполняю проверку…", "Виконую перевірку…", "Running a check…"))
 
     @staticmethod
     def _summarize_tool_result(
@@ -2898,7 +2901,7 @@ class OxDashToolkit:
 
         if not ok:
             err = result.get("error", "unknown error")
-            return _t(f"Ошибка шага: {err}", f"Помилка кроку: {err}", f"{name} failed: {err}")
+            return _t(f"Ошибка шага: {err}", f"Помилка кроку: {err}", f"Step failed: {err}")
         if name == "rag_search_database":
             cnt = len(result.get("results") or [])
             q = arguments.get("query", "")
@@ -3016,7 +3019,7 @@ class OxDashToolkit:
             return _t(f"Обновил видимость {cnt} карт.", f"Оновив видимість {cnt} карт.", f"Updated visibility of {cnt} card(s)")
         if name == "generate_executive_brief":
             return _t("Сформировал сводный отчёт в AI-журнал", "Сформував зведений звіт в AI-журнал", "Generated executive brief into AI Journal")
-        return _t("Шаг выполнен", "Крок виконано", f"Completed {name}")
+        return _t("Шаг выполнен", "Крок виконано", "Step completed")
 
     async def execute_tool(
         self,
@@ -3071,7 +3074,7 @@ class OxDashToolkit:
                     "iteration": iteration,
                     "tool": name,
                     "arguments": args,
-                    "summary": self._summarize_tool_result(name, args, err_res, False),
+                    "summary": self._summarize_tool_result(name, args, err_res, False, self.language),
                     "ok": False,
                 }
             )

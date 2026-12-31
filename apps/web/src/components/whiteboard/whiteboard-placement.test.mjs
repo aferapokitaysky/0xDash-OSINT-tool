@@ -97,3 +97,40 @@ test('multi-counterparty crypto trace and tall AI journal note never overlap', (
   ];
   assertNoOverlaps(rects, 16);
 });
+
+test('sibling children fan out symmetrically around parent center with generous Bezier gutter', () => {
+  const nodes = [
+    { id: 'parent', kind: 'DOMAIN' },
+    { id: 'c1', kind: 'IP' },
+    { id: 'c2', kind: 'IP' },
+    { id: 'c3', kind: 'IP' },
+  ];
+  const edges = [
+    { source: 'parent', target: 'c1' },
+    { source: 'parent', target: 'c2' },
+    { source: 'parent', target: 'c3' },
+  ];
+
+  const resolved = resolvePositionsWithoutOverlap({
+    savedPositions: { parent: { x: 200, y: 400 } },
+    nodes,
+    edges,
+    resultCards: [],
+    allMaps: [],
+    notes: [],
+    hiddenIds: [],
+  });
+
+  // Generous Bezier horizontal gutter (>= 140px)
+  const gutter = resolved.c1.x - (resolved.parent.x + CARD_DIMS.entity.w);
+  assert.ok(gutter >= 140, `Expected Bezier gutter >= 140px, got ${gutter}`);
+
+  // Symmetric vertical centering around parent (c1 above parent, c2 aligned with parent, c3 below parent)
+  assert.ok(resolved.c1.y < resolved.parent.y, 'Top child should fan above parent');
+  assert.equal(resolved.c2.y, resolved.parent.y, 'Middle child of 3 should align vertically with parent');
+  assert.ok(resolved.c3.y > resolved.parent.y, 'Bottom child should fan below parent');
+
+  const rects = nodes.map((n) => rectOf(n.id, resolved[n.id], n.kind));
+  assertNoOverlaps(rects, 16);
+});
+
