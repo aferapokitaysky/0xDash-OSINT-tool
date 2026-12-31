@@ -10,6 +10,7 @@ import {
   hasCyrillic,
   transliterateToLatin,
 } from './socmint-utils';
+import { readCappedText } from './ssrf.util';
 
 async function fetchJson(url: string, headers: Record<string, string> = {}): Promise<any | null> {
   try {
@@ -22,7 +23,8 @@ async function fetchJson(url: string, headers: Record<string, string> = {}): Pro
       },
     });
     if (!res.ok) return null;
-    return await res.json();
+    const raw = await readCappedText(res, 512_000);
+    return JSON.parse(raw);
   } catch {
     return null;
   }
@@ -38,7 +40,7 @@ async function fetchText(url: string): Promise<string | null> {
       },
     });
     if (!res.ok) return null;
-    return (await res.text()).slice(0, 120_000);
+    return await readCappedText(res, 120_000);
   } catch {
     return null;
   }

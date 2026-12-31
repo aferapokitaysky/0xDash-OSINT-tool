@@ -93,7 +93,7 @@ services:
     environment:
       OXDASH_API_URL: http://api:4000/api/v1
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-helium}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       OLLAMA_URL: ${OLLAMA_URL:-}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
       AI_AGENT_INTERNAL_SECRET: ${AI_AGENT_INTERNAL_SECRET:-}

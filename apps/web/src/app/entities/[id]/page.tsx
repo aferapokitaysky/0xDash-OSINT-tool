@@ -712,46 +712,50 @@ export default function EntityDossierPage() {
                         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                           {profiles
                             .filter((profile) => profile.kind === kind)
-                            .map((profile) => (
-                              <article
-                                key={profile.url}
-                                className="rounded-lg border border-white/[0.07] p-4"
-                              >
-                                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                                  <SiteFavicon
-                                    hostname={new URL(profile.url).hostname}
-                                    size={18}
-                                    loading="eager"
-                                  />
-                                  <a
-                                    href={profile.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="break-all text-sm font-medium text-blue-300 hover:underline"
-                                  >
-                                    {profile.name} <ExternalLink className="inline h-3 w-3" />
-                                  </a>
-                                  <span className="text-xs text-zinc-400">
-                                    {profile.kind === 'mention'
-                                      ? language === 'ru'
-                                        ? 'Упоминание'
-                                        : language === 'uk'
-                                          ? 'Згадка'
-                                          : 'Mention'
-                                      : profile.platform}
-                                  </span>
-                                </div>
-                                {profile.description && (
-                                  <p className="mt-2 break-words text-sm text-zinc-400">
-                                    {profile.description}
+                            .map((profile) => {
+                              const safeProfileUrl = safeHttpUrl(profile.url);
+                              if (!safeProfileUrl) return null;
+                              return (
+                                <article
+                                  key={safeProfileUrl}
+                                  className="rounded-lg border border-white/[0.07] p-4"
+                                >
+                                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                    <SiteFavicon
+                                      hostname={new URL(safeProfileUrl).hostname}
+                                      size={18}
+                                      loading="eager"
+                                    />
+                                    <a
+                                      href={safeProfileUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="break-all text-sm font-medium text-blue-300 hover:underline"
+                                    >
+                                      {profile.name} <ExternalLink className="inline h-3 w-3" />
+                                    </a>
+                                    <span className="text-xs text-zinc-400">
+                                      {profile.kind === 'mention'
+                                        ? language === 'ru'
+                                          ? 'Упоминание'
+                                          : language === 'uk'
+                                            ? 'Згадка'
+                                            : 'Mention'
+                                        : profile.platform}
+                                    </span>
+                                  </div>
+                                  {profile.description && (
+                                    <p className="mt-2 break-words text-sm text-zinc-400">
+                                      {profile.description}
+                                    </p>
+                                  )}
+                                  <p className="mt-2 text-xs text-zinc-500">
+                                    {t.source} {providerName(profile.source)} · {date(profile.observedAt)}
                                   </p>
-                                )}
-                                <p className="mt-2 text-xs text-zinc-500">
-                                  {t.source} {providerName(profile.source)} · {date(profile.observedAt)}
-                                </p>
-                                <p className="print-url hidden break-all text-xs">{profile.url}</p>
-                              </article>
-                            ))}
+                                  <p className="print-url hidden break-all text-xs">{safeProfileUrl}</p>
+                                </article>
+                              );
+                            })}
                         </div>
                       </div>
                     ),

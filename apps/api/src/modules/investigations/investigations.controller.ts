@@ -19,6 +19,13 @@ import {
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { Request } from 'express';
 
+const updateInvestigationSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().max(5000).optional(),
+  tags: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+  status: z.enum(['OPEN', 'IN_PROGRESS', 'CLOSED', 'ARCHIVED']).optional(),
+});
+
 @ApiTags('Investigations')
 @ApiBearerAuth()
 @UseGuards(AuthGuard('jwt'), RolesGuard)
@@ -86,7 +93,8 @@ export class InvestigationsController {
   @ApiOperation({ summary: 'Update investigation title, description, tags, or status' })
   update(
     @Param('id') id: string,
-    @Body() body: { title?: string; description?: string; tags?: string[]; status?: string },
+    @Body(new ZodValidationPipe(updateInvestigationSchema))
+    body: { title?: string; description?: string; tags?: string[]; status?: string },
     @Req() req: Request,
   ) {
     return this.investigationsService.update(id, body, req.user as any);

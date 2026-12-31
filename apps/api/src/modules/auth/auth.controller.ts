@@ -6,6 +6,21 @@ import { AuthService } from './auth.service';
 import { loginSchema, LoginDto, registerSchema, RegisterDto, refreshSchema, RefreshDto, SessionUser } from '@osint/types';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { Request } from 'express';
+import { z } from 'zod';
+
+const updateProfileSchema = z.object({
+  displayName: z.string().trim().min(2).max(64),
+  currentPassword: z.string().max(128).optional(),
+});
+
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(128),
+  newPassword: z.string().min(8).max(128),
+});
+
+const revokeOtherSessionsSchema = z.object({
+  currentRefreshToken: z.string().max(256).optional(),
+});
 
 @ApiTags('Auth')
 @Controller('auth')
@@ -45,6 +60,7 @@ export class AuthController {
   }
 
   @Post('logout')
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Logout and revoke refresh token' })
   @UsePipes(new ZodValidationPipe(refreshSchema))
@@ -67,7 +83,8 @@ export class AuthController {
   @ApiOperation({ summary: 'Update display name (with optional password confirmation)' })
   async updateProfile(
     @Req() req: Request,
-    @Body() body: { displayName: string; currentPassword?: string },
+    @Body(new ZodValidationPipe(updateProfileSchema))
+    body: { displayName: string; currentPassword?: string },
   ) {
     return this.authService.updateProfile((req.user as SessionUser).id, body);
   }
@@ -80,12 +97,14 @@ export class AuthController {
   @ApiOperation({ summary: 'Change current user password' })
   async changePassword(
     @Req() req: Request,
-    @Body() body: { currentPassword: string; newPassword: string },
+    @Body(new ZodValidationPipe(changePasswordSchema))
+    body: { currentPassword: string; newPassword: string },
   ) {
     return this.authService.changePassword((req.user as SessionUser).id, body);
   }
 
   @Post('seed-phrase')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @UseGuards(AuthGuard('jwt'))
@@ -103,11 +122,16 @@ export class AuthController {
   }
 
   @Post('sessions/revoke-others')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @UseGuards(AuthGuard('jwt'))
   @ApiOperation({ summary: 'Revoke all other active sessions' })
-  async revokeOtherSessions(@Req() req: Request, @Body() body: { currentRefreshToken?: string }) {
+  async revokeOtherSessions(
+    @Req() req: Request,
+    @Body(new ZodValidationPipe(revokeOtherSessionsSchema))
+    body: { currentRefreshToken?: string },
+  ) {
     return this.authService.revokeOtherSessions((req.user as SessionUser).id, body?.currentRefreshToken);
   }
 }

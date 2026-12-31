@@ -55,7 +55,11 @@ export class ProvidersService {
       throw new NotFoundException(`Job ${jobId} not found`);
     }
     const entityId = job.data?.entityId as string | undefined;
-    if (entityId) {
+    if (!entityId) {
+      if (user.role !== 'ADMIN') {
+        throw new ForbiddenException('Access denied to this enrichment job');
+      }
+    } else {
       const allowed = await this.accessControl.canAccessEntity(user, entityId);
       if (!allowed) {
         throw new ForbiddenException('Access denied to this enrichment job');

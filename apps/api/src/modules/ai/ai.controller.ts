@@ -145,7 +145,7 @@ export class AiController {
     dto: {
       prompt: string;
       provider?: 'gemini' | 'ollama';
-      language?: 'ru' | 'en';
+      language?: 'ru' | 'uk' | 'en';
       model?: string;
       maxIterations?: number;
       previousInteractionId?: string;

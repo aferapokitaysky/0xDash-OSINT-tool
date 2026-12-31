@@ -7,6 +7,7 @@ import type { EntityIntelSummary } from './osint-result-summary';
 import { shortProviderName } from './osint-result-summary';
 import { intelChipClasses } from './whiteboard-markdown';
 import { flattenEntries } from './whiteboard-geometry';
+import { safeHttpUrl } from '@/lib/utils';
 
 export interface UnifiedReportBundle {
   id: string;
@@ -241,20 +242,26 @@ export function UnifiedReportCard({
           <div className="wb-scroll max-h-[205px] overflow-y-auto px-3 py-2 text-[11px] select-none">
             {activeTab === 'summary' ? (
               <div className="space-y-2">
-                {rc.summary.avatarUrl && (
-                  <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/30 p-1.5">
-                    <img src={rc.summary.avatarUrl} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-9 w-9 rounded-full object-cover border border-white/15" loading="lazy" />
-                    <div className="min-w-0">
-                      <div className="truncate text-[11px] font-medium text-white">{rc.entityValue}</div>
-                      <div className="truncate font-mono text-[9.5px] text-zinc-400">Найден аватар профиля</div>
+                {(() => {
+                  const safeAvatar = safeHttpUrl(rc.summary.avatarUrl);
+                  return safeAvatar ? (
+                    <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/30 p-1.5">
+                      <img src={safeAvatar} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-9 w-9 rounded-full object-cover border border-white/15" loading="lazy" />
+                      <div className="min-w-0">
+                        <div className="truncate text-[11px] font-medium text-white">{rc.entityValue}</div>
+                        <div className="truncate font-mono text-[9.5px] text-zinc-400">Найден аватар профиля</div>
+                      </div>
                     </div>
-                  </div>
-                )}
-                {rc.summary.screenshotUrl && (
-                  <a href={rc.summary.screenshotUrl} target="_blank" rel="noopener noreferrer" onPointerDown={(e) => e.stopPropagation()} className="block overflow-hidden rounded-lg border border-white/10 bg-black/40">
-                    <img src={rc.summary.screenshotUrl} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-24 w-full object-cover object-top" loading="lazy" />
-                  </a>
-                )}
+                  ) : null;
+                })()}
+                {(() => {
+                  const safeShot = safeHttpUrl(rc.summary.screenshotUrl);
+                  return safeShot ? (
+                    <a href={safeShot} target="_blank" rel="noopener noreferrer" onPointerDown={(e) => e.stopPropagation()} className="block overflow-hidden rounded-lg border border-white/10 bg-black/40">
+                      <img src={safeShot} alt={rc.entityValue} referrerPolicy="no-referrer" className="h-24 w-full object-cover object-top" loading="lazy" />
+                    </a>
+                  ) : null;
+                })()}
                 {rc.summary.chips.length > 0 && (
                   <div className="flex flex-wrap gap-1">
                     {rc.summary.chips.map((chip) => (
@@ -282,19 +289,22 @@ export function UnifiedReportCard({
                             </span>
                           </dt>
                           <dd className="mt-0.5 break-all font-mono text-[11px] text-zinc-100">
-                            {h.href ? (
-                              <a
-                                href={h.href}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onPointerDown={(e) => e.stopPropagation()}
-                                className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
-                              >
-                                {h.value}
-                              </a>
-                            ) : (
-                              h.value
-                            )}
+                            {(() => {
+                              const safeHref = safeHttpUrl(h.href);
+                              return safeHref ? (
+                                <a
+                                  href={safeHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
+                                >
+                                  {h.value}
+                                </a>
+                              ) : (
+                                h.value
+                              );
+                            })()}
                           </dd>
                         </div>
                         <button
@@ -366,19 +376,22 @@ export function UnifiedReportCard({
                             })()}
                           </dt>
                           <dd className="mt-0.5 break-all font-mono text-[10.5px] text-zinc-200">
-                            {/^https?:\/\/\S+$/i.test(v) ? (
-                              <a
-                                href={v}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onPointerDown={(e) => e.stopPropagation()}
-                                className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
-                              >
-                                {v}
-                              </a>
-                            ) : (
-                              v
-                            )}
+                            {(() => {
+                              const safeVal = safeHttpUrl(v);
+                              return safeVal ? (
+                                <a
+                                  href={safeVal}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
+                                >
+                                  {v}
+                                </a>
+                              ) : (
+                                v
+                              );
+                            })()}
                           </dd>
                         </div>
                         <button

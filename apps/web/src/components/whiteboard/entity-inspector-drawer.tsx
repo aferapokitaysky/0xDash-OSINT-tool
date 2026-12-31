@@ -29,7 +29,7 @@ import { GeminiStarIcon } from './ai-analyst-modal';
 import { SiteFavicon, extractSiteMeta } from './site-favicon';
 import { flattenEntries } from './whiteboard-geometry';
 import { extractEntityIntel, shortProviderName, type IntelTone } from './osint-result-summary';
-import { cn, safeHttpUrl } from '@/lib/utils';
+import { cn, safeAppOrHttpUrl, safeHttpUrl } from '@/lib/utils';
 import { GlassSelect } from '@/components/ui/primitives';
 
 function drawerChipClasses(tone: IntelTone): string {
@@ -247,13 +247,13 @@ export function EntityInspectorDrawer({
     if (Array.isArray(phData.messengers)) {
       for (const entry of phData.messengers) {
         const m = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
-        const rawUrl = typeof m.url === 'string' ? m.url.trim() : '';
-        if (!/^(https?:\/\/|viber:\/\/)/i.test(rawUrl)) continue;
+        const safeUrl = typeof m.url === 'string' ? safeAppOrHttpUrl(m.url) : null;
+        if (!safeUrl) continue;
         messengers.push({
           platform: String(m.platform || 'Messenger'),
           domain: String(m.domain || ''),
           status: String(m.status || 'CHECK_DIRECT'),
-          url: rawUrl,
+          url: safeUrl,
           note: String(m.note || ''),
         });
       }
@@ -1054,18 +1054,21 @@ export function EntityInspectorDrawer({
                             </span>
                           </dt>
                           <dd className="mt-1 break-words font-mono text-[11.5px] leading-relaxed text-zinc-100">
-                            {h.href ? (
-                              <a
-                                href={h.href}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
-                              >
-                                {h.value}
-                              </a>
-                            ) : (
-                              h.value
-                            )}
+                            {(() => {
+                              const safeHref = safeHttpUrl(h.href);
+                              return safeHref ? (
+                                <a
+                                  href={safeHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[#98aee2] underline decoration-[#6c8cd5]/50 hover:text-white"
+                                >
+                                  {h.value}
+                                </a>
+                              ) : (
+                                h.value
+                              );
+                            })()}
                           </dd>
                         </div>
                         <button
@@ -1086,20 +1089,24 @@ export function EntityInspectorDrawer({
             {/* External Quick Links */}
             {externalQuickLinks.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
-                {externalQuickLinks.map((lnk) => (
-                  <a
-                    key={lnk.label}
-                    href={lnk.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={`Открыть ${node.label} в ${lnk.label}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-white"
-                  >
-                    <SiteFavicon hostname={lnk.host} size={13} />
-                    <span>{lnk.label}</span>
-                    <ExternalLink className="h-2.5 w-2.5 text-zinc-500" />
-                  </a>
-                ))}
+                {externalQuickLinks.map((lnk) => {
+                  const safeHref = safeHttpUrl(lnk.href);
+                  if (!safeHref) return null;
+                  return (
+                    <a
+                      key={lnk.label}
+                      href={safeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`Открыть ${node.label} в ${lnk.label}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-white"
+                    >
+                      <SiteFavicon hostname={lnk.host} size={13} />
+                      <span>{lnk.label}</span>
+                      <ExternalLink className="h-2.5 w-2.5 text-zinc-500" />
+                    </a>
+                  );
+                })}
               </div>
             )}
 
@@ -1304,18 +1311,21 @@ export function EntityInspectorDrawer({
                                 <div className="min-w-0 flex-1">
                                   <dt className="font-mono text-[9.5px] text-zinc-500">{k}</dt>
                                   <dd className="mt-0.5 break-all font-mono text-[11px] text-zinc-200">
-                                    {/^https?:\/\/\S+$/i.test(v) ? (
-                                      <a
-                                        href={v}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-[#98aee2] underline hover:text-white"
-                                      >
-                                        {v}
-                                      </a>
-                                    ) : (
-                                      v
-                                    )}
+                                    {(() => {
+                                      const safeVal = safeHttpUrl(v);
+                                      return safeVal ? (
+                                        <a
+                                          href={safeVal}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-[#98aee2] underline hover:text-white"
+                                        >
+                                          {v}
+                                        </a>
+                                      ) : (
+                                        v
+                                      );
+                                    })()}
                                   </dd>
                                 </div>
                                 <button

@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Role, SessionUser } from '@osint/types';
 import { AccessControlService } from '../../common/access-control.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -77,6 +77,13 @@ export class GraphService {
 
   async saveState(investigationId: string, data: any, user?: SessionUser) {
     await this.assertAccess(investigationId, user);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new BadRequestException('Graph state must be a JSON object');
+    }
+    const bytes = Buffer.byteLength(JSON.stringify(data), 'utf8');
+    if (bytes > 4 * 1024 * 1024) {
+      throw new BadRequestException('Graph state payload exceeds 4 MB limit');
+    }
 
     const saved = await this.prisma.graphState.upsert({
       where: { investigationId },

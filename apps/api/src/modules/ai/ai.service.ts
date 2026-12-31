@@ -234,7 +234,7 @@ export class AiService implements OnModuleInit {
     const geminiModel =
       this.uiConfig.geminiModel ||
       this.configService.get<string>('GEMINI_MODEL')?.trim() ||
-      'gemini-helium';
+      'gemini-2.5-flash';
     const ollamaModel =
       this.uiConfig.ollamaModel ||
       this.configService.get<string>('OLLAMA_MODEL')?.trim() ||
@@ -280,6 +280,21 @@ export class AiService implements OnModuleInit {
         }
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
           throw new BadRequestException('Ollama URL must use http or https');
+        }
+        if (parsed.username || parsed.password) {
+          throw new BadRequestException('Ollama URL must not include embedded credentials');
+        }
+        const hostLower = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+        const isMetadataOrLinkLocal =
+          hostLower === 'metadata.google.internal' ||
+          hostLower === 'metadata.goog' ||
+          hostLower === 'instance-data' ||
+          hostLower === '100.100.100.200' ||
+          hostLower === 'fd00:ec2::254' ||
+          hostLower.startsWith('169.254.') ||
+          hostLower.startsWith('fe80:');
+        if (isMetadataOrLinkLocal) {
+          throw new BadRequestException('Ollama URL cannot target cloud metadata or link-local endpoints');
         }
         this.uiConfig.ollamaUrl = clean.replace(/\/$/, '');
       } else {
@@ -647,6 +662,10 @@ export class AiService implements OnModuleInit {
       interactionId: dto.interactionId?.trim() || null,
       updatedAt: new Date().toISOString(),
     };
+    const serializedBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    if (serializedBytes > 1_048_576) {
+      throw new BadRequestException('AI chat history payload exceeds the 1 MB limit');
+    }
     await this.systemSettings.setJson(this.chatStorageKey(investigationId), payload);
     return payload;
   }

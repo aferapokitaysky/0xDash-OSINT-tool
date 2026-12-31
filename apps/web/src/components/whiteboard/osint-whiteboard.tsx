@@ -4774,19 +4774,23 @@ export function OsintWhiteboard({
 
                 {cryptoExplorers.length > 0 && (
                   <div className="mt-1.5 flex flex-wrap gap-1 px-0.5">
-                    {cryptoExplorers.map((exp) => (
-                      <a
-                        key={exp.label}
-                        href={exp.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={() => setContextMenu(null)}
-                        className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:border-[#6c8cd5]/50 hover:text-white"
-                      >
-                        <ExternalLink className="h-3 w-3 text-[#98aee2]" />
-                        {exp.label}
-                      </a>
-                    ))}
+                    {cryptoExplorers.map((exp) => {
+                      const safeHref = safeHttpUrl(exp.url);
+                      if (!safeHref) return null;
+                      return (
+                        <a
+                          key={exp.label}
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => setContextMenu(null)}
+                          className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10.5px] text-zinc-300 transition hover:border-[#6c8cd5]/50 hover:text-white"
+                        >
+                          <ExternalLink className="h-3 w-3 text-[#98aee2]" />
+                          {exp.label}
+                        </a>
+                      );
+                    })}
                   </div>
                 )}
 
@@ -4927,19 +4931,23 @@ export function OsintWhiteboard({
                     </button>
                     <div className={`wb-collapse ${ctxQueriesOpen ? 'is-open' : ''}`} aria-hidden={!ctxQueriesOpen}>
                       <div className="wb-scroll max-h-44 overflow-y-auto space-y-0.5 rounded-lg bg-[#141416] p-1">
-                        {buildOsintQueries(targetNode.kind, targetNode.label).map((q) => (
-                          <a
-                            key={q.label}
-                            href={q.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={() => setContextMenu(null)}
-                            className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[11px] text-zinc-300 transition hover:bg-[#27272c] hover:text-white"
-                          >
-                            <span className="truncate">{q.label}</span>
-                            <ExternalLink className="h-3 w-3 shrink-0 text-zinc-500" />
-                          </a>
-                        ))}
+                        {buildOsintQueries(targetNode.kind, targetNode.label).map((q) => {
+                          const safeHref = safeHttpUrl(q.url);
+                          if (!safeHref) return null;
+                          return (
+                            <a
+                              key={q.label}
+                              href={safeHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => setContextMenu(null)}
+                              className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[11px] text-zinc-300 transition hover:bg-[#27272c] hover:text-white"
+                            >
+                              <span className="truncate">{q.label}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0 text-zinc-500" />
+                            </a>
+                          );
+                        })}
                       </div>
                     </div>
                   </>

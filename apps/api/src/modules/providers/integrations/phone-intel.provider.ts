@@ -6,6 +6,7 @@ import {
   ProviderRunResult,
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
+import { readCappedText } from './ssrf.util';
 import {
   buildEnumDomain,
   buildPhoneSearchFormats,
@@ -111,13 +112,13 @@ function decodeHtml(s: string): string {
     .trim();
 }
 
-async function fetchTextSafe(url: string, timeoutMs = 6_500): Promise<string> {
+async function fetchTextSafe(url: string, timeoutMs = 6_500, maxBytes = 512_000): Promise<string> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, { headers: UA_HEADERS, redirect: 'follow', signal: ctrl.signal });
     if (!res.ok) return '';
-    return await res.text();
+    return await readCappedText(res, maxBytes);
   } catch {
     return '';
   } finally {
@@ -138,7 +139,7 @@ async function fetchOkSafe(url: string, timeoutMs = 4_500): Promise<boolean> {
   }
 }
 
-async function fetchJsonSafe(url: string, init?: RequestInit, timeoutMs = 5_500): Promise<unknown> {
+async function fetchJsonSafe(url: string, init?: RequestInit, timeoutMs = 5_500, maxBytes = 512_000): Promise<unknown> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -149,7 +150,8 @@ async function fetchJsonSafe(url: string, init?: RequestInit, timeoutMs = 5_500)
       signal: ctrl.signal,
     });
     if (!res.ok) return null;
-    return await res.json();
+    const raw = await readCappedText(res, maxBytes);
+    return JSON.parse(raw) as unknown;
   } catch {
     return null;
   } finally {

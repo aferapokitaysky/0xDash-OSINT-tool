@@ -29,7 +29,9 @@ import { ALLOWED_UPLOAD_MIME_TYPES } from './magic-bytes.util';
             // Random filename, never the client-supplied one — avoids path
             // traversal/overwrite; the original name is kept as Evidence.title.
             filename: (_req, file, cb) => {
-              cb(null, `${randomUUID()}${path.extname(file.originalname).toLowerCase()}`);
+              const rawExt = path.extname(file.originalname || '').toLowerCase();
+              const safeExt = /^\.[a-z0-9]{1,10}$/.test(rawExt) ? rawExt : '';
+              cb(null, `${randomUUID()}${safeExt}`);
             },
           }),
           limits: {
