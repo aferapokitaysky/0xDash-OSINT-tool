@@ -965,19 +965,18 @@ export function OsintWhiteboard({
       if (hiddenIds.includes(n.id)) continue;
       const p = resolvedPositions[n.id] ?? { x: n.x, y: n.y };
       const isInfoFact = n.kind === 'info-fact';
+      const isAnalystPad = n.kind === 'analyst-pad';
       const isTextBlock = n.kind === 'text-block';
-      const isWorkspace =
+      const isAiReport =
         !isInfoFact &&
-        (n.kind === 'ai-report' ||
-          n.kind === 'analyst-pad' ||
-          isTextBlock ||
-          aiCreatedSet.has(n.id) ||
-          (n.w ?? 0) >= 420 ||
-          n.body.length > 260);
-      const defaultW = isInfoFact ? 256 : isTextBlock ? 460 : n.kind === 'analyst-pad' ? 520 : 580;
-      const defaultH = isInfoFact ? 150 : isTextBlock ? 300 : 420;
-      const w = n.w ?? (isWorkspace || isInfoFact ? defaultW : CARD_DIMS.note.w);
-      const h = n.collapsed ? 44 : (n.h ?? (isWorkspace || isInfoFact ? defaultH : CARD_DIMS.note.h));
+        !isAnalystPad &&
+        !isTextBlock &&
+        (n.kind === 'ai-report' || (!n.kind && aiCreatedSet.has(n.id)));
+      const isWorkspace = isAiReport || isAnalystPad || isTextBlock;
+      const defaultW = isInfoFact ? 282 : isAnalystPad ? 520 : isTextBlock ? 460 : isAiReport ? 580 : CARD_DIMS.note.w;
+      const defaultH = isInfoFact ? 150 : isTextBlock ? 320 : isWorkspace ? 420 : CARD_DIMS.note.h;
+      const w = n.w ?? defaultW;
+      const h = n.collapsed ? 44 : (n.h ?? defaultH);
       map[n.id] = { id: n.id, x: p.x, y: p.y, w, h };
     }
     return map;
@@ -2191,16 +2190,11 @@ export function OsintWhiteboard({
   function startCardDrag(e: React.PointerEvent, id: string) {
     if (e.button === 2) return;
     if (effectiveTool === 'pan' || effectiveTool === 'draw') return;
-    const targetEl = e.target as HTMLElement | null;
-    if (targetEl?.closest('input, textarea, select, button, a, .wb-selectable')) return;
-    e.preventDefault();
-    e.stopPropagation();
-    window.getSelection()?.removeAllRanges();
-    setContextMenu(null);
-    setDropSpawnMenu(null);
-    setSelectedEdgeId(null);
 
+    // Handle active arrow-connection mode BEFORE input/textarea early-return so clicking ANY part of a note connects cleanly!
     if (connectingFrom && connectingFrom !== id) {
+      e.preventDefault();
+      e.stopPropagation();
       const nextEdges = addUniqueEdge(manualEdges, connectingFrom, id, 'linked');
       setConnectingFrom(null);
       setTool('select');
@@ -2216,10 +2210,21 @@ export function OsintWhiteboard({
     }
 
     if (effectiveTool === 'connect') {
+      e.preventDefault();
+      e.stopPropagation();
       setConnectingFrom(id);
       setSelectedIds([id]);
       return;
     }
+
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('input, textarea, select, button, a, .wb-selectable')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.getSelection()?.removeAllRanges();
+    setContextMenu(null);
+    setDropSpawnMenu(null);
+    setSelectedEdgeId(null);
 
     let nextSelection: string[];
     if (e.shiftKey) {
@@ -4078,7 +4083,13 @@ export function OsintWhiteboard({
                         ? 'rounded-xl border border-white/[0.12] bg-[#18181b] shadow-[0_16px_40px_-16px_rgba(0,0,0,0.75)]'
                         : 'rounded-xl wb-card'
                 } ${isCardDimmed(note.id) ? 'opacity-15' : 'opacity-100'} ${accentBorder(note.id)} ${
-                  selected ? 'wb-card-selected z-20' : isDropHover(note.id) ? 'ring-2 ring-[#5b8def] z-20' : 'z-10'
+                  selected
+                    ? 'wb-card-selected z-20'
+                    : isDropHover(note.id)
+                      ? 'ring-2 ring-[#5b8def] z-20'
+                      : connectingFrom && connectingFrom !== note.id
+                        ? 'z-10 cursor-crosshair hover:ring-2 hover:ring-[#5b8def]'
+                        : 'z-10'
                 }`}
               >
                 {pinnedIds.includes(note.id) && (
@@ -4131,7 +4142,9 @@ export function OsintWhiteboard({
                       <input
                         value={note.title}
                         aria-label="Название заметки"
-                        onPointerDown={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => {
+                          if (!connectingFrom && effectiveTool !== 'connect') e.stopPropagation();
+                        }}
                         onChange={(e) => {
                           const next = notes.map((n) => (n.id === note.id ? { ...n, title: e.target.value } : n));
                           setNotes(next);
@@ -4223,7 +4236,9 @@ export function OsintWhiteboard({
                 {/* Optional Source URL Bar for Text Info Blocks */}
                 {!isCollapsed && isTextBlock && (safeSourceUrl || isEditing) && (
                   <div
-                    onPointerDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => {
+                      if (!connectingFrom && effectiveTool !== 'connect') e.stopPropagation();
+                    }}
                     className="flex shrink-0 items-center gap-2 border-b border-white/[0.06] bg-white/[0.02] px-3.5 py-1.5 text-[11px]"
                   >
                     {sourceHost && <SiteFavicon hostname={sourceHost} size={14} />}
@@ -4259,6 +4274,7 @@ export function OsintWhiteboard({
                 {!isCollapsed && (
                   <div
                     onPointerDown={(e) => {
+                      if (connectingFrom || effectiveTool === 'connect') return;
                       if (isEditing) {
                         e.stopPropagation();
                         return;

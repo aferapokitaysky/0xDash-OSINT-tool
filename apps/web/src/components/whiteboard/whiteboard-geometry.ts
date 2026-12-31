@@ -1357,14 +1357,15 @@ function estimateNoteCardSize(note: {
   body?: string;
   collapsed?: boolean;
 }): { w: number; h: number } {
-  const isWorkspace =
-    note.kind === 'ai-report' ||
-    note.kind === 'analyst-pad' ||
-    (note.w ?? 0) >= 420 ||
-    (note.body?.length ?? 0) > 260;
-  const defaultW = note.kind === 'analyst-pad' ? 520 : 580;
-  const w = note.w ?? (isWorkspace ? defaultW : CARD_DIMS.note.w);
-  const h = note.collapsed ? 44 : (note.h ?? (isWorkspace ? 420 : CARD_DIMS.note.h));
+  const isInfoFact = note.kind === 'info-fact';
+  const isAnalystPad = note.kind === 'analyst-pad';
+  const isTextBlock = note.kind === 'text-block';
+  const isAiReport = note.kind === 'ai-report';
+  const isWorkspace = isAiReport || isAnalystPad || isTextBlock;
+  const defaultW = isInfoFact ? 282 : isAnalystPad ? 520 : isTextBlock ? 460 : isAiReport ? 580 : CARD_DIMS.note.w;
+  const defaultH = isInfoFact ? 150 : isTextBlock ? 320 : isWorkspace ? 420 : CARD_DIMS.note.h;
+  const w = note.w ?? defaultW;
+  const h = note.collapsed ? 44 : (note.h ?? defaultH);
   return { w, h };
 }
 
