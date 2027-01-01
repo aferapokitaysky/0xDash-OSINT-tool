@@ -96,12 +96,14 @@ export default function Home() {
         />
       )}
 
-      {/* Compact 0xDash Hero Banner — keeps KPI widgets & boards above the fold */}
+      {/* Баннер сохраняет пропорции на экранах разной ширины. */}
       <div className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0c0d10] shadow-[0_14px_36px_-18px_rgba(0,0,0,0.85)]">
         <img
           src="/banner-0xdash.jpg"
           alt="0xDash — OSINT Workspace"
-          className="block max-h-[148px] w-full select-none object-cover object-center"
+          width={2000}
+          height={666}
+          className="block h-auto w-full select-none"
         />
       </div>
 

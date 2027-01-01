@@ -33,6 +33,7 @@ import { GlobalSearchModal } from '@/components/dashboard/global-search-modal';
 import { useGlobalAlerts } from '@/lib/realtime';
 import { cn } from '@/lib/utils';
 import Link from 'next/link';
+import Image from 'next/image';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -505,9 +506,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
         <div className="flex h-12 items-center justify-between border-b border-white/[0.06] px-3.5">
           <Link href="/" className="flex items-center gap-2 overflow-hidden">
             {collapsed ? (
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.09] bg-[#202024] font-mono text-[11px] font-bold text-white">
-                0x
-              </div>
+              <Image src="/brand-mark.svg" alt="0xDash" width={28} height={28} className="h-7 w-7 shrink-0" />
             ) : (
               <img
                 src="/logo-0xdash.png"
