@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./globals.css";
 import { DashboardLayout } from "@/components/dashboard/dashboard-layout";
@@ -7,8 +7,20 @@ import { Providers } from "@/components/providers";
 export const metadata: Metadata = {
   title: "0xDash — интерактивная OSINT-доска для расследований",
   description: "0xDash — бесконечная OSINT-доска: карточки, связи, 21+ бесплатных проверок, 2D/3D гео-карты, EXIF-анализ и граф расследований.",
-  icons: { icon: "/logo-0xdash.png" },
+  icons: {
+    icon: [
+      { url: "/favicon-16.png", sizes: "16x16", type: "image/png" },
+      { url: "/favicon-32.png", sizes: "32x32", type: "image/png" },
+      { url: "/brand-mark.svg", type: "image/svg+xml" },
+    ],
+    shortcut: "/favicon.ico",
+    apple: [{ url: "/apple-icon.png", sizes: "180x180", type: "image/png" }],
+    other: [{ rel: "mask-icon", url: "/safari-pinned-tab.svg", color: "#e8aa23" }],
+  },
+  manifest: "/manifest.webmanifest",
 };
+
+export const viewport: Viewport = { themeColor: "#14161b" };
 
 export default function RootLayout({
   children,
