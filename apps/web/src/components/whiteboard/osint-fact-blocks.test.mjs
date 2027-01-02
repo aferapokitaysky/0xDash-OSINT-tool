@@ -322,3 +322,32 @@ test('extractEntityFactBlocks deduplicates HTTP rows across http-headers and web
   const techRow = stackBlock.items.find((i) => i.label === 'Технологии');
   assert.ok(techRow && techRow.value.includes('React') && techRow.value.includes('PixiJS'));
 });
+
+test('extractEntityFactBlocks safely handles malformed viber percent-encoding and rejects control-char URLs', () => {
+  const node = {
+    id: 'n-bad-url',
+    label: '+380689573445',
+    kind: 'PHONE',
+    riskScore: 0,
+    results: [
+      {
+        id: 'r-p',
+        provider: 'phone-intel',
+        status: 'OK',
+        data: {
+          messengers: [
+            { platform: 'Viber', domain: 'viber.com', status: 'CHECK_DIRECT', url: 'viber://chat?number=%E0%A4%A' },
+            { platform: 'Evil', domain: 'evil.com', status: 'FOUND', url: 'https://evil.com/\u0000bad' },
+          ],
+        },
+      },
+    ],
+  };
+
+  const blocks = extractEntityFactBlocks(node, new Set());
+  const msgBlock = blocks.find((b) => b.categoryKey === 'messengers');
+  assert.ok(msgBlock, 'Expected messengers block without throwing URIError');
+  const viberItem = msgBlock.items.find((i) => i.label === 'Viber');
+  assert.ok(viberItem && viberItem.value === '%E0%A4%A');
+  assert.equal(msgBlock.items.find((i) => i.label === 'Evil')?.href, undefined);
+});

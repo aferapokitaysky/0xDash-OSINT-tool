@@ -70,10 +70,16 @@ def _validate_ollama_override(raw_url: str | None) -> str | None:
     parsed = urllib.parse.urlparse(candidate)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise HTTPException(status_code=400, detail="Invalid X-Ollama-Url header")
-    # Only allow Ollama override when internal service secret is configured (trusted API proxy)
+    if parsed.username or parsed.password:
+        raise HTTPException(status_code=400, detail="X-Ollama-Url must not include credentials")
+    host = parsed.hostname.lower().strip("[]")
+    # Always block cloud metadata & link-local addresses regardless of AI_AGENT_INTERNAL_SECRET
+    blocked_hosts = {"metadata.google.internal", "metadata.goog", "instance-data", "100.100.100.200", "fd00:ec2::254"}
+    if host in blocked_hosts or host.startswith(("169.254.", "fe80:", "::ffff:169.254.", "64:ff9b::", "2002:a9fe:")) or host.isdigit():
+        raise HTTPException(status_code=400, detail="X-Ollama-Url cannot target cloud metadata or link-local endpoints")
+    # Only allow arbitrary Ollama host/port overrides when internal service secret is configured (trusted API proxy)
     # or when targeting local Ollama on its standard port (11434) to prevent arbitrary port probing.
     expected_secret = os.getenv("AI_AGENT_INTERNAL_SECRET", "").strip()
-    host = parsed.hostname.lower()
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     if not expected_secret and (host not in {"localhost", "127.0.0.1", "host.docker.internal", "ollama"} or port != 11434):
         raise HTTPException(status_code=403, detail="X-Ollama-Url override requires AI_AGENT_INTERNAL_SECRET")

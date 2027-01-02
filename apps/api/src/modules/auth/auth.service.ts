@@ -53,7 +53,8 @@ export class AuthService implements OnModuleInit {
   }
 
   async register(dto: RegisterDto): Promise<{ message: string }> {
-    const existing = await this.prisma.user.findUnique({ where: { email: dto.email } });
+    const email = dto.email.trim().toLowerCase();
+    const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
       throw new BadRequestException('Email already in use');
     }
@@ -63,9 +64,9 @@ export class AuthService implements OnModuleInit {
 
     await this.prisma.user.create({
       data: {
-        email: dto.email,
+        email,
         passwordHash,
-        displayName: dto.displayName,
+        displayName: dto.displayName.trim(),
       },
     });
 
@@ -73,7 +74,8 @@ export class AuthService implements OnModuleInit {
   }
 
   async login(dto: LoginDto, ip?: string, userAgent?: string): Promise<AuthTokens> {
-    const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({ where: { email } });
     if (!user || !user.isActive) {
       throw new UnauthorizedException('Invalid credentials');
     }

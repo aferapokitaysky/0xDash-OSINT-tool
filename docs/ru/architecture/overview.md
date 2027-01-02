@@ -17,7 +17,7 @@ flowchart LR
   Api --> AI["FastAPI AI Agent (:8001)"]
   AI --> LLM["Google Gemini / Ollama + BM25 RAG"]
   Redis --> Worker["Enrichment, Monitor & File Workers"]
-  Worker --> Providers["48 OSINT Providers (Public APIs / DNS / TLS / TCP)"]
+  Worker --> Providers["53 OSINT Providers (Public APIs / Wappalyzer / DNS / TLS / TCP)"]
 ```
 
 ## Структура монорепозитория

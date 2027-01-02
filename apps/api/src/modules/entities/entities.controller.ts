@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Body, Param, UseGuards, Req, Query, UsePipes } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards, Req, Query, UsePipes } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { EntitiesService } from './entities.service';
 import { ProvidersService } from '../providers/providers.service';
@@ -60,6 +60,20 @@ export class EntitiesController {
     @Req() req: Request,
   ) {
     return this.entitiesService.update(id, body, req.user as any);
+  }
+
+  @Delete('orphans')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Prune orphaned entities unreachable from any active investigation' })
+  purgeOrphans(@Req() req: Request) {
+    return this.entitiesService.purgeOrphans(req.user as any);
+  }
+
+  @Delete(':id')
+  @Roles(Role.ADMIN, Role.ANALYST)
+  @ApiOperation({ summary: 'Delete an entity from the registry (if permitted)' })
+  remove(@Param('id') id: string, @Req() req: Request) {
+    return this.entitiesService.remove(id, req.user as any);
   }
 
   @Post(':id/enrichments')

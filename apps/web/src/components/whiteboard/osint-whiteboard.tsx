@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { safeHttpUrl } from '@/lib/utils';
+import { safeAppOrHttpUrl, safeHttpUrl } from '@/lib/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -506,11 +506,14 @@ export function OsintWhiteboard({
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [notifications, setNotifications] = useState<Array<{ id: string; text: string; tone: 'info' | 'loading' | 'success' | 'error'; leaving?: boolean }>>([]);
   const notificationTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const activeResizeCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     const timers = notificationTimers.current;
     return () => {
       timers.forEach(clearTimeout);
       timers.clear();
+      activeResizeCleanupRef.current?.();
+      activeResizeCleanupRef.current = null;
     };
   }, []);
   const [isMoving, setIsMoving] = useState<boolean>(false);
@@ -1508,9 +1511,16 @@ export function OsintWhiteboard({
     // Pre-compute total height of newly created INFO fact cards so they fan out symmetrically around parentCenterY
     const FACT_GAP_Y = 24;
     const FACT_GUTTER_X = 148;
+    const nodeTechStack = extractTechStackFromResults(node.results ?? []);
     const newBlockHeights = blocks
       .filter((blk) => !nextNotes.some((n) => n.id === `note-fact-${entityId}-${blk.categoryKey}`))
-      .map((blk) => Math.min(310, Math.max(112, 54 + blk.items.length * 44)));
+      .map((blk) => {
+        const extra =
+          blk.categoryKey === 'stack' && nodeTechStack.length > 0
+            ? Math.min(180, 48 + Math.ceil(nodeTechStack.length / 2) * 28)
+            : 0;
+        return Math.min(360, Math.max(112, 54 + blk.items.length * 40 + extra));
+      });
     const totalNewH =
       newBlockHeights.reduce((sum, h) => sum + h, 0) + Math.max(0, newBlockHeights.length - 1) * FACT_GAP_Y;
     let cursorY = Math.round(parentCenterY - totalNewH / 2);
@@ -4200,7 +4210,7 @@ export function OsintWhiteboard({
                                     : it.tone === 'violet'
                                       ? 'text-violet-300'
                                       : 'text-zinc-200';
-                          const safeItemHref = it.href && /^(https?:\/\/|viber:\/\/)/i.test(it.href) ? it.href : null;
+                          const safeItemHref = it.href ? safeAppOrHttpUrl(it.href) : null;
                           if (safeItemHref) {
                             const isLocalApp = /^viber:\/\//i.test(safeItemHref);
                             const badgeCls =
@@ -4334,10 +4344,16 @@ export function OsintWhiteboard({
                   prev.map((n) => (n.id === note.id ? { ...n, w: latestW, h: latestH, collapsed: false } : n)),
                 );
               };
-              const onUp = () => {
+              const cleanupListeners = () => {
                 window.removeEventListener('pointermove', onMove);
                 window.removeEventListener('pointerup', onUp);
                 window.removeEventListener('pointercancel', onUp);
+                if (activeResizeCleanupRef.current === cleanupListeners) {
+                  activeResizeCleanupRef.current = null;
+                }
+              };
+              const onUp = () => {
+                cleanupListeners();
                 setNotes((prev) => {
                   const updated = prev.map((n) =>
                     n.id === note.id ? { ...n, w: latestW, h: latestH, collapsed: false } : n,
@@ -4346,6 +4362,8 @@ export function OsintWhiteboard({
                   return updated;
                 });
               };
+              activeResizeCleanupRef.current?.();
+              activeResizeCleanupRef.current = cleanupListeners;
               window.addEventListener('pointermove', onMove);
               window.addEventListener('pointerup', onUp);
               window.addEventListener('pointercancel', onUp);

@@ -2,9 +2,9 @@
 
 # 0xDash OSINT provider catalog
 
-0xDash lists 33 providers. The catalog describes 30 without API keys and 3 enabled by keys in `.env`.
+0xDash registers **53 OSINT providers**: **44+ work out of the box without API keys**, plus 7 keyed integrations (configurable via `.env` or `/settings` by `ADMIN`) and 2 optional local CLI providers (`sherlock`, `holehe`).
 
-## Providers without API keys (30)
+## Core free providers (44+ built-in)
 
 | ID | Name | Types | Source / mechanism | Output |
 |---|---|---|---|---|
@@ -19,7 +19,7 @@
 | `dnsbl-blacklist` | DNSBL / RBL blocklists | `IP` | 8 public DNSBL zones | IP checks against Spamhaus ZEN, Barracuda, SpamCop, SORBS, UCEPROTECT, CBL, PSBL and NixSpam |
 | `ssl-cert` | SSL/TLS Certificate Inspector | `DOMAIN`, `IP`, `URL` | Direct TLS handshake (SSRF guard) | SAN domains (related `DOMAIN`), issuer, validity, SHA-256 fingerprint, self-signed or expired status |
 | `http-headers` | HTTP & Security Headers | `DOMAIN`, `URL` | Direct HTTP GET (SSRF guard, manual redirects) | HTTP status, `Title`, `Server`, `X-Powered-By`, presence of `HSTS`/`CSP`/`XFO`/`XCTO` |
-| `web-tech-trackers` | Screenshot, tech stack and trackers | `DOMAIN`, `URL` | HTML analysis (SSRF guard) and Microlink screenshot | **Site screenshot**, technology stack (Cloudflare, Nginx, Next.js, WP, etc.), **analytics IDs** (`UA-`, `G-`, `GTM-`, `YM-`, `ca-pub-`, `FB-` as related nodes) |
+| `web-tech-trackers` | Wappalyzer tech stack, screenshot & trackers | `DOMAIN`, `URL` | **Wappalyzer-compatible engine (100+ signatures)** + SPA JS bundle probe (SSRF guard) + Microlink | **Grouped tech stack with official brand logos & versions** (`INFO · Stack`, inspector, summary), **analytics IDs** (`UA-`, `G-`, `GTM-`, `YM-`, `ca-pub-`, `FB-`), site screenshot |
 | `crtsh` | Certificate Transparency | `DOMAIN` | `crt.sh` JSON API | Historical subdomains from CT logs (related `DOMAIN`) |
 | `wayback` | Wayback Machine | `DOMAIN`, `URL` | `web.archive.org` CDX API | First and last archive dates, snapshot count and sample URLs |
 | `well-known-recon` | robots.txt / security.txt / OIDC | `DOMAIN`, `URL` | Passive HTTP GET (SSRF guard) | Disallowed `robots.txt` paths, URLs from `sitemap.xml`, `security.txt` contacts (`EMAIL`), OIDC issuer |
@@ -38,14 +38,25 @@
 | `gleif-company` | GLEIF LEI legal entity registry | `COMPANY` | `api.gleif.org` v1 | LEI, jurisdiction, legal address, status and registration number |
 | `pgp-keyserver` | PGP Keyserver Lookup | `EMAIL`, `USERNAME` | Ubuntu HKP Keyserver | PGP key fingerprints and associated UID emails (`EMAIL`) |
 | `ens-resolver` | ENS / Web3 Name Resolver | `DOMAIN`, `CRYPTO_WALLET` | `api.ensideas.com` | Resolve `*.eth` ↔ `0x...` and retrieve the Web3 profile avatar |
+| `crypto-contract` | EVM Smart Contract Check | `CRYPTO_WALLET` | Public EVM RPC | Distinguishes EOA wallets vs deployed smart contracts |
+| `bgpview-peeringdb` | BGPView & PeeringDB | `ASN`, `IP` | BGPView / PeeringDB APIs | Upstream peers, IXPs, announced prefixes |
+| `nvd-cisa-kev` | NVD & CISA KEV | `IP`, `DOMAIN` | CISA KEV + NVD | Matches CVEs against actively exploited KEV catalog |
+| `opensanctions-corp` | OpenSanctions Sanctions/PEP | `COMPANY`, `PERSON` | OpenSanctions public API | Sanctions & PEP screening |
+| `sec-edgar` | SEC EDGAR Filings | `COMPANY` | SEC EDGAR EFTS | Public corporate filings and tickers |
+| `passive-subdomains` / `crtsh-history` / `wayback-urls` / `wayback-diff` | Passive Recon & Diff | `DOMAIN`, `URL` | Passive DNS, CT logs, Wayback CDX | Historical subdomains, archived URLs, structural page diffs |
+| `xposedornot-breach` / `hudsonrock-stealer` / `breach-databases-all` / `person-public-intel` | Breach & Person Intel | `EMAIL`, `DOMAIN`, `USERNAME`, `PERSON` | Public breach/infostealer/person APIs | Exposure checks, infostealer signals, public profile aggregation |
 
-## Additional providers (3)
+## Additional keyed / CLI providers
 
 | ID | `.env` variable | Types | Purpose |
 |---|---|---|---|
 | `hibp` | `HIBP_API_KEY` | `EMAIL` | Have I Been Pwned (public breach notifications) |
 | `virustotal` | `VIRUSTOTAL_API_KEY` | `DOMAIN`, `IP`, `URL`, `HASH` | VirusTotal reputation and detections |
 | `abuseipdb` | `ABUSEIPDB_API_KEY` | `IP` | AbuseIPDB abuse score |
+| `etherscan` | `ETHERSCAN_API_KEY` | `CRYPTO_WALLET` | Extended Ethereum / BSC transaction history |
+| `crypto-labels` | `DUNE_API_KEY` | `CRYPTO_WALLET` | Dune Analytics wallet attribution labels |
+| `crypto-aml` | `CHAINABUSE_API_KEY` | `CRYPTO_WALLET` | Chainabuse scam/phishing reports |
+| `sherlock` / `holehe` | `SHERLOCK_EXECUTABLE` / `HOLEHE_EXECUTABLE` | `USERNAME` / `EMAIL` | Optional local CLI integrations |
 
 ## Add a provider
 

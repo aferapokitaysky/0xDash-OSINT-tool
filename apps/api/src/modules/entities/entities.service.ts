@@ -204,4 +204,46 @@ export class EntitiesService {
 
     return updated;
   }
+
+  async remove(id: string, user: SessionUser) {
+    const allowed = await this.accessControl.canAccessEntity(user, id);
+    if (!allowed) {
+      throw new ForbiddenException('Access denied to this entity');
+    }
+    const existing = await this.prisma.entity.findUnique({ where: { id }, select: { id: true } });
+    if (!existing) {
+      throw new NotFoundException(`Entity ${id} not found`);
+    }
+    if (user.role !== 'ADMIN') {
+      const otherCases = await this.prisma.investigationEntity.count({
+        where: { entityId: id, investigation: { ownerId: { not: user.id } } },
+      });
+      if (otherCases > 0) {
+        throw new ForbiddenException('Cannot delete an entity used by another investigation');
+      }
+    }
+    await this.prisma.entity.delete({ where: { id } });
+    return { deleted: true, id };
+  }
+
+  async purgeOrphans(user: SessionUser) {
+    if (user.role !== 'ADMIN') {
+      throw new ForbiddenException('Admin role required');
+    }
+    const deleted = await this.prisma.$queryRaw<Array<{ id: string }>>`
+      WITH RECURSIVE reach(id) AS (
+        SELECT "entityId" FROM "InvestigationEntity"
+        UNION
+        SELECT "entityId" FROM "WalletMonitor"
+        UNION
+        SELECT CASE WHEN r."fromId" = reach.id THEN r."toId" ELSE r."fromId" END
+        FROM "EntityRelation" r
+        JOIN reach ON r."fromId" = reach.id OR r."toId" = reach.id
+      )
+      DELETE FROM "Entity"
+      WHERE id NOT IN (SELECT id FROM reach)
+      RETURNING id
+    `;
+    return { deleted: deleted.length };
+  }
 }

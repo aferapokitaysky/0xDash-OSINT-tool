@@ -1067,6 +1067,37 @@ class TestToolSchemasAndToolkit(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(r_case["ok"])
             self.assertEqual(r_case["investigation"]["title"], "Updated Case")
 
+    async def test_security_hardening_ssrf_redos_and_mutating_tools(self) -> None:
+        import ipaddress
+        import time
+        from app.tools import MUTATING_TOOLS, _is_non_public_ip, extract_text_and_iocs_from_html
+
+        # 1. NAT64, 6to4, and Teredo metadata/private IPv6 encodings must be blocked
+        self.assertTrue(_is_non_public_ip(ipaddress.IPv6Address("64:ff9b::169.254.169.254")))
+        self.assertTrue(_is_non_public_ip(ipaddress.IPv6Address("2002:a9fe:a9fe::1")))
+        self.assertTrue(_is_non_public_ip(ipaddress.IPv6Address("2001:0:4136:e378:8000:63bf:3fff:fdd2")))
+        self.assertFalse(_is_non_public_ip(ipaddress.IPv4Address("1.1.1.1")))
+
+        # 2. Linear HTML extraction resists ReDoS on 200KB crafted unclosed <script tags
+        crafted = "<script " * 25000 + "<title>Safe</title><p>alice@example.org</p>"
+        t0 = time.perf_counter()
+        parsed = extract_text_and_iocs_from_html(crafted)
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 0.5)
+        self.assertIn("title", parsed)
+
+        # 3. All state-mutating tools are in MUTATING_TOOLS to serialize concurrent GraphState writes
+        for name in (
+            "investigate_entity_deep",
+            "cleanup_board",
+            "start_wallet_monitor",
+            "manage_wallet_monitor",
+            "create_watchlist_rule",
+            "manage_watchlist_rule",
+            "triage_alert",
+        ):
+            self.assertIn(name, MUTATING_TOOLS)
+
 
 if __name__ == "__main__":
     unittest.main()

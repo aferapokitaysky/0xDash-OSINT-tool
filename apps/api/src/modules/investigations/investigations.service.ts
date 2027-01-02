@@ -1,12 +1,15 @@
 import { parseLimit, sliceCursorPage } from '../../common/pagination';
 import { normalizeEntityValue } from '../../common/normalize-entity';
 import { BadRequestException, Injectable, ForbiddenException, NotFoundException, Optional } from '@nestjs/common';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccessControlService } from '../../common/access-control.service';
 import { ProvidersService } from '../providers/providers.service';
 import { ProviderRegistry } from '../providers/provider.registry';
 import { GraphService } from './graph.service';
 import { EventsGateway } from '../events/events.gateway';
+import { SearchService } from '../search/search.service';
 import { AttachEntityDto, CreateInvestigationDto, SessionUser } from '@osint/types';
 
 @Injectable()
@@ -18,6 +21,7 @@ export class InvestigationsService {
     private readonly providerRegistry: ProviderRegistry,
     private readonly graphService: GraphService,
     @Optional() private readonly eventsGateway?: EventsGateway,
+    @Optional() private readonly searchService?: SearchService,
   ) {}
 
   async create(dto: CreateInvestigationDto, user: SessionUser) {
@@ -179,8 +183,56 @@ export class InvestigationsService {
       throw new ForbiddenException('Access denied to this investigation');
     }
 
+    // Collect uploaded evidence files before DB cascade deletes them
+    const evidenceFiles = await this.prisma.evidence.findMany({
+      where: { investigationId: id, storagePath: { not: null } },
+      select: { storagePath: true },
+    });
+
     await this.prisma.investigation.delete({ where: { id } });
-    return { deleted: true, id };
+
+    // Best-effort cleanup of uploaded files confined to EVIDENCE_DIR
+    const evidenceDir = path.resolve(process.env.EVIDENCE_DIR || path.join(process.cwd(), 'data', 'evidence'));
+    for (const ev of evidenceFiles) {
+      if (!ev.storagePath) continue;
+      const resolved = path.resolve(ev.storagePath);
+      if (resolved.startsWith(evidenceDir + path.sep)) {
+        await fs.unlink(resolved).catch(() => undefined);
+      }
+    }
+
+    // Remove persisted AI chat history for this investigation
+    await this.prisma.systemSetting.deleteMany({ where: { key: `ai.chat.${id}` } }).catch(() => undefined);
+
+    // Prune entities that became completely unreachable from any remaining investigation or wallet monitor
+    const prunedIds: string[] = [];
+    try {
+      const deletedRows = await this.prisma.$queryRaw<Array<{ id: string }>>`
+        WITH RECURSIVE reach(id) AS (
+          SELECT "entityId" FROM "InvestigationEntity"
+          UNION
+          SELECT "entityId" FROM "WalletMonitor"
+          UNION
+          SELECT CASE WHEN r."fromId" = reach.id THEN r."toId" ELSE r."fromId" END
+          FROM "EntityRelation" r
+          JOIN reach ON r."fromId" = reach.id OR r."toId" = reach.id
+        )
+        DELETE FROM "Entity"
+        WHERE id NOT IN (SELECT id FROM reach)
+        RETURNING id
+      `;
+      for (const row of deletedRows) prunedIds.push(row.id);
+    } catch {
+      // Non-fatal if DB doesn't support CTE or mock client in tests
+    }
+
+    // Clean stale OpenSearch documents for the deleted board & pruned entities
+    await this.searchService?.deleteInvestigation(id);
+    if (prunedIds.length > 0) {
+      await this.searchService?.deleteEntities(prunedIds);
+    }
+
+    return { deleted: true, id, prunedEntities: prunedIds.length };
   }
 
   // Upserts the canonical Entity by (kind, normalized) — never moves an

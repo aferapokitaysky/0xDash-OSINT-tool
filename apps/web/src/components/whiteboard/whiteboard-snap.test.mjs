@@ -76,3 +76,26 @@ test('computeAlignOrDistribute aligns centers and distributes 3 cards evenly', (
   assert.equal(gap1, gap2);
   assert.equal(gap1, 150);
 });
+
+test('computeSmartSnap preserves distinct cross-axis coordinates for offset equal-spacing peers', () => {
+  const a = { id: 'a', x: 0, y: 100, w: 100, h: 60 }; // cy = 130
+  const b = { id: 'b', x: 200, y: 100, w: 100, h: 60 }; // cy = 130, gap = 100
+  // Moving card is offset vertically by +24px (within slack)
+  const res = computeSmartSnap({ x: 403, y: 124, w: 100, h: 60 }, [a, b], 7);
+  assert.equal(res.snappedX, true);
+  assert.equal(res.spacingGuides.length, 2);
+  const abGuide = res.spacingGuides.find((g) => g.from === 100 && g.to === 200);
+  assert.ok(abGuide);
+  assert.equal(abGuide.cross, 130);
+});
+
+test('computeAlignOrDistribute distribute-x handles wide earlier cards exceeding rightmost card edge', () => {
+  const rects = [
+    { id: '1', x: 0, y: 0, w: 100, h: 60 },
+    { id: '2', x: 120, y: 0, w: 500, h: 60 }, // right = 620
+    { id: '3', x: 400, y: 0, w: 80, h: 60 },  // right = 480 < 620
+  ];
+  const distX = computeAlignOrDistribute(rects, 'distribute-x');
+  assert.ok(distX['2'].x >= distX['1'].x + 100 + 24);
+  assert.ok(distX['3'].x >= distX['2'].x + 500 + 24);
+});

@@ -17,7 +17,9 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
+import tempfile
 import threading
 import time
 from collections import Counter, OrderedDict
@@ -177,9 +179,21 @@ class EmbeddingCache:
                 rem = exp_mono - mono_now
                 if rem > 5.0:
                     payload[key] = {"exp": round(now + rem, 1), "v": vec}
-            tmp = self.persist_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-            tmp.replace(self.persist_path)
+            tmp_fd, tmp_name = tempfile.mkstemp(
+                prefix=".rag-cache-",
+                suffix=".tmp",
+                dir=str(self.persist_path.parent),
+            )
+            try:
+                with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(payload, separators=(",", ":")))
+                os.replace(tmp_name, self.persist_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
         except Exception as exc:  # noqa: BLE001
             logger.debug("Could not persist embedding cache: %s", exc)
 

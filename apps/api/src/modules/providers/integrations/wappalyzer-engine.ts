@@ -170,7 +170,7 @@ const TECH_RULES: TechRule[] = [
     name: 'Svelte',
     group: 'framework',
     website: 'https://svelte.dev',
-    html: [/class=["'][^"']*svelte-[a-z0-9]{5,}/i, /__sveltekit_/i],
+    html: [/class=["'][^"']{0,256}svelte-[a-z0-9]{5,}/i, /__sveltekit_/i],
     bundle: [/svelte-announcer|create_ssr_component|SvelteComponent/],
     implies: ['JavaScript'],
   },
@@ -209,7 +209,7 @@ const TECH_RULES: TechRule[] = [
     group: 'framework',
     website: 'https://vite.dev',
     scripts: [/\/assets\/index-[A-Za-z0-9_-]{6,}\.js/i, /\/@vite\/client/i],
-    html: [/<script[^>]+type=["']module["'][^>]+src=["'][^"']*\/assets\/[^"']+\.js["']/i, /data-vite-theme/i],
+    html: [/<script[^>]{1,256}type=["']module["'][^>]{1,256}src=["'][^"']{0,256}\/assets\/[^"']{1,128}\.js["']/i, /data-vite-theme/i],
     bundle: [/__vite__mapDeps|import\.meta\.env/],
     implies: ['JavaScript'],
   },
@@ -225,7 +225,7 @@ const TECH_RULES: TechRule[] = [
     group: 'framework',
     website: 'https://laravel.com',
     cookies: [/^laravel_session$/i, /^laravel_token$/i],
-    html: [/name=["']csrf-token["'][^>]+content=["'][A-Za-z0-9]{40}["']/i],
+    html: [/name=["']csrf-token["'][^>]{1,128}content=["'][A-Za-z0-9]{40}["']/i],
     implies: ['PHP'],
   },
   {
@@ -294,7 +294,7 @@ const TECH_RULES: TechRule[] = [
     website: 'https://rubyonrails.org',
     headers: { 'x-powered-by': /rails/i, 'x-runtime': /^0\.\d+$/ },
     cookies: [/_rails_session/i],
-    html: [/meta[^>]+name=["']csrf-param["'][^>]+content=["']authenticity_token["']/i],
+    html: [/meta[^>]{1,128}name=["']csrf-param["'][^>]{1,128}content=["']authenticity_token["']/i],
     implies: ['Ruby'],
   },
   {
@@ -462,7 +462,7 @@ const TECH_RULES: TechRule[] = [
     group: 'ui',
     website: 'https://tailwindcss.com',
     scripts: [/cdn\.tailwindcss\.com/i],
-    html: [/tailwindcss|--tw-ring-color|--tw-translate-x/i, /class=["'][^"']*(?:flex\s+items-center|grid-cols-\d|bg-slate-\d|bg-zinc-\d|text-sm\s+font-)/i],
+    html: [/tailwindcss|--tw-ring-color|--tw-translate-x/i, /class=["'][^"']{0,256}(?:flex\s+items-center|grid-cols-\d|bg-slate-\d|bg-zinc-\d|text-sm\s+font-)/i],
     bundle: [/--tw-border-spacing-x|--tw-ring-offset-width/],
   },
   {
@@ -643,7 +643,7 @@ const TECH_RULES: TechRule[] = [
     group: 'cdn',
     website: 'https://supabase.com',
     html: [/\.supabase\.co\b/i],
-    bundle: [/supabase\.co\/rest\/v1|createClient.*supabase/],
+    bundle: [/supabase\.co\/rest\/v1|createClient[^;\n]{0,120}supabase/],
   },
   {
     name: 'jsDelivr',
@@ -968,7 +968,7 @@ const RULES_BY_NAME = new Map<string, TechRule>(TECH_RULES.map((r) => [r.name, r
 
 export function extractScriptUrls(html: string): string[] {
   const urls: string[] = [];
-  const re = /<script\b[^>]*\bsrc=["']([^"']+)["']/gi;
+  const re = /<script\b[^>]{1,512}\bsrc=["']([^"']{1,512})["']/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(html)) !== null && urls.length < 60) {
     const src = m[1].trim();
@@ -979,12 +979,14 @@ export function extractScriptUrls(html: string): string[] {
 
 export function extractMetaTags(html: string): Record<string, string[]> {
   const out: Record<string, string[]> = {};
-  const metaRe = /<meta\b[^>]*>/gi;
+  const metaRe = /<meta\b[^>]{1,512}>/gi;
   let m: RegExpExecArray | null;
-  while ((m = metaRe.exec(html)) !== null) {
+  let count = 0;
+  while ((m = metaRe.exec(html)) !== null && count < 200) {
+    count++;
     const tag = m[0];
-    const nameMatch = tag.match(/\b(?:name|property)=["']([^"']+)["']/i);
-    const contentMatch = tag.match(/\bcontent=["']([^"']*)["']/i);
+    const nameMatch = tag.match(/\b(?:name|property)=["']([^"']{1,128})["']/i);
+    const contentMatch = tag.match(/\bcontent=["']([^"']{0,512})["']/i);
     if (!nameMatch || !contentMatch) continue;
     const key = nameMatch[1].trim().toLowerCase();
     const val = contentMatch[1].trim();
@@ -1053,8 +1055,8 @@ export function detectTechnologies(input: WappalyzerInput): DetectedTechnology[]
     }
   }
 
-  const html = input.html || '';
-  const bundle = input.scriptBundleSnippet || '';
+  const html = (input.html || '').slice(0, 200_000);
+  const bundle = (input.scriptBundleSnippet || '').slice(0, 140_000);
   const scripts = extractScriptUrls(html);
   const metas = extractMetaTags(html);
   const cookies = input.cookies ?? [];

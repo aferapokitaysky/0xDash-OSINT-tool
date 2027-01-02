@@ -1,8 +1,8 @@
 **[🇷🇺 Русский](catalog.md) · [🇺🇦 Українська](../../uk/providers/catalog.md) · [🇬🇧 English](../../en/providers/catalog.md)**
 
-# Каталог OSINT-провайдеров 0xDash (48 модулей)
+# Каталог OSINT-провайдеров 0xDash (53 модуля)
 
-В **0xDash** реализовано **48 OSINT-провайдеров** (`apps/api/src/modules/providers/integrations/`). Подавляющее большинство работает **бесплатно из коробки без API-ключей**, а дополнительные коммерческие/CLI-провайдеры подключаются через `.env` или страницу **`/settings`**.
+В **0xDash** реализовано **53 OSINT-провайдера** (`apps/api/src/modules/providers/integrations/`). **44+ провайдера** работают **бесплатно из коробки без API-ключей**, а дополнительные коммерческие/CLI-провайдеры подключаются через `.env` или страницу **`/settings`** (для роли `ADMIN`).
 
 ---
 
@@ -30,7 +30,7 @@
 | ID провайдера | Назначение и источники |
 |---|---|
 | `http-headers` | HTTP-статус, `Title`, `Server`, `X-Powered-By`, аудит заголовков безопасности (`HSTS`, `CSP`, `XFO`, `XCTO`) |
-| `web-tech-trackers` | Скриншот сайта + Tech Stack Fingerprinting + **Reverse Analytics трекеры** (`UA-`, `G-`, `GTM-`, `YM-`, `ca-pub-`, `FB-`) |
+| `web-tech-trackers` | **Wappalyzer-совместимый Tech Stack Fingerprinting** (100+ сигнатур, версии, 10 категорий, проба клиентского SPA JS-бандла, официальные логотипы в UI) + скриншот сайта + **Reverse Analytics трекеры** (`UA-`, `G-`, `GTM-`, `YM-`, `ca-pub-`, `FB-`) |
 | `crtsh` | Поиск поддоменов в логах Certificate Transparency (`crt.sh`) |
 | `crtsh-history` | Исторический анализ выпущенных сертификатов и эволюции поддоменов |
 | `passive-subdomains` | Агрегированный пассивный поиск поддоменов из публичных источников |
@@ -75,7 +75,8 @@
 
 | ID провайдера | Назначение и источники |
 |---|---|
-| `crypto-blockchain` | Мульчейн-анализ кошельков (**ETH, BNB, POL, ARB, BASE, OP, AVAX, BTC, TRX, SOL, TON**): баланс USD, число транзакций, ERC-20 токены, контрагенты |
+| `crypto-blockchain` | Мульчейн-анализ кошельков (**ETH, BNB, POL, ARB, BASE, OP, AVAX, BTC, LTC, DASH, DOGE, BCH, TRX, SOL, TON**): баланс USD, число транзакций, токены, контрагенты |
+| `crypto-contract` | Проверка EVM-адресов на наличие байткода смарт-контракта через публичный RPC |
 | `ens-resolver` | Двусторонний резолв Web3-имён (`*.eth` ↔ `0x...`) и аватаров |
 | `gleif-company` | Международный реестр юридических лиц GLEIF LEI: юрисдикция, адрес, статус |
 | `opensanctions-corp` | Проверка компаний и персон по открытым санкционным и PEP-спискам OpenSanctions |
@@ -92,7 +93,9 @@
 | `hibp` | `HIBP_API_KEY` | `EMAIL` | Have I Been Pwned |
 | `virustotal` | `VIRUSTOTAL_API_KEY` | `DOMAIN`, `IP`, `URL`, `HASH` | Репутация и детекты VirusTotal |
 | `abuseipdb` | `ABUSEIPDB_API_KEY` | `IP` | Оценка злоупотреблений AbuseIPDB |
-| `etherscan` | `ETHERSCAN_API_KEY` | `CRYPTO_WALLET` | Расширенная история транзакций Ethereum |
+| `etherscan` | `ETHERSCAN_API_KEY` | `CRYPTO_WALLET` | Расширенная история транзакций Ethereum / BSC |
+| `crypto-labels` | `DUNE_API_KEY` | `CRYPTO_WALLET` | Атрибуция и метки адресов через Dune Analytics |
+| `crypto-aml` | `CHAINABUSE_API_KEY` | `CRYPTO_WALLET` | Проверка жалоб на мошенничество и фишинг в Chainabuse |
 | `sherlock` | `SHERLOCK_EXECUTABLE` | `USERNAME` | Опциональный локальный CLI `sherlock-project` |
 | `holehe` | `HOLEHE_EXECUTABLE` | `EMAIL` | Опциональный локальный CLI `holehe` |
 

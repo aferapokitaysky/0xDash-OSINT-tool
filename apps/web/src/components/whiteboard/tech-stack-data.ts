@@ -387,10 +387,21 @@ export function resolveKnownTech(
   const group: TechGroupKey = isTechGroup(override?.group)
     ? override.group
     : known?.group ?? 'library';
-  const website =
-    typeof override?.website === 'string' && /^https?:\/\//i.test(override.website.trim())
-      ? override.website.trim()
-      : known?.website;
+  let overrideWebsite: string | undefined;
+  if (typeof override?.website === 'string') {
+    const trimmedSite = override.website.trim();
+    if (trimmedSite && !/[\u0000-\u001F\u007F]/.test(trimmedSite)) {
+      try {
+        const parsedUrl = new URL(trimmedSite);
+        if (parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:') {
+          overrideWebsite = trimmedSite;
+        }
+      } catch {
+        // ignore invalid override URL
+      }
+    }
+  }
+  const website = overrideWebsite ?? known?.website;
   const version =
     typeof override?.version === 'string' && override.version.trim()
       ? override.version.trim()

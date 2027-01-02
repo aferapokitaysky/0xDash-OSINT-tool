@@ -324,11 +324,14 @@ async def _call_generate_content_resilient(
     for candidate in ordered:
         for attempt in range(2):
             try:
-                resp = await asyncio.to_thread(
-                    v1beta_client.models.generate_content,
-                    model=candidate,
-                    contents=contents,
-                    config=config,
+                resp = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        v1beta_client.models.generate_content,
+                        model=candidate,
+                        contents=contents,
+                        config=config,
+                    ),
+                    timeout=60.0,
                 )
                 return resp, candidate
             except Exception as exc:  # noqa: BLE001
@@ -812,7 +815,10 @@ async def run_gemini_agent(
                 create_kwargs["previous_interaction_id"] = last_interaction_id
 
             try:
-                interaction = await asyncio.to_thread(client.interactions.create, **create_kwargs)
+                interaction = await asyncio.wait_for(
+                    asyncio.to_thread(client.interactions.create, **create_kwargs),
+                    timeout=60.0,
+                )
             except Exception as exc:  # noqa: BLE001
                 err_str = str(exc).lower()
                 if iteration == 1 and genai_types is not None and (
@@ -900,7 +906,10 @@ async def run_gemini_agent(
             if last_interaction_id:
                 synthesis_kwargs["previous_interaction_id"] = last_interaction_id
             try:
-                final_interaction = await asyncio.to_thread(client.interactions.create, **synthesis_kwargs)
+                final_interaction = await asyncio.wait_for(
+                    asyncio.to_thread(client.interactions.create, **synthesis_kwargs),
+                    timeout=60.0,
+                )
                 last_interaction_id = getattr(final_interaction, "id", None) or last_interaction_id
                 final_text = getattr(final_interaction, "output_text", "") or ""
             except Exception as synth_exc:  # noqa: BLE001

@@ -3,7 +3,7 @@
 # 0xDash REST API reference
 
 The base prefix for all endpoints is `/api/v1`.
-Interactive OpenAPI / Swagger documentation is available at `/api/docs`.
+Interactive OpenAPI / Swagger documentation is available at `/docs` (in dev or with `ENABLE_SWAGGER=true`).
 
 Protected routes require `Authorization: Bearer <accessToken>`. Access is checked through RBAC (`ADMIN`, `ANALYST`, `VIEWER`) and `AccessControlService`.
 
@@ -34,7 +34,7 @@ Protected routes require `Authorization: Bearer <accessToken>`. Access is checke
 | `POST` | `/investigations` | ADMIN, ANALYST | Create a board (`title`, `description`, `tags`) |
 | `GET` | `/investigations/:id` | All | Board details |
 | `PATCH` | `/investigations/:id` | ADMIN, ANALYST | Update title, description, folder/favorite tags (`folder:*`, `fav`) and status |
-| `DELETE` | `/investigations/:id` | ADMIN, ANALYST | Delete a board |
+| `DELETE` | `/investigations/:id` | ADMIN, ANALYST | Delete a board along with disk evidence files, AI chat history, unreachable orphan entities, and OpenSearch docs |
 | `GET` | `/investigations/:id/entities` | All | List entities attached to the board |
 | `POST` | `/investigations/:id/entities` | ADMIN, ANALYST | Create/attach an entity (`kind`, `value`, `notes`) |
 | `DELETE` | `/investigations/:id/entities/:entityId` | ADMIN, ANALYST | Detach an entity from the board |
@@ -50,10 +50,22 @@ Protected routes require `Authorization: Bearer <accessToken>`. Access is checke
 
 | Method | Path | Roles | Description |
 |---|---|---|---|
-| `GET` | `/entities` | All | Cross-case entity registry (optional `?investigationId=`) |
+| `GET` | `/entities` | All | Cross-case entity registry (`?investigationId=&q=&kind=&cursor=&limit=`) |
 | `GET` | `/entities/:id` | All | Full entity dossier (results, risks, incoming/outgoing relations) |
-| `POST` | `/entities/:id/enrichments` | ADMIN, ANALYST | Run an OSINT check (body `{ providers?: string[] }` for all or selected providers) |
-| `GET` | `/providers` | All | List all 24 providers with `enabled` status and supported types |
+| `PATCH` | `/entities/:id` | ADMIN, ANALYST | Update entity value, kind, and/or case-scoped notes |
+| `DELETE` | `/entities/:id` | ADMIN, ANALYST | Delete an entity from the registry (access-checked) |
+| `DELETE` | `/entities/orphans` | ADMIN | Purge orphaned entities unreachable from any active investigation |
+| `POST` | `/entities/:id/enrichments` | ADMIN, ANALYST | Run an OSINT check (`{ providers?: string[], forceRefresh?: boolean }`) |
+| `GET` | `/enrichments/:jobId` | ADMIN, ANALYST | BullMQ enrichment job status/progress |
+| `GET` | `/providers` | All | List all 53 providers with `enabled` status, masked keys, and supported types |
+| `PUT` | `/providers/:name/key` | ADMIN | Save (AES-256-GCM) and hot-activate a provider API key |
+| `DELETE` | `/providers/:name/key` | ADMIN | Remove a UI-saved provider API key |
+| `GET` | `/ai/status`, `/ai/models` | All | AI Agent status and available Gemini/Ollama models |
+| `POST` | `/ai/models/probe` | ADMIN | Live-test a Gemini API key and list available models without saving |
+| `PUT` / `DELETE` | `/ai/config` | ADMIN | Save (AES-256-GCM) or reset Gemini / Ollama configuration |
+| `GET` / `PUT` / `DELETE` | `/ai/investigations/:id/chat` | All / ADMIN, ANALYST | Load, save, or clear persisted AI chat history per board |
+| `POST` | `/ai/investigations/:id/analyze`, `/agent` | ADMIN, ANALYST | Run quick analysis or autonomous 43-tool OSINT agent (up to 16 steps) |
+| `POST` / `GET` / `DELETE` | `/investigations/:id/wallet-monitors` | ADMIN, ANALYST / All | Start, list, rescan, inspect UTXOs/prices, graph transfers, or stop wallet monitors |
 
 ---
 

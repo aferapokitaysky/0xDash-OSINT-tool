@@ -340,9 +340,13 @@ export class WatchlistsService {
       return [];
     }
 
-    const accessibleOwnerIds = new Set<string>([entity.createdById]);
-    for (const link of entity.investigations) {
-      accessibleOwnerIds.add(link.investigation.ownerId);
+    const accessibleOwnerIds = new Set<string>();
+    if (entity.investigations.length === 0) {
+      accessibleOwnerIds.add(entity.createdById);
+    } else {
+      for (const link of entity.investigations) {
+        accessibleOwnerIds.add(link.investigation.ownerId);
+      }
     }
 
     const watchlists = await this.prisma.watchlist.findMany({

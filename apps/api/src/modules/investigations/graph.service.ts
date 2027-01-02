@@ -339,15 +339,36 @@ export class GraphService {
       }
     }
 
-    // Orphans preview (always computed for ADMIN so dryRun shows exact count + sample)
+    // Orphans preview (only entities completely unreachable from any active board or wallet monitor)
     let prunedOrphanedEntities = 0;
     let orphanSamples: Array<{ kind: string; value: string }> = [];
     if (user.role === 'ADMIN') {
-      const orphans = await this.prisma.entity.findMany({
-        where: { investigations: { none: {} } },
-        select: { id: true, kind: true, value: true },
-        orderBy: { updatedAt: 'desc' },
-      });
+      let orphans: Array<{ id: string; kind: string; value: string }> = [];
+      try {
+        orphans = await this.prisma.$queryRaw<Array<{ id: string; kind: string; value: string }>>`
+          WITH RECURSIVE reach(id) AS (
+            SELECT "entityId" FROM "InvestigationEntity"
+            UNION
+            SELECT "entityId" FROM "WalletMonitor"
+            UNION
+            SELECT CASE WHEN r."fromId" = reach.id THEN r."toId" ELSE r."fromId" END
+            FROM "EntityRelation" r
+            JOIN reach ON r."fromId" = reach.id OR r."toId" = reach.id
+          )
+          SELECT id, kind::text AS kind, value
+          FROM "Entity"
+          WHERE id NOT IN (SELECT id FROM reach)
+          ORDER BY "updatedAt" DESC
+        `;
+      } catch {
+        // Fallback for unit-test mocks without $queryRaw
+        const fallback = await this.prisma.entity.findMany({
+          where: { investigations: { none: {} }, outRelations: { none: {} }, inRelations: { none: {} } },
+          select: { id: true, kind: true, value: true },
+          orderBy: { updatedAt: 'desc' },
+        });
+        orphans = fallback.map((o) => ({ id: o.id, kind: String(o.kind), value: o.value }));
+      }
       if (dryRun || doPruneOrphans) {
         prunedOrphanedEntities = orphans.length;
         orphanSamples = orphans.slice(0, 8).map((o) => ({ kind: String(o.kind), value: o.value }));
@@ -359,9 +380,17 @@ export class GraphService {
       }
     }
 
-    // Compute valid IDs after removals (including older kept OK results when a newer ERROR was removed)
+    // Compute valid IDs across ALL attached board entities (not just 120-node BFS cap in getState)
+    const allAttachedLinks =
+      typeof this.prisma.investigationEntity?.findMany === 'function'
+        ? await this.prisma.investigationEntity.findMany({
+            where: { investigationId },
+            select: { entityId: true },
+          })
+        : [];
     const removedResSet = new Set([...failedIdsToRemove, ...dupIdsToRemove]);
     const validIds = new Set<string>();
+    for (const l of allAttachedLinks) validIds.add(l.entityId);
     for (const rid of survivingResultIds) validIds.add(`res-${rid}`);
     for (const n of stateBefore.nodes) {
       validIds.add(n.id);

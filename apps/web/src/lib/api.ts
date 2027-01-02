@@ -468,6 +468,8 @@ export const api = {
   detachEntity: (investigationId: string, entityId: string) => request<{ detached: boolean }>(`/investigations/${investigationId}/entities/${entityId}`, { method: 'DELETE' }),
   entity: async (id: string) => dossier(await request<Raw>(`/entities/${id}`)),
   entities: async (params = '') => mapPage(await request<Raw[] | Paginated<Raw>>(`/entities${params}`), entity),
+  deleteEntity: (id: string) => request<{ deleted: boolean; id: string }>(`/entities/${id}`, { method: 'DELETE' }),
+  purgeOrphanEntities: () => request<{ deleted: number }>('/entities/orphans', { method: 'DELETE' }),
   updateEntity: (
     id: string,
     body: { value?: string; kind?: string; notes?: string | null; investigationId?: string },

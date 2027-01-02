@@ -17,6 +17,9 @@ async function bootstrap() {
 
   app.set('trust proxy', 1);
   app.setGlobalPrefix('api/v1');
+  // Match GraphService.saveState 4 MB cap (Express defaults to 100 KB)
+  app.useBodyParser('json', { limit: '5mb' });
+  app.useBodyParser('urlencoded', { extended: true, limit: '5mb' });
 
   app.use(correlationIdMiddleware);
   app.use(helmet());

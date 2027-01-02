@@ -44,16 +44,16 @@ export const roleSchema = z.enum(['ADMIN', 'ANALYST', 'VIEWER']);
 // ============================================================
 
 export const loginSchema = z.object({
-  email: z.string().email(),
+  email: z.string().trim().toLowerCase().email(),
   password: z.string().min(8).max(256),
   totpCode: z.string().regex(/^\d{6}$/).optional(),
 });
 export type LoginDto = z.infer<typeof loginSchema>;
 
 export const registerSchema = z.object({
-  email: z.string().email(),
+  email: z.string().trim().toLowerCase().email(),
   password: z.string().min(12).max(256),
-  displayName: z.string().min(1).max(80),
+  displayName: z.string().trim().min(1).max(80),
 });
 export type RegisterDto = z.infer<typeof registerSchema>;
 

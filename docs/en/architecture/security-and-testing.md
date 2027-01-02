@@ -1,56 +1,35 @@
 **[🇷🇺 Русский](../../ru/architecture/security-and-testing.md) · [🇺🇦 Українська](../../uk/architecture/security-and-testing.md) · [🇬🇧 English](security-and-testing.md)**
 
-# 0xDash security and testing
+# Security & Automated Testing
 
-## Security model
+## Security Controls
 
-### 1. Authentication and access control (RBAC)
-- **JWT and refresh-token rotation**: short-lived access tokens and stored refresh tokens, with active session listing and revocation.
-- **2FA / TOTP**: two-factor authentication and recovery seed-phrase generation.
-- **RBAC and row-level access control**: `RolesGuard` checks `ADMIN`, `ANALYST`, `VIEWER`, and `AccessControlService` filters access to each board, entity, evidence item and cross-case correlation. Analysts cannot see others’ private investigations.
+- **Authentication, RBAC & Encrypted Secrets**:
+  - Short-lived JWT access tokens + refresh token rotation + active session revocation + 2FA/TOTP + case-insensitive normalized emails (`trim().toLowerCase()`) + unified 12-char password minimum + `@Throttle` rate limiting.
+  - Role-based (`ADMIN`, `ANALYST`, `VIEWER`) and row-level tenant isolation via `AccessControlService` across investigations, entities, wallet monitors, watchlists, and search.
+  - Provider API keys and AI config are stored encrypted (**AES-256-GCM**) in the Prisma-migrated `SystemSetting` table and restricted to `ADMIN`.
+  - `AI_AGENT_INTERNAL_SECRET` authenticates internal `api → ai-agent` traffic.
+- **SSRF, ReDoS & Abuse Hardening**:
+  - All active HTTP/TLS/TCP providers enforce `assertPublicHttpUrl`, manual redirect validation (up to 3 hops with body cancellation), streaming `readCappedText`, and strict timeouts.
+  - `services/ai-agent` blocks IPv4-mapped, NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`), and Teredo (`2001::/32`) SSRF targets, parses HTML with a linear $O(N)$ `HTMLParser`, enforces 60s `asyncio.wait_for` LLM timeouts, serializes all mutating tools (`MUTATING_TOOLS`), and writes RAG cache atomically via `tempfile.mkstemp`.
+  - `wappalyzer-engine.ts` bounds HTML/JS lengths, `<meta>` counts, and regex character classes to prevent polynomial ReDoS.
+  - `ollamaUrl` rejects embedded credentials, decimal IPs, cloud metadata, and DNS records resolving to link-local addresses.
+- **Frontend, Nginx & Cleanup Hygiene**:
+  - Strict `safeHttpUrl` / `safeAppOrHttpUrl` sanitization on every external link; `escapeHtml` on printable HTML/PDF reports; zip-bomb `maxOutputLength` cap on Office XML parsing.
+  - Nginx emits a single canonical set of security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`) and uses conditional `map $http_upgrade $connection_upgrade`.
+  - `DELETE /api/v1/investigations/:id` cleanly cascades evidence files on disk, persisted AI chat history, unreachable orphan entities, and OpenSearch documents.
 
-### 2. SSRF protection for active network providers
-All providers connecting directly to target hosts (`http-headers`, `ssl-cert`, `port-scan`, `web-tech-trackers`, `well-known-recon`) implement layered SSRF protection.
-- Only `http:` and `https:` schemes are allowed.
-- Block `localhost`, `.local`, `.internal` and single-label internal Docker names (`postgres`, `redis`, `opensearch`, `api`, `web`, `nginx`).
-- A preliminary DNS lookup (`dns.promises.lookup(..., { all: true })`) blocks the following addresses.
-  - Loopback (`127.0.0.0/8`, `::1`).
-  - RFC1918 private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`).
-  - Link-local and cloud metadata (`169.254.0.0/16`, `fe80::/10`).
-  - CGNAT (`100.64.0.0/10`), ULA (`fc00::/7`) and `0.0.0.0` / `::`.
-- HTTP redirects are handled manually (`redirect: 'manual'`, at most 3 hops), with a new SSRF check for each `Location`.
-- All network calls have strict timeouts (`AbortSignal.timeout` / `socket.setTimeout`).
+## Automated Tests
 
-### 3. Safe file processing and exports
-- **ZIP bomb protection**: parsing `docProps/core.xml` in Office documents (`file-metadata.util.ts`) checks compressed and uncompressed sizes. `inflateRawSync` has a hard `maxOutputLength: 524_288` limit (512 KB), and uploads are limited to 10 MB.
-- **XSS protection for HTML/PDF export**: all user strings (board title, indicators, notes) are escaped via `escapeHtml` and opened in an isolated Blob URL with `noopener,noreferrer`.
-- **Pivot Playbook DoS protection**: an automatic enrichment cascade is limited to 5 nodes per run.
-
----
-
-## Automated testing
-
-### Unit tests (23 tests, Node native test runner)
-No running Docker is required. They take about 150 ms.
-
-```bash
-node --experimental-strip-types --test \
-  apps/api/src/modules/evidence/file-metadata.util.test.mjs \
-  apps/web/src/components/whiteboard/whiteboard-geometry.test.mjs \
-  apps/web/src/components/whiteboard/whiteboard-export.test.mjs
-```
-
-Coverage includes
-- Parsing JPEG EXIF and GPS, PDF Info dictionaries and Office DOCX `docProps/core.xml`.
-- Card and four-handle geometry, Bézier curves, box selection and edge deduplication.
-- IOC extraction from text, OSINT Query Builder, graph analysis (BFS shortest paths, hub centrality, radial/cluster/Tidy layouts), Haversine distance and travel time.
-- Markdown report generation, STIX 2.1 bundles and XSS escaping in HTML reports.
-
-### End-to-end tests (`scripts/e2e-test.mjs`, 11 scenarios)
-Test the running stack through Nginx (`http://localhost:8081`).
-
-```bash
-node scripts/e2e-test.mjs
-```
-
-Steps: API health check → authentication → board creation → entity attachment → enrichment → save/reload the full board state → check `evidence`/`timeline`/`activity`/`providers` → update folders/favorites (`PATCH`) → SSR routes through Nginx → profile/sessions/seed phrase → delete the test board.
+- **API & Web Unit Tests (165 tests, Node native test runner)**:
+  ```bash
+  node --experimental-strip-types --test $(find apps -name "*.test.mjs")
+  ```
+- **Python AI Agent Unit Tests (30 tests)**:
+  ```bash
+  PYTHONPATH=services/ai-agent python -m unittest services/ai-agent/tests/test_rag_and_tools.py -v
+  ```
+- **End-to-End Docker Stack Suite (`scripts/e2e-test.mjs`)**:
+  ```bash
+  node scripts/e2e-test.mjs
+  ```

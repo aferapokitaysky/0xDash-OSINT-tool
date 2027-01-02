@@ -337,10 +337,64 @@ export class SearchService implements OnModuleInit {
     }
   }
 
+  async deleteInvestigation(investigationId: string): Promise<void> {
+    if (!this.opensearchUrl || !investigationId) return;
+    try {
+      await fetch(`${this.opensearchUrl}/${INDEX_NAME}/_delete_by_query?refresh=true`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: {
+            bool: {
+              should: [
+                { term: { investigationId } },
+                { term: { id: investigationId } },
+              ],
+              minimum_should_match: 1,
+            },
+          },
+        }),
+        signal: AbortSignal.timeout(OPENSEARCH_TIMEOUT_MS),
+      });
+    } catch (err) {
+      this.logger.warn(`deleteInvestigation(${investigationId}) failed: ${(err as Error).message}`);
+    }
+  }
+
+  async deleteEntities(entityIds: string[]): Promise<void> {
+    if (!this.opensearchUrl || entityIds.length === 0) return;
+    try {
+      await fetch(`${this.opensearchUrl}/${INDEX_NAME}/_delete_by_query?refresh=true`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: {
+            terms: { entityId: entityIds.slice(0, 1000) },
+          },
+        }),
+        signal: AbortSignal.timeout(OPENSEARCH_TIMEOUT_MS),
+      });
+    } catch (err) {
+      this.logger.warn(`deleteEntities failed: ${(err as Error).message}`);
+    }
+  }
+
   async reindexAll(): Promise<ReindexResult> {
     const ready = await this.ensureIndex();
     if (!ready) {
       return { indexed: 0, engine: 'prisma' };
+    }
+
+    // Clear stale deleted documents before full reindex
+    try {
+      await fetch(`${this.opensearchUrl}/${INDEX_NAME}/_delete_by_query?refresh=true`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: { match_all: {} } }),
+        signal: AbortSignal.timeout(OPENSEARCH_TIMEOUT_MS),
+      });
+    } catch {
+      // ignore if index is empty
     }
 
     const docs: Array<{ docId: string; doc: SearchDocument }> = [];
@@ -710,7 +764,11 @@ export class SearchService implements OnModuleInit {
               ],
             },
             include: {
-              investigations: { select: { investigationId: true }, take: 1 },
+              investigations: {
+                where: { investigation: invAccess },
+                select: { investigationId: true },
+                take: 1,
+              },
             },
             orderBy: { createdAt: 'desc' },
             take: limit,
@@ -751,7 +809,11 @@ export class SearchService implements OnModuleInit {
               entity: {
                 select: {
                   value: true,
-                  investigations: { select: { investigationId: true }, take: 1 },
+                  investigations: {
+                    where: { investigation: invAccess },
+                    select: { investigationId: true },
+                    take: 1,
+                  },
                 },
               },
             },
@@ -789,7 +851,11 @@ export class SearchService implements OnModuleInit {
               entity: {
                 select: {
                   value: true,
-                  investigations: { select: { investigationId: true }, take: 1 },
+                  investigations: {
+                    where: { investigation: invAccess },
+                    select: { investigationId: true },
+                    take: 1,
+                  },
                 },
               },
             },

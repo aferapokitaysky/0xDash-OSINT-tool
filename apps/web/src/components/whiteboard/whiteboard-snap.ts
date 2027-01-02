@@ -436,7 +436,7 @@ export function computeSmartSnap(
           axis: 'x',
           from: seg.from,
           to: seg.to,
-          cross: finalCy,
+          cross: seg.cross,
           distance: roundedGap,
         });
       }
@@ -475,7 +475,7 @@ export function computeSmartSnap(
           axis: 'y',
           from: seg.from,
           to: seg.to,
-          cross: finalCx,
+          cross: seg.cross,
           distance: roundedGap,
         });
       }
@@ -533,8 +533,8 @@ export function computeAlignOrDistribute(
     if (rects.length < 3) return out;
     const sorted = [...rects].sort((a, b) => a.x - b.x);
     const first = sorted[0];
-    const last = sorted[sorted.length - 1];
-    const totalSpan = last.x + last.w - first.x;
+    const maxRight = Math.max(...sorted.map((r) => r.x + r.w));
+    const totalSpan = maxRight - first.x;
     const sumWidths = sorted.reduce((acc, r) => acc + r.w, 0);
     const gap = Math.max(24, (totalSpan - sumWidths) / (sorted.length - 1));
     let cursor = first.x;
@@ -548,8 +548,8 @@ export function computeAlignOrDistribute(
     if (rects.length < 3) return out;
     const sorted = [...rects].sort((a, b) => a.y - b.y);
     const first = sorted[0];
-    const last = sorted[sorted.length - 1];
-    const totalSpan = last.y + last.h - first.y;
+    const maxBottom = Math.max(...sorted.map((r) => r.y + r.h));
+    const totalSpan = maxBottom - first.y;
     const sumHeights = sorted.reduce((acc, r) => acc + r.h, 0);
     const gap = Math.max(24, (totalSpan - sumHeights) / (sorted.length - 1));
     let cursor = first.y;

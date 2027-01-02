@@ -50,9 +50,10 @@ export class TelegramPublicProvider extends BaseProvider {
       ).catch(() => null),
     ]);
 
-    const previewHtml = previewRes?.ok ? (await previewRes.text()).slice(0, 50_000) : '';
-    const channelHtml = channelRes?.ok ? (await channelRes.text()).slice(0, 180_000) : '';
-    const fragmentHtml = fragmentRes?.ok ? (await fragmentRes.text()).slice(0, 60_000) : '';
+    const { readCappedText } = await import('./ssrf.util');
+    const previewHtml = previewRes?.ok ? await readCappedText(previewRes, 50_000) : '';
+    const channelHtml = channelRes?.ok ? await readCappedText(channelRes, 180_000) : '';
+    const fragmentHtml = fragmentRes?.ok ? await readCappedText(fragmentRes, 60_000) : '';
 
     // Parse Wayback historical snapshots of t.me/<handle>
     let waybackSnapshots = 0;

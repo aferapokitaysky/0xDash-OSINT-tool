@@ -18,15 +18,16 @@ docs/
 │   ├── README.md
 │   ├── architecture/
 │   │   ├── overview.md                    # Архитектура, монорепо, 7 сервисов Docker
-│   │   └── security-and-testing.md        # Безопасность, RBAC, SSRF, тесты
+│   │   └── security-and-testing.md        # Безопасность, RBAC, SSRF/ReDoS, 195+ тестов
 │   ├── features/
-│   │   ├── whiteboard.md                  # Доска, Чистый граф, сводки, кластеры, инспектор
-│   │   ├── ai-agent.md                    # Автономный AI-агент, живой AI-журнал, RAG
-│   │   └── crypto-and-watchlists.md       # Крипто-трассировка, трекинг, Watchlists
+│   │   ├── whiteboard.md                  # Доска, магнитное выравнивание, Wappalyzer-стек, сводки, кластеры
+│   │   ├── ai-agent.md                    # Автономный AI-агент (43 инструмента), живой AI-журнал, Hybrid RAG
+│   │   ├── crypto-and-watchlists.md       # Крипто-трассировка, трекинг, Watchlists
+│   │   └── wallet-monitoring.md           # Мониторинг кошельков (EVM, UTXO, TRX, SOL, TON) и цены
 │   ├── providers/
-│   │   └── catalog.md                     # Каталог всех 48 OSINT-провайдеров и SDK
+│   │   └── catalog.md                     # Каталог всех 53 OSINT-провайдеров и SDK
 │   └── api/
-│       └── reference.md                   # Справочник REST API (12 контроллеров)
+│       └── reference.md                   # Справочник REST API (все контроллеры и RBAC)
 ├── uk/                                    # Українська (повна симетрична структура)
 └── en/                                    # English (full symmetric structure)
 ```

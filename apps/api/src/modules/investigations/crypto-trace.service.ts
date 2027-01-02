@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { EntityKind, SessionUser } from '@osint/types';
 import { AccessControlService } from '../../common/access-control.service';
+import { normalizeEntityValue } from '../../common/normalize-entity';
 import { PrismaService } from '../prisma/prisma.service';
 
 export type CryptoTraceChain =
@@ -806,36 +807,36 @@ export class CryptoTraceService {
           .slice(0, maxPerHop);
 
         for (const cp of top) {
-          const normCp = cp.counterparty.trim().toLowerCase();
-          const attribution = KNOWN_ATTRIBUTION[normCp];
+          const cleanCp = cp.counterparty.trim();
+          const normCp = normalizeEntityValue(EntityKind.CRYPTO_WALLET, cleanCp);
+          const attribution = KNOWN_ATTRIBUTION[cleanCp.toLowerCase()];
 
-          // Upsert counterparty entity & attach to investigation
-          const existing = await this.prisma.entity.findUnique({
+          // Upsert counterparty entity & attach to investigation (race-safe)
+          const cpEntity = await this.prisma.entity.upsert({
             where: { kind_normalized: { kind: EntityKind.CRYPTO_WALLET as any, normalized: normCp } },
+            create: {
+              kind: EntityKind.CRYPTO_WALLET as any,
+              value: cleanCp,
+              normalized: normCp,
+              createdById: user.id,
+            },
+            update: {},
           });
-          const cpEntity =
-            existing ??
-            (await this.prisma.entity.create({
-              data: {
-                kind: EntityKind.CRYPTO_WALLET as any,
-                value: cp.counterparty,
-                normalized: normCp,
-                createdById: user.id,
-              },
-            }));
 
           const existingLink = await this.prisma.investigationEntity.findUnique({
             where: { investigationId_entityId: { investigationId, entityId: cpEntity.id } },
           });
           if (!existingLink) {
-            await this.prisma.investigationEntity.create({
-              data: {
+            await this.prisma.investigationEntity.upsert({
+              where: { investigationId_entityId: { investigationId, entityId: cpEntity.id } },
+              create: {
                 investigationId,
                 entityId: cpEntity.id,
                 addedById: user.id,
                 notes: attribution ? `${attribution.label} (${chain})` : `Traced hop ${currentHop} (${chain})`,
                 tags: attribution ? [chain, attribution.category] : [chain, `hop-${currentHop}`],
               },
+              update: {},
             });
             nodesAdded += 1;
           }
@@ -869,19 +870,31 @@ export class CryptoTraceService {
           });
           edgesAdded += 1;
 
-          // Flag sanctioned / mixer counterparties as Findings
+          // Flag sanctioned / mixer counterparties as Findings (deduplicated per title)
           if (attribution && (attribution.category === 'sanctioned' || attribution.category === 'mixer')) {
-            await this.prisma.finding.create({
-              data: {
+            const findingTitle = `Связь с ${attribution.label} (${chain})`;
+            const dupFinding = await this.prisma.finding.findFirst({
+              where: {
                 entityId: sourceEntity.id,
                 source: 'crypto-trace',
                 type: 'sanctioned_counterparty',
-                severity: 'CRITICAL' as any,
-                title: `Связь с ${attribution.label} (${chain})`,
-                description: `Обнаружен перевод ${amtLabel} ${cp.symbol} (${cp.txCount} tx) с адресом ${cp.counterparty} (${attribution.label}).`,
-                score: 95,
+                title: findingTitle,
               },
-            }).catch(() => null);
+              select: { id: true },
+            });
+            if (!dupFinding) {
+              await this.prisma.finding.create({
+                data: {
+                  entityId: sourceEntity.id,
+                  source: 'crypto-trace',
+                  type: 'sanctioned_counterparty',
+                  severity: 'CRITICAL' as any,
+                  title: findingTitle,
+                  description: `Обнаружен перевод ${amtLabel} ${cp.symbol} (${cp.txCount} tx) с адресом ${cp.counterparty} (${attribution.label}).`,
+                  score: 95,
+                },
+              }).catch(() => null);
+            }
           }
 
           allCounterparties.push({

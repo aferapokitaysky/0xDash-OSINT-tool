@@ -10,7 +10,9 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import * as dns from 'node:dns/promises';
 import * as fs from 'node:fs';
+import * as net from 'node:net';
 import * as path from 'node:path';
 import { SessionUser } from '@osint/types';
 import { AccessControlService } from '../../common/access-control.service';
@@ -285,16 +287,41 @@ export class AiService implements OnModuleInit {
           throw new BadRequestException('Ollama URL must not include embedded credentials');
         }
         const hostLower = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+        const isMetadataIp = (ip: string): boolean => {
+          const cleanIp = ip.replace(/^\[|\]$/g, '').toLowerCase();
+          // IPv4 link-local / AWS/GCP/Azure/Alibaba metadata
+          if (cleanIp.startsWith('169.254.') || cleanIp === '100.100.100.200') return true;
+          // IPv6 link-local (fe80::/10) and AWS EC2 IPv6 IMDS
+          if (/^fe[89ab][0-9a-f]:/i.test(cleanIp) || cleanIp === 'fd00:ec2::254') return true;
+          // IPv4-mapped IPv6 (::ffff:169.254.169.254 or hex ::ffff:a9fe:a9fe)
+          if (cleanIp.startsWith('::ffff:')) {
+            const mapped = cleanIp.slice(7);
+            if (mapped.startsWith('169.254.') || mapped === '100.100.100.200' || mapped.startsWith('a9fe:')) return true;
+          }
+          // NAT64 (64:ff9b::/96) and 6to4 (2002:a9fe:...)
+          if (cleanIp.startsWith('64:ff9b::') || cleanIp.startsWith('2002:a9fe:')) return true;
+          return false;
+        };
         const isMetadataOrLinkLocal =
           hostLower === 'metadata.google.internal' ||
           hostLower === 'metadata.goog' ||
           hostLower === 'instance-data' ||
-          hostLower === '100.100.100.200' ||
-          hostLower === 'fd00:ec2::254' ||
-          hostLower.startsWith('169.254.') ||
-          hostLower.startsWith('fe80:');
+          isMetadataIp(hostLower) ||
+          /^\d+$/.test(hostLower); // Reject obfuscated decimal IP literals like 2852039166
         if (isMetadataOrLinkLocal) {
           throw new BadRequestException('Ollama URL cannot target cloud metadata or link-local endpoints');
+        }
+        // Resolve non-IP hostnames to prevent DNS-based metadata SSRF (still allows localhost/LAN Ollama)
+        if (!net.isIP(hostLower) && hostLower !== 'localhost' && hostLower !== 'host.docker.internal') {
+          try {
+            const records = await dns.lookup(hostLower, { all: true, verbatim: true });
+            if (records.some((r) => isMetadataIp(r.address))) {
+              throw new BadRequestException('Ollama URL resolves to a blocked metadata/link-local address');
+            }
+          } catch (err) {
+            if (err instanceof BadRequestException) throw err;
+            // Unresolvable hostnames on local Docker networks may resolve only from ai-agent; allow
+          }
         }
         this.uiConfig.ollamaUrl = clean.replace(/\/$/, '');
       } else {

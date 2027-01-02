@@ -5,7 +5,13 @@ import { ProviderRegistry } from './provider.registry';
 import { AuthGuard } from '@nestjs/passport';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { Role } from '@osint/types';
+import { z } from 'zod';
+
+const setProviderKeySchema = z.object({
+  apiKey: z.string().trim().min(6).max(512),
+});
 
 @ApiTags('Enrichment jobs')
 @ApiBearerAuth()
@@ -54,8 +60,11 @@ export class ProvidersController {
   @Put(':name/key')
   @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Save and hot-activate an API key for a provider' })
-  setKey(@Param('name') name: string, @Body() body: { apiKey?: string }) {
-    return this.providerRegistry.setApiKey(name, body?.apiKey ?? '');
+  setKey(
+    @Param('name') name: string,
+    @Body(new ZodValidationPipe(setProviderKeySchema)) body: z.infer<typeof setProviderKeySchema>,
+  ) {
+    return this.providerRegistry.setApiKey(name, body.apiKey);
   }
 
   @Delete(':name/key')

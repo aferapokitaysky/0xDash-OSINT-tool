@@ -2,17 +2,40 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { ArrowUpRight, Search, X } from 'lucide-react';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ArrowUpRight, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { api, type EntityKind } from '@/lib/api';
 import { Badge, Button, EmptyState, GlassSelect, QueryError, Skeleton } from '@/components/ui/primitives';
 
 const kinds: EntityKind[] = ['IP', 'DOMAIN', 'URL', 'EMAIL', 'HASH', 'USERNAME', 'PHONE', 'CRYPTO_WALLET', 'ASN', 'PERSON', 'COMPANY', 'SOCIAL_PROFILE'];
 
 export default function EntitiesPage() {
+  const queryClient = useQueryClient();
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [kind, setKind] = useState<string>('ALL');
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const purgeOrphansMut = useMutation({
+    mutationFn: () => api.purgeOrphanEntities(),
+    onSuccess: (res) => {
+      setStatusMsg(res.deleted > 0 ? `Удалено неиспользуемых сущностей: ${res.deleted}` : 'Лишних неиспользуемых сущностей не найдено');
+      void queryClient.invalidateQueries({ queryKey: ['entities'] });
+    },
+    onError: (err) => {
+      setStatusMsg(err instanceof Error ? err.message : 'Не удалось очистить реестр');
+    },
+  });
+
+  const deleteEntityMut = useMutation({
+    mutationFn: (id: string) => api.deleteEntity(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['entities'] });
+    },
+    onError: (err) => {
+      setStatusMsg(err instanceof Error ? err.message : 'Не удалось удалить сущность');
+    },
+  });
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
@@ -57,12 +80,38 @@ export default function EntitiesPage() {
             Серверный поиск и фильтрация по всем индикаторам на ваших досках. Нажмите на карточку, чтобы открыть полное досье.
           </p>
         </div>
-        {!entities.isLoading && (
-          <span className="rounded-lg border border-white/[0.08] bg-[#18181b] px-2.5 py-1 font-mono text-[11px] text-zinc-400">
-            Найдено: {totalCount}
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {!entities.isLoading && (
+            <span className="rounded-lg border border-white/[0.08] bg-[#18181b] px-2.5 py-1 font-mono text-[11px] text-zinc-400">
+              Найдено: {totalCount}
+            </span>
+          )}
+          <Button
+            variant="ghost"
+            loading={purgeOrphansMut.isPending}
+            onClick={() => purgeOrphansMut.mutate()}
+            title="Удалить сущности, не привязанные ни к одной активной доске"
+            className="border border-white/[0.08] bg-[#18181b] px-3 py-1.5 text-xs text-zinc-300 hover:border-white/[0.16] hover:text-white"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-zinc-400" />
+            <span>Очистить неиспользуемые</span>
+          </Button>
+        </div>
       </header>
+
+      {statusMsg && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#18181b] px-3.5 py-2 text-xs text-zinc-200">
+          <span>{statusMsg}</span>
+          <button
+            type="button"
+            onClick={() => setStatusMsg(null)}
+            aria-label="Закрыть уведомление"
+            className="text-zinc-500 transition hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="grid gap-3 md:grid-cols-[1fr_240px_auto]">
         <label className="glass-panel flex items-center gap-3 px-3.5 py-2.5">
@@ -125,17 +174,41 @@ export default function EntitiesPage() {
             <span>Тип</span><span>Значение</span><span>Риск</span><span />
           </div>
           {items.map((item) => (
-            <Link href={`/entities/${item.id}`} key={item.id} className="ledger-row">
-              <span><Badge value={item.kind} /></span>
-              <span className="min-w-0">
-                <span className="block truncate font-mono text-sm text-white">{item.value}</span>
-                <span className="mt-1 block text-xs text-zinc-500">
-                  {item.lastEnrichedAt ? new Date(item.lastEnrichedAt).toLocaleString('ru') : 'Ещё не проверялось'}
+            <div key={item.id} className="ledger-row group">
+              <Link href={`/entities/${item.id}`} className="contents">
+                <span><Badge value={item.kind} /></span>
+                <span className="min-w-0">
+                  <span className="block truncate font-mono text-sm text-white">{item.value}</span>
+                  <span className="mt-1 block text-xs text-zinc-500">
+                    {item.lastEnrichedAt ? new Date(item.lastEnrichedAt).toLocaleString('ru') : 'Ещё не проверялось'}
+                  </span>
                 </span>
-              </span>
-              <span className="font-mono text-xs text-zinc-300">Риск {item.riskScore.toFixed(1)}</span>
-              <ArrowUpRight className="h-4 w-4 text-[#98aee2] max-sm:hidden" aria-hidden="true" />
-            </Link>
+                <span className="font-mono text-xs text-zinc-300">Риск {item.riskScore.toFixed(1)}</span>
+              </Link>
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  disabled={deleteEntityMut.isPending}
+                  onClick={() => {
+                    if (window.confirm(`Удалить «${item.value}» из реестра?`)) {
+                      deleteEntityMut.mutate(item.id);
+                    }
+                  }}
+                  title="Удалить из реестра"
+                  aria-label={`Удалить ${item.value}`}
+                  className="rounded-md p-1.5 text-zinc-500 opacity-60 transition hover:bg-rose-500/15 hover:text-rose-300 group-hover:opacity-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+                <Link
+                  href={`/entities/${item.id}`}
+                  aria-label={`Открыть досье ${item.value}`}
+                  className="rounded-md p-1.5 text-[#98aee2] transition hover:bg-white/[0.06] hover:text-white max-sm:hidden"
+                >
+                  <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </div>
+            </div>
           ))}
         </section>
       )}

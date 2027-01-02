@@ -10,9 +10,11 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import html as html_lib
+from html.parser import HTMLParser
 import ipaddress
 import json
 import logging
+import math
 import re
 import socket
 import time
@@ -71,6 +73,13 @@ MUTATING_TOOLS = {
     "update_investigation_details",
     "add_text_block",
     "bulk_investigate_board",
+    "investigate_entity_deep",
+    "cleanup_board",
+    "start_wallet_monitor",
+    "manage_wallet_monitor",
+    "create_watchlist_rule",
+    "manage_watchlist_rule",
+    "triage_alert",
     "extract_iocs_to_board",
     "manage_board_visibility",
     "generate_executive_brief",
@@ -1038,8 +1047,18 @@ _INTERNAL_HOSTNAMES = frozenset({"localhost", "api", "web", "postgres", "redis",
 
 
 def _is_non_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        ip_obj = ip_obj.ipv4_mapped
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        elif ip_obj.sixtofour is not None:
+            if _is_non_public_ip(ip_obj.sixtofour):
+                return True
+        elif ip_obj.teredo is not None:
+            return True
+        elif ip_obj in ipaddress.IPv6Network("64:ff9b::/96"):
+            # NAT64 embeds IPv4 address in the lower 32 bits
+            embedded_v4 = ipaddress.IPv4Address(int(ip_obj) & 0xFFFFFFFF)
+            return _is_non_public_ip(embedded_v4)
     return (
         not ip_obj.is_global
         or ip_obj.is_private
@@ -1088,20 +1107,58 @@ def validate_public_url(raw_url: str) -> str:
     return url
 
 
-def extract_text_and_iocs_from_html(raw_html: str, max_chars: int = 3500) -> dict[str, Any]:
-    """Strip scripts/styles from HTML and extract clean title, text preview, and candidate IOCs."""
-    title_match = re.search(r"<title[^>]*>(.*?)</title>", raw_html, re.IGNORECASE | re.DOTALL)
-    title = html_lib.unescape(re.sub(r"\s+", " ", title_match.group(1))).strip()[:200] if title_match else ""
+class _LinearTextExtractor(HTMLParser):
+    """Linear O(N) HTML text/title extractor immune to catastrophic regex backtracking."""
 
-    cleaned = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw_html, flags=re.IGNORECASE | re.DOTALL)
-    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
-    cleaned = html_lib.unescape(re.sub(r"\s+", " ", cleaned)).strip()
+    _SKIP_TAGS = frozenset({"script", "style", "noscript", "svg"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._in_title = False
+        self.title_parts: list[str] = []
+        self.text_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low = tag.lower()
+        if low in self._SKIP_TAGS:
+            self._skip_depth += 1
+        elif low == "title" and self._skip_depth == 0:
+            self._in_title = True
+
+    def handle_endtag(self, tag: str) -> None:
+        low = tag.lower()
+        if low in self._SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif low == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0:
+            return
+        if self._in_title and len(self.title_parts) < 32:
+            self.title_parts.append(data)
+        self.text_parts.append(data)
+
+
+def extract_text_and_iocs_from_html(raw_html: str, max_chars: int = 3500) -> dict[str, Any]:
+    """Strip scripts/styles from HTML in linear time and extract clean title, text preview, and candidate IOCs."""
+    bounded_html = (raw_html or "")[:250_000]
+    parser = _LinearTextExtractor()
+    try:
+        parser.feed(bounded_html)
+        parser.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+    title = re.sub(r"\s+", " ", "".join(parser.title_parts)).strip()[:200]
+    cleaned = re.sub(r"\s+", " ", " ".join(parser.text_parts)).strip()
 
     emails = sorted(set(re.findall(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b", cleaned)))[:15]
     evm_wallets = sorted(set(re.findall(r"\b0x[a-fA-F0-9]{40}\b", cleaned)))[:15]
     btc_wallets = sorted(set(re.findall(r"\b(?:bc1[a-z0-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b", cleaned)))[:10]
     ips = sorted(set(re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", cleaned)))[:15]
-    tg_links = sorted(set(re.findall(r"https?://(?:t\.me|telegram\.me)/[a-zA-Z0-9_]{3,64}", raw_html)))[:10]
+    tg_links = sorted(set(re.findall(r"https?://(?:t\.me|telegram\.me)/[a-zA-Z0-9_]{3,64}", bounded_html)))[:10]
 
     return {
         "title": title,
@@ -1965,13 +2022,16 @@ class OxDashToolkit:
         conf = dict(persistable.get("cardConfidence") or {}) if isinstance(persistable.get("cardConfidence"), dict) else {}
 
         updated: dict[str, int] = {}
-        for cid, val in scores.items():
-            clean_id = str(cid).strip()
-            if not clean_id:
+        for cid, val in list(scores.items())[:200]:
+            clean_id = str(cid).strip()[:120]
+            if not clean_id or isinstance(val, bool):
                 continue
             try:
-                num = int(round(float(val)))
-            except (TypeError, ValueError):
+                fval = float(val)
+                if not math.isfinite(fval):
+                    continue
+                num = int(round(fval))
+            except (TypeError, ValueError, OverflowError):
                 continue
             clamped = max(0, min(100, num))
             conf[clean_id] = clamped
@@ -2049,8 +2109,11 @@ class OxDashToolkit:
         stop_on_known_exchanges: bool = True,
     ) -> dict[str, Any]:
         safe_eid = validate_safe_id(entity_id, "entity_id")
-        clean_chain = chain if chain in VALID_CRYPTO_CHAINS else "auto"
-        clean_dir = direction if direction in {"out", "in", "both"} else "out"
+        raw_chain = str(chain or "auto").strip()
+        norm_chain = "auto" if raw_chain.lower() == "auto" else raw_chain.upper()
+        clean_chain = norm_chain if norm_chain in VALID_CRYPTO_CHAINS else "auto"
+        norm_dir = str(direction or "out").strip().lower()
+        clean_dir = norm_dir if norm_dir in {"out", "in", "both"} else "out"
         res = await self._request_json(
             "POST",
             f"/investigations/{self.investigation_id}/crypto/trace",
@@ -2172,11 +2235,17 @@ class OxDashToolkit:
                         if not (isinstance(e, dict) and (e.get("source") == safe_eid or e.get("target") == safe_eid))
                     ]
                 if isinstance(persistable.get("clusters"), list):
-                    persistable["clusters"] = [
-                        {**c, "cardIds": [cid for cid in (c.get("cardIds") or []) if cid != safe_eid]}
-                        for c in persistable["clusters"]
-                        if isinstance(c, dict)
-                    ]
+                    cleaned_clusters = []
+                    for c in persistable["clusters"]:
+                        if not isinstance(c, dict):
+                            continue
+                        remaining_ids = [cid for cid in (c.get("cardIds") or []) if cid != safe_eid]
+                        if remaining_ids:
+                            cleaned_clusters.append({**c, "cardIds": remaining_ids})
+                    persistable["clusters"] = cleaned_clusters
+                for list_key in ("hiddenIds", "pinnedIds", "aiCreatedIds"):
+                    if isinstance(persistable.get(list_key), list):
+                        persistable[list_key] = [cid for cid in persistable[list_key] if cid != safe_eid]
                 await self._request_json("POST", f"/investigations/{self.investigation_id}/graph", json=persistable)
             self.board_mutated = True
             return {"ok": True, "removedType": "entity", "removedId": safe_eid}
@@ -2376,7 +2445,7 @@ class OxDashToolkit:
                     status_code = resp.status_code
                     if status_code in {301, 302, 303, 307, 308} and resp.headers.get("location") and hops < 2:
                         next_url = urllib.parse.urljoin(safe_url, resp.headers["location"])
-                        safe_url = validate_public_url(next_url)
+                        safe_url = await asyncio.to_thread(validate_public_url, next_url)
                         hops += 1
                         continue
                     total = 0
@@ -2738,11 +2807,15 @@ class OxDashToolkit:
 
         def free_position(pos: dict[str, float]) -> dict[str, float]:
             x, y = pos["x"], pos["y"]
-            while True:
+            for _ in range(500):
                 conflicts = [box for box in occupied if x < box[0] + box[2] + 36 and x + card_w + 36 > box[0] and y < box[1] + box[3] + 36 and y + card_h + 36 > box[1]]
                 if not conflicts:
                     return {"x": x, "y": y}
-                y = max(box[1] + box[3] + 36 for box in conflicts)
+                next_y = max(box[1] + box[3] + 36 for box in conflicts)
+                if next_y <= y:
+                    break
+                y = next_y
+            return {"x": x, "y": y}
 
         # Закреплённые объекты и существующие заметки остаются на своих местах.
         moved_count = 0
@@ -3484,7 +3557,16 @@ class OxDashToolkit:
             ok = False
 
         if ok and name in MUTATING_TOOLS:
-            self.board_mutated = True
+            is_dry_cleanup = name == "cleanup_board" and bool(args.get("dry_run", True))
+            is_non_graph_mutation = name in {
+                "start_wallet_monitor",
+                "manage_wallet_monitor",
+                "create_watchlist_rule",
+                "manage_watchlist_rule",
+                "triage_alert",
+            }
+            if not is_dry_cleanup and not is_non_graph_mutation:
+                self.board_mutated = True
 
         summary_text = self._summarize_tool_result(name, args, result, ok, self.language)
         self.actions.append(

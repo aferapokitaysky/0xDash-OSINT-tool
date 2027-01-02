@@ -99,8 +99,16 @@ function isAlreadyOnGraph(val: string, connectedValues: Set<string>): boolean {
 
 function safeFactHref(raw: string): string | undefined {
   const s = raw.trim();
-  if (!s) return undefined;
-  return /^(https?:\/\/|viber:\/\/)/i.test(s) ? s : undefined;
+  if (!s || /[\u0000-\u001F\u007F]/.test(s)) return undefined;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'viber:') {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 function extractHost(url: string): string | undefined {
@@ -114,7 +122,12 @@ function extractHost(url: string): string | undefined {
 function shortLinkDisplay(url: string): string {
   if (/^viber:\/\//i.test(url)) {
     const num = url.match(/number=([^&]+)/i)?.[1];
-    return num ? decodeURIComponent(num) : 'viber://chat';
+    if (!num) return 'viber://chat';
+    try {
+      return decodeURIComponent(num);
+    } catch {
+      return num;
+    }
   }
   if (/^skype:/i.test(url)) {
     return url.replace(/^skype:/i, '').replace(/\?.*$/, '');

@@ -3,6 +3,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { SessionUser } from '@osint/types';
 import { AccessControlService } from '../../common/access-control.service';
+import { normalizeEntityValue } from '../../common/normalize-entity';
 import { PrismaService } from '../prisma/prisma.service';
 import { supportsBlockscout } from './evm-history';
 import { historicalPrice } from './crypto-price';
@@ -34,6 +35,9 @@ export class WalletMonitorService {
       include: { entity: true },
     });
     if (!link) {
+      if (!(await this.access.canAccessEntity(user, entityId))) {
+        throw new ForbiddenException('Нет доступа к указанному кошельку');
+      }
       // Auto-attach wallets discovered on the board via EntityRelation (e.g. after +1 hop or crypto trace)
       const boardLinks = await this.prisma.investigationEntity.findMany({
         where: { investigationId },
@@ -190,13 +194,15 @@ export class WalletMonitorService {
       for (const edge of graph.edges) {
         let entityId = participantIds.get(edge.address);
         if (!entityId) {
-          const normalized = edge.address.toLowerCase();
+          const normalized = normalizeEntityValue('CRYPTO_WALLET', edge.address);
           const entity = await tx.entity.upsert({
             where: { kind_normalized: { kind: 'CRYPTO_WALLET', normalized } },
             create: { kind: 'CRYPTO_WALLET', value: edge.address, normalized, createdById: user.id },
             update: {},
           });
-          if (entity.value !== edge.address) throw new ConflictException('Адрес на доске отличается регистром от адреса источника');
+          if (entity.value !== edge.address && entity.normalized !== normalized) {
+            throw new ConflictException('Адрес на доске отличается регистром от адреса источника');
+          }
           entityId = entity.id;
           participantIds.set(edge.address, entity.id);
           await tx.investigationEntity.upsert({

@@ -3,7 +3,7 @@
 # Довідник REST API 0xDash
 
 Базовий префікс усіх маршрутів — `/api/v1`.
-Інтерактивна документація OpenAPI / Swagger доступна за адресою `/api/docs`.
+Інтерактивна документація OpenAPI / Swagger доступна за адресою `/docs` (у dev-режимі або з `ENABLE_SWAGGER=true`).
 
 Захищені маршрути потребують заголовка `Authorization: Bearer <accessToken>`. Доступ перевіряють RBAC (`ADMIN`, `ANALYST`, `VIEWER`) та `AccessControlService`.
 
@@ -34,7 +34,7 @@
 | `POST` | `/investigations` | ADMIN, ANALYST | Створення дошки (`title`, `description`, `tags`) |
 | `GET` | `/investigations/:id` | All | Деталі дошки |
 | `PATCH` | `/investigations/:id` | ADMIN, ANALYST | Оновлення назви, опису, тегів папок/обраного (`folder:*`, `fav`) і статусу |
-| `DELETE` | `/investigations/:id` | ADMIN, ANALYST | Видалення дошки |
+| `DELETE` | `/investigations/:id` | ADMIN, ANALYST | Видалення дошки разом із файлами доказів, історією AI-чату, осиротілими сутностями й документами пошуку |
 | `GET` | `/investigations/:id/entities` | All | Список прив’язаних сутностей |
 | `POST` | `/investigations/:id/entities` | ADMIN, ANALYST | Створення/прив’язування сутності (`kind`, `value`, `notes`) |
 | `DELETE` | `/investigations/:id/entities/:entityId` | ADMIN, ANALYST | Відв’язування сутності |
@@ -50,10 +50,22 @@
 
 | Метод | Шлях | Ролі | Опис |
 |---|---|---|---|
-| `GET` | `/entities` | All | Міжкейсовий реєстр сутностей (необов’язково `?investigationId=`) |
+| `GET` | `/entities` | All | Міжкейсовий реєстр сутностей (`?investigationId=&q=&kind=&cursor=&limit=`) |
 | `GET` | `/entities/:id` | All | Повне досьє сутності (результати, ризики, вхідні й вихідні зв’язки) |
-| `POST` | `/entities/:id/enrichments` | ADMIN, ANALYST | Запуск OSINT-перевірки (тіло `{ providers?: string[] }`, усі або вибрані провайдери) |
-| `GET` | `/providers` | All | Список усіх 24 провайдерів зі статусом `enabled` і підтримуваними типами |
+| `PATCH` | `/entities/:id` | ADMIN, ANALYST | Оновлення значення, типу та нотаток сутності |
+| `DELETE` | `/entities/:id` | ADMIN, ANALYST | Видалення сутності з реєстру (з перевіркою доступу) |
+| `DELETE` | `/entities/orphans` | ADMIN | Очищення невикористаних сутностей, не прив’язаних до жодної активної дошки |
+| `POST` | `/entities/:id/enrichments` | ADMIN, ANALYST | Запуск OSINT-перевірки (`{ providers?: string[], forceRefresh?: boolean }`) |
+| `GET` | `/enrichments/:jobId` | ADMIN, ANALYST | Статус фонової задачі BullMQ |
+| `GET` | `/providers` | All | Список усіх 53 провайдерів зі статусом `enabled`, масками ключів і типами |
+| `PUT` | `/providers/:name/key` | ADMIN | Збереження (AES-256-GCM) і гаряча активація API-ключа провайдера |
+| `DELETE` | `/providers/:name/key` | ADMIN | Видалення збереженого API-ключа провайдера |
+| `GET` | `/ai/status`, `/ai/models` | All | Статус AI-агента та список моделей Gemini/Ollama |
+| `POST` | `/ai/models/probe` | ADMIN | Жива перевірка Gemini API-ключа без збереження |
+| `PUT` / `DELETE` | `/ai/config` | ADMIN | Збереження (AES-256-GCM) або скидання конфігурації AI |
+| `GET` / `PUT` / `DELETE` | `/ai/investigations/:id/chat` | All / ADMIN, ANALYST | Завантаження, збереження або очищення історії AI-чату дошки |
+| `POST` | `/ai/investigations/:id/analyze`, `/agent` | ADMIN, ANALYST | Швидкий аналіз або автономний 43-інструментний AI-агент (до 16 кроків) |
+| `POST` / `GET` / `DELETE` | `/investigations/:id/wallet-monitors` | ADMIN, ANALYST / All | Запуск, список, rescan, UTXO/ціни, винесення транзакцій на граф і зупинка моніторингу |
 
 ---
 

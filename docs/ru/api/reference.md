@@ -3,7 +3,7 @@
 # Справочник REST API 0xDash
 
 Базовый префикс всех эндпоинтов: `/api/v1`.  
-Интерактивная OpenAPI / Swagger документация доступна по адресу `/api/docs` (в dev-режиме).
+Интерактивная OpenAPI / Swagger документация доступна по адресу `/docs` (в dev-режиме или при `ENABLE_SWAGGER=true`).
 
 Все защищённые маршруты требуют заголовок `Authorization: Bearer <accessToken>` и проверяются через RBAC (`ADMIN`, `ANALYST`, `VIEWER`) и `AccessControlService`.
 
@@ -34,7 +34,7 @@
 | `POST` | `/investigations` | ADMIN, ANALYST | Создание новой доски (`title`, `description`, `tags`) |
 | `GET` | `/investigations/:id` | All | Детали расследования |
 | `PATCH` | `/investigations/:id` | ADMIN, ANALYST | Переименование, описание, теги папок/избранного (`folder:*`, `fav`), статус |
-| `DELETE` | `/investigations/:id` | ADMIN, ANALYST | Удаление доски |
+| `DELETE` | `/investigations/:id` | ADMIN, ANALYST | Удаление доски вместе с файлами улик, AI-чатом, осиротевшими сущностями и записями поиска |
 | `GET` | `/investigations/:id/entities` | All | Список сущностей, привязанных к доске |
 | `POST` | `/investigations/:id/entities` | ADMIN, ANALYST | Создание/привязка сущности (`kind`, `value`, `notes`) |
 | `DELETE` | `/investigations/:id/entities/:entityId` | ADMIN, ANALYST | Отвязка сущности от доски |
@@ -54,12 +54,16 @@
 
 | Метод | Путь | Роли | Описание |
 |---|---|---|---|
-| `GET` | `/entities` | All | Кросс-кейс реестр сущностей (опционально `?investigationId=`) |
+| `GET` | `/entities` | All | Кросс-кейс реестр сущностей (`?investigationId=&q=&kind=&cursor=&limit=`) |
 | `GET` | `/entities/:id` | All | Полное досье сущности (результаты, риски, входящие/исходящие связи) |
-| `POST` | `/entities/:id/enrichments` | ADMIN, ANALYST | Запуск OSINT-проверки (`{ providers?: string[] }`) |
-| `GET` | `/enrichments/:jobId` | All | Статус фоновой задачи обогащения BullMQ |
-| `GET` | `/providers` | All | Список всех 48 провайдеров, их статус `enabled` и поддерживаемые типы |
-| `DELETE` | `/providers/:name/key` | ADMIN, ANALYST | Удаление сохранённого пользовательского API-ключа провайдера |
+| `PATCH` | `/entities/:id` | ADMIN, ANALYST | Редактирование значения, типа и заметок сущности |
+| `DELETE` | `/entities/:id` | ADMIN, ANALYST | Удаление сущности из реестра (с проверкой прав доступа) |
+| `DELETE` | `/entities/orphans` | ADMIN | Очистка «висячих» сущностей, не связанных ни с одной активной доской |
+| `POST` | `/entities/:id/enrichments` | ADMIN, ANALYST | Запуск OSINT-проверки (`{ providers?: string[], forceRefresh?: boolean }`) |
+| `GET` | `/enrichments/:jobId` | ADMIN, ANALYST | Статус фоновой задачи обогащения BullMQ |
+| `GET` | `/providers` | All | Список всех 53 провайдеров, их статус `enabled`, маски ключей и поддерживаемые типы |
+| `PUT` | `/providers/:name/key` | ADMIN | Сохранение (AES-256-GCM) и горячая активация API-ключа провайдера |
+| `DELETE` | `/providers/:name/key` | ADMIN | Удаление сохранённого пользовательского API-ключа провайдера |
 | `GET` | `/playbooks` | All | Список доступных OSINT-плейбуков (пошаговых сценариев) |
 | `POST` | `/playbooks/investigations/:investigationId/run` | ADMIN, ANALYST | Запуск выбранного плейбука по сущности в рамках расследования |
 
@@ -71,10 +75,15 @@
 |---|---|---|---|
 | `GET` | `/ai/status` | All | Статус подключения к `services/ai-agent`, активный провайдер (Gemini/Ollama) и модель |
 | `GET` | `/ai/models` | All | Список доступных LLM-моделей |
-| `POST` | `/ai/models/probe` | ADMIN, ANALYST | Проверка и сохранение конфигурации модели / API-ключа |
-| `DELETE` | `/ai/config` | ADMIN, ANALYST | Сброс пользовательской конфигурации AI к настройкам по умолчанию |
+| `POST` | `/ai/models/probe` | ADMIN | Живая проверка Gemini API-ключа и получение списка доступных моделей (без сохранения) |
+| `PUT` | `/ai/config` | ADMIN | Сохранение конфигурации Gemini / Ollama в зашифрованном хранилище |
+| `DELETE` | `/ai/config` | ADMIN | Сброс пользовательской конфигурации AI к настройкам по умолчанию |
+| `GET` | `/ai/investigations/:id/chat` | All | Загрузка сохранённой истории чата AI-аналитика для доски |
+| `PUT` | `/ai/investigations/:id/chat` | ADMIN, ANALYST | Сохранение истории чата AI-аналитика для доски |
+| `DELETE` | `/ai/investigations/:id/chat` | ADMIN, ANALYST | Очистка сохранённой истории чата AI для доски |
+| `POST` | `/ai/investigations/:id/progress` | Internal | Трансляция промежуточного шага AI-агента по WebSocket |
 | `POST` | `/ai/investigations/:id/analyze` | ADMIN, ANALYST | Быстрый AI-анализ текущего графа и закреплённых карточек |
-| `POST` | `/ai/investigations/:id/agent` | ADMIN, ANALYST | Запуск автономного AI-агента (до 16 итераций, инструменты доски, возврат сводки и `nextSteps`) |
+| `POST` | `/ai/investigations/:id/agent` | ADMIN, ANALYST | Запуск автономного AI-агента (43 инструмента, до 16 итераций, возврат сводки и `nextSteps`) |
 
 ---
 
@@ -85,6 +94,10 @@
 | `POST` | `/investigations/:investigationId/wallet-monitors` | ADMIN, ANALYST | Постановка криптокошелька на мониторинг транзакций |
 | `GET` | `/investigations/:investigationId/wallet-monitors` | All | Список отслеживаемых кошельков на доске |
 | `GET` | `/investigations/:investigationId/wallet-monitors/:monitorId/transfers` | All | Лента зафиксированных переводов по отслеживаемому кошельку |
+| `POST` | `/investigations/:investigationId/wallet-monitors/:monitorId/rescan` | ADMIN, ANALYST | Принудительное пересканирование истории кошелька |
+| `GET` | `/investigations/:investigationId/wallet-monitors/:monitorId/utxos` | All | Снимок текущих UTXO Bitcoin-кошелька |
+| `GET` | `/investigations/:investigationId/wallet-monitors/:monitorId/transfers/:transferId/price` | All | Историческая цена актива на момент транзакции (DeFiLlama) |
+| `POST` | `/investigations/:investigationId/wallet-monitors/:monitorId/transfers/:transferId/graph` | ADMIN, ANALYST | Вынос транзакции и её входов/выходов на граф расследования |
 | `DELETE` | `/investigations/:investigationId/wallet-monitors/:monitorId` | ADMIN, ANALYST | Остановка мониторинга кошелька |
 | `GET` | `/watchlists` | All | Список всех Watchlists пользователя |
 | `POST` | `/watchlists` | ADMIN, ANALYST | Создание нового Watchlist |

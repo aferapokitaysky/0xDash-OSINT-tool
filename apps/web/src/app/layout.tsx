@@ -6,7 +6,7 @@ import { Providers } from "@/components/providers";
 
 export const metadata: Metadata = {
   title: "0xDash — интерактивная OSINT-доска для расследований",
-  description: "0xDash — бесконечная OSINT-доска: карточки, связи, 21+ бесплатных проверок, 2D/3D гео-карты, EXIF-анализ и граф расследований.",
+  description: "0xDash — бесконечная OSINT-доска: карточки, связи, 40+ бесплатных OSINT-проверок, 2D/3D гео-карты, EXIF-анализ и граф расследований.",
   icons: {
     icon: [
       { url: "/favicon.ico?v=2", sizes: "any" },

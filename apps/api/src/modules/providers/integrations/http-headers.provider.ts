@@ -25,7 +25,8 @@ export class HttpHeadersProvider extends BaseProvider {
     let res: Response | null = null;
 
     // Follow up to 3 redirects manually, validating every hop against SSRF
-    for (let hop = 0; hop < 4; hop++) {
+    const MAX_HOPS = 4;
+    for (let hop = 0; hop < MAX_HOPS; hop++) {
       res = await fetch(currentUrl, {
         method: 'GET',
         redirect: 'manual',
@@ -38,7 +39,8 @@ export class HttpHeadersProvider extends BaseProvider {
       });
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
-        if (!loc) break;
+        if (!loc || hop === MAX_HOPS - 1) break;
+        await res.body?.cancel().catch(() => undefined);
         const nextUrl = new URL(loc, currentUrl).toString();
         currentUrl = (await assertPublicHttpUrl(nextUrl)).toString();
         continue;

@@ -70,3 +70,18 @@ test('detectTechnologies extracts WordPress + PHP versions from meta & headers a
   assert.ok(grouped.cms?.includes('WordPress 6.5.2'));
   assert.ok(grouped.server?.includes('Apache 2.4.58'));
 });
+
+test('detectTechnologies resists polynomial ReDoS on crafted 200KB HTML & JS bundles', () => {
+  const craftedHtml = '<script '.repeat(25_000) + '<meta '.repeat(10_000);
+  const craftedBundle = 'createClient' + ' '.repeat(120_000);
+  const t0 = performance.now();
+  const items = detectTechnologies({
+    url: 'https://adversarial.example/',
+    headers: {},
+    html: craftedHtml,
+    scriptBundleSnippet: craftedBundle,
+  });
+  const elapsedMs = performance.now() - t0;
+  assert.ok(Array.isArray(items));
+  assert.ok(elapsedMs < 1000, `Expected linear runtime (<1000ms), took ${elapsedMs.toFixed(1)}ms`);
+});

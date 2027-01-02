@@ -35,7 +35,8 @@ export class WebTechTrackersProvider extends BaseProvider {
     let currentUrl = (await assertPublicUrl(initialUrl)).toString();
 
     let res: Response | null = null;
-    for (let hop = 0; hop < 4; hop++) {
+    const MAX_HOPS = 4;
+    for (let hop = 0; hop < MAX_HOPS; hop++) {
       res = await fetch(currentUrl, {
         redirect: 'manual',
         signal: AbortSignal.timeout(9_000),
@@ -47,7 +48,8 @@ export class WebTechTrackersProvider extends BaseProvider {
       });
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
-        if (!loc) break;
+        if (!loc || hop === MAX_HOPS - 1) break;
+        await res.body?.cancel().catch(() => undefined);
         currentUrl = (await assertPublicUrl(new URL(loc, currentUrl).toString())).toString();
         continue;
       }

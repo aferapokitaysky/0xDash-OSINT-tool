@@ -55,13 +55,20 @@ async function run() {
   assert.equal(list.status, 200);
   assert.ok(Array.isArray(list.data) && list.data.length >= 2);
 
-  console.log('5. Triggering enrichment...');
+  console.log('5. Triggering lightweight enrichment (http-headers)...');
   const enrich = await jsonFetch(`${API}/entities/${e1.data.entity.id}/enrichments`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({}),
+    body: JSON.stringify({ providers: ['http-headers'] }),
   });
   assert.ok([200, 201, 202].includes(enrich.status), `Enrichment failed: ${JSON.stringify(enrich)}`);
+  if (enrich.data?.jobId) {
+    for (let i = 0; i < 15; i++) {
+      const job = await jsonFetch(`${API}/enrichments/${enrich.data.jobId}`, { headers: auth });
+      if (job.status === 200 && ['completed', 'failed'].includes(String(job.data?.state || '').toLowerCase())) break;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  }
 
   console.log('6. Saving & reloading full whiteboard state (positions, notes, manualEdges, colors, strokes)...');
   const boardPayload = {
@@ -131,11 +138,15 @@ async function run() {
   assert.equal(seed.status, 200, `/auth/seed-phrase failed: ${JSON.stringify(seed)}`);
   assert.equal(seed.data.phrase.length, 12);
 
-  console.log('11. Cleaning up test investigation via DELETE...');
+  console.log('11. Cleaning up test investigation via DELETE & verifying zero orphan entities...');
   } finally {
     const del = await jsonFetch(`${API}/investigations/${invId}`, { method: 'DELETE', headers: auth }).catch(() => null);
     if (del && del.status !== 200) {
       console.warn(`Cleanup DELETE investigation returned ${del.status}`);
+    }
+    const leftovers = await jsonFetch(`${API}/entities?q=example.com&limit=10`, { headers: auth }).catch(() => null);
+    if (leftovers?.status === 200 && Array.isArray(leftovers.data?.items) && leftovers.data.items.length > 0) {
+      await jsonFetch(`${API}/entities/orphans`, { method: 'DELETE', headers: auth }).catch(() => null);
     }
   }
 

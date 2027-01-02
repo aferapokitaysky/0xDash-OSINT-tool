@@ -29,8 +29,8 @@ export class JsEndpointMinerProvider extends BaseProvider {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const html = await readCappedText(res, 120_000);
 
-    // Find up to 3 same-origin JS bundles
-    const scriptSrcs = Array.from(html.matchAll(/<script[^>]+src=["']([^"']+\.js[^"']*)["']/gi))
+    // Find up to 3 same-origin JS bundles (bounded regex avoids backtracking)
+    const scriptSrcs = Array.from(html.matchAll(/<script[^>]{1,512}src=["']([^"']{1,512}\.js[^"']{0,128})["']/gi))
       .map((m) => m[1])
       .map((src) => {
         try { return new URL(src, target.origin); } catch { return null; }
@@ -41,7 +41,8 @@ export class JsEndpointMinerProvider extends BaseProvider {
     const jsBodies = await Promise.all(
       scriptSrcs.map(async (u) => {
         try {
-          const r = await fetch(u.toString(), { redirect: 'manual', signal: AbortSignal.timeout(6_000) });
+          const safeScript = await assertPublicUrl(u.toString());
+          const r = await fetch(safeScript.toString(), { redirect: 'manual', signal: AbortSignal.timeout(6_000) });
           return r.ok ? await readCappedText(r, 120_000) : '';
         } catch {
           return '';

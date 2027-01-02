@@ -140,7 +140,8 @@ async function fetchText(url: string, timeoutMs = 6_500): Promise<string | null>
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: UA });
     if (!res.ok) return null;
-    return (await res.text()).slice(0, 90_000);
+    const { readCappedText } = await import('./ssrf.util');
+    return await readCappedText(res, 90_000);
   } catch {
     return null;
   }
@@ -577,17 +578,7 @@ export class UsernameOsintProvider extends BaseProvider {
         html && html.includes('tm-user-card') ? { platform: 'Habr', category: 'dev' as const, url: `https://habr.com/ru/users/${handle}/` } : null,
       ),
 
-      // 34. HuggingFace (JSON API)
-      fetchJson(`https://huggingface.co/api/users/${enc}/overview`).then((d) =>
-        d?.user ? { platform: 'HuggingFace', category: 'dev' as const, url: `https://huggingface.co/${handle}`, name: d.fullname || undefined, avatar: d.avatarUrl || undefined } : null,
-      ),
-
-      // 35. Kaggle
-      fetchText(`https://www.kaggle.com/${enc}`).then((html) =>
-        html && html.includes(`"userName":"${handle}"`) ? { platform: 'Kaggle', category: 'dev' as const, url: `https://www.kaggle.com/${handle}` } : null,
-      ),
-
-      // 36. Replit
+      // 34. Replit
       fetchText(`https://replit.com/@${enc}`).then((html) =>
         html && html.includes(`"@${handle}"`) && !html.includes('Page not found') ? { platform: 'Replit', category: 'dev' as const, url: `https://replit.com/@${handle}` } : null,
       ),
@@ -719,21 +710,6 @@ export class UsernameOsintProvider extends BaseProvider {
           name: nameM ? nameM[1] : undefined,
         };
       }),
-
-      // 50. Bluesky (ATProto Public API)
-      fetchJson(`https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(handle.includes('.') ? handle : `${handle}.bsky.social`)}`).then((d) =>
-        d?.did
-          ? {
-              platform: 'Bluesky',
-              category: 'social' as const,
-              url: `https://bsky.app/profile/${d.handle}`,
-              name: d.displayName || undefined,
-              bio: d.description?.slice(0, 160) || undefined,
-              avatar: d.avatar || undefined,
-              followers: d.followersCount,
-            }
-          : null,
-      ),
     ];
 
     const [settled, bingMentions, ddgMentions] = await Promise.all([
