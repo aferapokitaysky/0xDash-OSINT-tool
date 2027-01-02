@@ -18,7 +18,6 @@ import {
   RotateCcw,
   Search,
   Server,
-  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -88,6 +87,26 @@ const DEFAULT_GEMINI_MODELS: AiModelOption[] = [
     inputTokenLimit: 1_048_576,
   },
 ];
+
+function GoogleAiStudioIcon({ className = 'h-4 w-4' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <rect x="2" y="2" width="20" height="20" rx="5.5" fill="#1b2438" stroke="#4285F4" strokeOpacity="0.45" strokeWidth="1.2" />
+      <path
+        d="M12 5.2C12.45 8.8 14.4 10.75 18 11.2C14.4 11.65 12.45 13.6 12 17.2C11.55 13.6 9.6 11.65 6 11.2C9.6 10.75 11.55 8.8 12 5.2Z"
+        fill="url(#ai-studio-spark)"
+      />
+      <circle cx="17.1" cy="16.9" r="1.4" fill="#34A853" />
+      <defs>
+        <linearGradient id="ai-studio-spark" x1="6" y1="5.2" x2="18" y2="17.2" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#4285F4" />
+          <stop offset="48%" stopColor="#9B72CB" />
+          <stop offset="100%" stopColor="#D96570" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+}
 
 function extractHost(url?: string | null): string {
   const safe = safeHttpUrl(url);
@@ -221,7 +240,7 @@ function SettingsPageContent() {
         type: 'ok',
         text:
           res.geminiConfigured || res.ollamaConfigured
-            ? `AI-агент активирован (${res.geminiConfigured ? res.geminiModel : res.ollamaModel}) и зашифрован в PostgreSQL`
+            ? `AI-агент активирован (${res.geminiConfigured ? res.geminiModel : res.ollamaModel}) и сохранён`
             : 'Настройки AI сохранены',
       });
       queryClient.invalidateQueries({ queryKey: ['ai-status'] });
@@ -241,7 +260,7 @@ function SettingsPageContent() {
       setAiOllamaModel('');
       setProbedModels(null);
       setProbeSuccessCount(null);
-      setFeedback({ type: 'ok', text: 'Настройки AI сброшены к значениям из .env' });
+      setFeedback({ type: 'ok', text: 'Настройки AI сброшены к значениям по умолчанию' });
       queryClient.invalidateQueries({ queryKey: ['ai-status'] });
       queryClient.invalidateQueries({ queryKey: ['ai-models'] });
     },
@@ -256,7 +275,7 @@ function SettingsPageContent() {
       setDrafts((p) => ({ ...p, [vars.name]: '' }));
       setJustSavedProvider(vars.name);
       setTimeout(() => setJustSavedProvider((cur) => (cur === vars.name ? null : cur)), 2500);
-      setFeedback({ type: 'ok', text: `Ключ для «${res.name}» зашифрован в БД и активирован` });
+      setFeedback({ type: 'ok', text: `Ключ для «${res.name}» сохранён и активирован` });
       queryClient.invalidateQueries({ queryKey: ['providers'] });
     },
     onError: (err) => {
@@ -453,12 +472,8 @@ function SettingsPageContent() {
               Провайдеры и AI-интеграции
             </h1>
             <p className="mt-1 max-w-2xl text-xs leading-5 text-zinc-400">
-              Управляйте ключами OSINT-источников и моделью Google Gemini. Ключи шифруются в PostgreSQL (AES-256-GCM) и применяются без перезапуска.
+              Управляйте ключами OSINT-источников и моделью Google Gemini. Изменения применяются сразу.
             </p>
-          </div>
-          <div className="flex items-center gap-2 text-[11px] text-zinc-400">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            <span>AES-256-GCM хранилище</span>
           </div>
         </div>
 
@@ -616,25 +631,14 @@ function SettingsPageContent() {
             <div className="grid gap-3.5 md:grid-cols-12">
               {/* Gemini Key Input + Probe */}
               <div className="md:col-span-7">
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <label htmlFor="gemini-api-key-input" className="field-label">
-                    Gemini API Key
-                    {aiStatus.data?.maskedGeminiKey && (
-                      <span className="ml-2 font-mono text-zinc-300">
-                        ({aiStatus.data.maskedGeminiKey} · {aiStatus.data.geminiKeySource === 'ui' ? 'БД' : '.env'})
-                      </span>
-                    )}
-                  </label>
-                  <a
-                    href="https://aistudio.google.com/apikey"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] text-[#98aee2] transition hover:text-white hover:underline"
-                  >
-                    <span>Получить в AI Studio</span>
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </div>
+                <label htmlFor="gemini-api-key-input" className="field-label mb-1.5 block">
+                  Gemini API Key
+                  {aiStatus.data?.maskedGeminiKey && (
+                    <span className="ml-2 font-mono text-zinc-300">
+                      ({aiStatus.data.maskedGeminiKey})
+                    </span>
+                  )}
+                </label>
                 <div className="flex items-center gap-2">
                   <div className="relative flex-1">
                     <input
@@ -734,7 +738,7 @@ function SettingsPageContent() {
                         type="text"
                         value={aiOllamaUrl}
                         onChange={(e) => setAiOllamaUrl(e.target.value)}
-                        placeholder={aiStatus.data?.ollamaUrlConfigured || 'http://host.docker.internal:11434'}
+                        placeholder={aiStatus.data?.ollamaUrlConfigured || 'http://localhost:11434'}
                         className="field py-1.5 font-mono text-xs"
                       />
                     </div>
@@ -756,8 +760,8 @@ function SettingsPageContent() {
               </div>
             </div>
 
-            {/* AI Save / Reset Actions */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            {/* AI Save / Reset / AI Studio Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="primary"
@@ -767,13 +771,23 @@ function SettingsPageContent() {
                 >
                   <KeyRound className="h-3.5 w-3.5" /> Сохранить настройки AI
                 </Button>
+                <a
+                  href="https://aistudio.google.com/apikey"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-[#141416] px-3 py-2 text-xs font-medium text-zinc-100 transition duration-150 hover:border-[#6c8cd5]/55 hover:bg-[#1e1f26] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6c8cd5]"
+                >
+                  <GoogleAiStudioIcon className="h-4 w-4 shrink-0" />
+                  <span>Получить ключ в Google AI Studio</span>
+                  <ExternalLink className="h-3 w-3 text-zinc-400" />
+                </a>
                 {(aiStatus.data?.geminiKeySource === 'ui' || aiStatus.data?.ollamaSource === 'ui') && (
                   <Button
                     variant="ghost"
                     loading={clearAiConfigMut.isPending}
                     onClick={() => setConfirmClearAi(true)}
                   >
-                    <Trash2 className="h-3.5 w-3.5" /> Сбросить UI-ключ
+                    <Trash2 className="h-3.5 w-3.5" /> Сбросить ключ
                   </Button>
                 )}
               </div>
@@ -1085,7 +1099,7 @@ function SettingsPageContent() {
                             ? { label: 'Активен', dot: 'bg-emerald-400', cls: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300' }
                             : canKey
                               ? { label: 'Нужен ключ', dot: 'bg-amber-400', cls: 'border-amber-500/25 bg-amber-500/10 text-amber-200' }
-                              : { label: 'Локальный CLI', dot: 'bg-zinc-500', cls: 'border-white/[0.08] bg-white/[0.04] text-zinc-400' };
+                              : { label: 'Не установлен', dot: 'bg-zinc-500', cls: 'border-white/[0.08] bg-white/[0.04] text-zinc-400' };
 
                           return (
                             <article
@@ -1175,10 +1189,7 @@ function SettingsPageContent() {
                                       {provider.maskedKey ? (
                                         <span>
                                           Ключ подключён:{' '}
-                                          <code className="font-mono text-zinc-200">{provider.maskedKey}</code>{' '}
-                                          <span className="text-zinc-500">
-                                            ({provider.keySource === 'ui' ? 'в БД' : 'из .env'})
-                                          </span>
+                                          <code className="font-mono text-zinc-200">{provider.maskedKey}</code>
                                         </span>
                                       ) : (
                                         <span>API-ключ не задан — вставьте ключ для активации</span>

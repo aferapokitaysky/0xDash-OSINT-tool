@@ -628,7 +628,7 @@ export function SettingsModal({
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#141416] px-3.5 py-2.5">
                   <p className="text-xs text-zinc-400">
-                    Все API-ключи шифруются в PostgreSQL (AES-256-GCM) и сохраняются после перезагрузок.
+                    Все подключённые ключи сохраняются автоматически и применяются сразу.
                   </p>
                   <button
                     type="button"
@@ -708,7 +708,7 @@ export function SettingsModal({
                 <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4">
                   <p className="font-semibold text-white">0xDash — OSINT Investigation Platform</p>
                   <p className="mt-1 text-[11px] text-zinc-500">
-                    Локальный стек: Next.js 14 · NestJS · PostgreSQL 16 · Redis 7 · OpenSearch 2 · Docker Compose.
+                    Интерактивное рабочее пространство для OSINT-расследований, анализа связей и крипто-трассировки.
                   </p>
                 </div>
               </div>

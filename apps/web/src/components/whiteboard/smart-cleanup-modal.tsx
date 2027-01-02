@@ -52,7 +52,7 @@ export function SmartCleanupModal({
       if (res.removedFailedResults > 0) parts.push(`-${res.removedFailedResults} ошибок`);
       if (res.prunedGraphKeys > 0) parts.push(`-${res.prunedGraphKeys} призраков`);
       if (res.prunedManualEdges > 0) parts.push(`-${res.prunedManualEdges} битых связей`);
-      if (res.prunedOrphanedEntities > 0) parts.push(`-${res.prunedOrphanedEntities} сирот в БД`);
+      if (res.prunedOrphanedEntities > 0) parts.push(`-${res.prunedOrphanedEntities} непривязанных объектов`);
       onCleaned(parts.length > 0 ? `Умная очистка выполнена: ${parts.join(', ')}` : 'Выбранные категории уже чистые');
       onClose();
     },
@@ -83,7 +83,7 @@ export function SmartCleanupModal({
               <Eraser className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white">Умная очистка доски и БД</h2>
+              <h2 className="text-sm font-semibold text-white">Умная очистка доски</h2>
               <p className="text-[11px] text-zinc-500">Предпросмотр перед удалением — живые карточки не затрагиваются</p>
             </div>
           </div>
@@ -100,7 +100,7 @@ export function SmartCleanupModal({
           {previewQuery.isLoading ? (
             <div className="flex items-center justify-center gap-2 py-8 text-zinc-400">
               <Loader2 className="h-4 w-4 animate-spin text-[#6c8cd5]" />
-              <span>Сканирую граф и базу данных…</span>
+              <span>Сканирую доску и объекты…</span>
             </div>
           ) : previewQuery.isError ? (
             <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-rose-300">
@@ -180,10 +180,10 @@ export function SmartCleanupModal({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 font-medium text-amber-200">
                         <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                        Осиротевшие сущности в БД (не привязаны ни к одной доске)
+                        Непривязанные объекты (не используются ни на одной доске)
                       </div>
                       <p className="mt-0.5 text-[11px] text-zinc-400">
-                        Удалит из базы сущности, оставшиеся после удаления старых досок. Выключено по умолчанию для безопасности.
+                        Удалит объекты, оставшиеся после удаления старых досок. Выключено по умолчанию для безопасности.
                       </p>
                       {p.orphanSamples && p.orphanSamples.length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-1">
@@ -213,7 +213,7 @@ export function SmartCleanupModal({
               <div className="flex items-start gap-2 rounded-xl border border-amber-500/20 bg-amber-500/[0.04] px-3 py-2 text-[11px] text-zinc-300">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
                 <span>
-                  Удаление выбранных записей из БД необратимо. Активные карточки, заметки, кластеры и связи на ваших досках сохранятся.
+                  Удаление выбранных записей необратимо. Активные карточки, заметки, кластеры и связи на ваших досках сохранятся.
                 </span>
               </div>
 

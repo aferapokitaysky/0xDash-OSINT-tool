@@ -235,7 +235,7 @@ export function GlobalSearchModal({
           <div className="flex items-center gap-2">
             {engine && (
               <Badge
-                value={engine === 'opensearch' ? 'OpenSearch' : 'Prisma fallback'}
+                value={engine === 'opensearch' ? 'Быстрый индекс' : 'Базовый поиск'}
                 className={
                   engine === 'opensearch'
                     ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'

@@ -537,7 +537,7 @@ export function PlaybookModal({
               className="h-4 w-4 rounded border-white/20 bg-[#121216] accent-[#6c8cd5]"
             />
             <RefreshCw className="h-3.5 w-3.5 text-zinc-400" />
-            <span>Игнорировать кэш Redis</span>
+            <span>Обновить данные (без кэша)</span>
           </label>
 
           <div className="flex items-center justify-end gap-2">

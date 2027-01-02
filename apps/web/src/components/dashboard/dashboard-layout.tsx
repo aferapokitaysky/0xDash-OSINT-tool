@@ -949,7 +949,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[#1c1c20] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-[#6c8cd5]/50 hover:text-white"
               >
                 <Search className="h-3.5 w-3.5 text-[#6c8cd5]" />
-                <span className="hidden sm:inline">OpenSearch</span>
+                <span className="hidden sm:inline">Поиск</span>
                 <kbd className="rounded bg-white/[0.07] px-1 py-0.5 font-mono text-[10px] text-zinc-400">⌘K</kbd>
               </button>
               <Link

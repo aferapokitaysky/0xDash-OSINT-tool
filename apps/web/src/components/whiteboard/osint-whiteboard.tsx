@@ -5039,7 +5039,7 @@ export function OsintWhiteboard({
             </button>
             <button
               onClick={() => setCleanupModalOpen(true)}
-              title="Умная очистка мусора (предпросмотр дубликатов, ошибок, призраков и сирот в БД)"
+              title="Умная очистка доски (предпросмотр дубликатов, ошибок и лишних элементов)"
               aria-label="Умная очистка мусора"
               className="flex h-8 w-8 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-white/10 hover:text-emerald-300"
             >
