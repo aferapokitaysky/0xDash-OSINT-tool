@@ -72,7 +72,24 @@ import {
   Bot,
   Radar,
   Filter,
+  Magnet,
+  AlignStartVertical,
+  AlignCenterVertical,
+  AlignEndVertical,
+  AlignStartHorizontal,
+  AlignCenterHorizontal,
+  AlignEndHorizontal,
+  AlignHorizontalSpaceAround,
+  AlignVerticalSpaceAround,
 } from 'lucide-react';
+import {
+  computeAlignOrDistribute,
+  computeSmartSnap,
+  type AlignMode,
+  type AlignmentGuide,
+  type SnapRect,
+  type SpacingGuide,
+} from './whiteboard-snap';
 import { findPotentialEntityDuplicates, findRepeatedResultFields, suggestBoardLinks } from './board-link-suggestions';
 import { Whiteboard3DModal } from './whiteboard-3d';
 import { GeoMapCard } from './geo-map-card';
@@ -496,6 +513,12 @@ export function OsintWhiteboard({
   }, []);
   const [isMoving, setIsMoving] = useState<boolean>(false);
   const [draggingCardIds, setDraggingCardIds] = useState<string[]>([]);
+  const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
+  const [activeSnapGuides, setActiveSnapGuides] = useState<{
+    guides: AlignmentGuide[];
+    spacingGuides: SpacingGuide[];
+  } | null>(null);
+  const [alignMenuOpen, setAlignMenuOpen] = useState<boolean>(false);
   const [rawJsonCards, setRawJsonCards] = useState<Record<string, boolean>>({});
   const [showMinimap, setShowMinimap] = useState<boolean>(true);
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
@@ -519,6 +542,9 @@ export function OsintWhiteboard({
     startX: number;
     startY: number;
     origins: Record<string, { x: number; y: number }>;
+    groupBounds: { x: number; y: number; w: number; h: number };
+    staticRects: SnapRect[];
+    latestPositions: Record<string, { x: number; y: number }> | null;
     moved: boolean;
   } | null>(null);
   const marqueeRef = useRef<{ startX: number; startY: number; additive: boolean; baseSelection: string[] } | null>(null);
@@ -1704,6 +1730,18 @@ export function OsintWhiteboard({
     }
   }, [addEntityMut, primarySelectedId, pushHistory, pan, zoom, notes, resolvedPositions, scheduleSave, showToast]);
 
+  useEffect(() => {
+    if (selectedIds.length < 2 && alignMenuOpen) {
+      setAlignMenuOpen(false);
+    }
+  }, [selectedIds.length, alignMenuOpen]);
+
+  useEffect(() => {
+    const clearGuides = () => setActiveSnapGuides(null);
+    window.addEventListener('blur', clearGuides);
+    return () => window.removeEventListener('blur', clearGuides);
+  }, []);
+
   const alignSelectedGrid = useCallback(() => {
     if (selectedIds.length < 2) return;
     pushHistory();
@@ -1718,9 +1756,40 @@ export function OsintWhiteboard({
       nextPos[c.id] = { x: startX + col * (CARD_DIMS.result.w + 52), y: startY + row * (CARD_DIMS.result.h + 40) };
     });
     setPositions(nextPos);
+    setAlignMenuOpen(false);
     scheduleSave({ positions: nextPos });
     showToast('Выровнено по сетке');
   }, [selectedIds, geometries, pushHistory, resolvedPositions, scheduleSave, showToast]);
+
+  const applyAlignMode = useCallback(
+    (mode: AlignMode) => {
+      const rects: SnapRect[] = selectedIds
+        .map((id) => geometries[id])
+        .filter((g): g is NonNullable<typeof g> => Boolean(g))
+        .map((g) => ({ id: g.id, x: g.x, y: g.y, w: g.w, h: g.h }));
+      const minNeeded = mode === 'distribute-x' || mode === 'distribute-y' ? 3 : 2;
+      if (rects.length < minNeeded) return;
+      const updated = computeAlignOrDistribute(rects, mode);
+      if (Object.keys(updated).length === 0) return;
+      pushHistory();
+      const nextPos = { ...resolvedPositions, ...updated };
+      setPositions(nextPos);
+      setAlignMenuOpen(false);
+      scheduleSave({ positions: nextPos });
+      const labels: Record<AlignMode, string> = {
+        left: 'Выровнено по левому краю',
+        'center-x': 'Выровнено по центру X',
+        right: 'Выровнено по правому краю',
+        top: 'Выровнено по верхнему краю',
+        'center-y': 'Выровнено по центру Y',
+        bottom: 'Выровнено по нижнему краю',
+        'distribute-x': 'Распределено равномерно по горизонтали',
+        'distribute-y': 'Распределено равномерно по вертикали',
+      };
+      showToast(labels[mode]);
+    },
+    [selectedIds, geometries, pushHistory, resolvedPositions, scheduleSave, showToast],
+  );
 
   const fitToView = useCallback((onlySelected = false) => {
     const cards = onlySelected && selectedIds.length > 0
@@ -2149,19 +2218,51 @@ export function OsintWhiteboard({
     }
 
     if (groupDragRef.current) {
-      const { startX, startY, origins } = groupDragRef.current;
-      const dx = (e.clientX - startX) / zoom;
-      const dy = (e.clientY - startY) / zoom;
-      if (Math.hypot(dx, dy) > 6) {
+      const { startX, startY, origins, groupBounds, staticRects } = groupDragRef.current;
+      const rawDx = (e.clientX - startX) / zoom;
+      const rawDy = (e.clientY - startY) / zoom;
+      if (Math.hypot(rawDx, rawDy) > 6) {
         groupDragRef.current.moved = true;
         if (!isMoving) setIsMoving(true);
         if (draggingCardIds.length === 0) setDraggingCardIds(Object.keys(origins));
       }
       if (!groupDragRef.current.moved) return;
+
+      let finalDx = rawDx;
+      let finalDy = rawDy;
+      if (snapEnabled && !e.altKey && staticRects.length > 0) {
+        const threshold = Math.min(14, Math.max(4, 7 / zoom));
+        const snap = computeSmartSnap(
+          {
+            x: groupBounds.x + rawDx,
+            y: groupBounds.y + rawDy,
+            w: groupBounds.w,
+            h: groupBounds.h,
+          },
+          staticRects,
+          threshold,
+        );
+        finalDx = rawDx + snap.dx;
+        finalDy = rawDy + snap.dy;
+        if (snap.guides.length > 0 || snap.spacingGuides.length > 0) {
+          setActiveSnapGuides({ guides: snap.guides, spacingGuides: snap.spacingGuides });
+        } else {
+          setActiveSnapGuides(null);
+        }
+      } else {
+        setActiveSnapGuides(null);
+      }
+
       setPositions((prev) => {
         const next = { ...prev };
         for (const [id, orig] of Object.entries(origins)) {
-          next[id] = { x: orig.x + dx, y: orig.y + dy };
+          next[id] = {
+            x: Math.round((orig.x + finalDx) * 2) / 2,
+            y: Math.round((orig.y + finalDy) * 2) / 2,
+          };
+        }
+        if (groupDragRef.current) {
+          groupDragRef.current.latestPositions = next;
         }
         return next;
       });
@@ -2171,6 +2272,7 @@ export function OsintWhiteboard({
   function onCanvasPointerUp(e: React.PointerEvent<HTMLDivElement>) {
     if (isMoving) setIsMoving(false);
     if (draggingCardIds.length > 0) setDraggingCardIds([]);
+    setActiveSnapGuides(null);
     if (dragConnect) {
       const { sourceId, hoverTargetId, worldX, worldY } = dragConnect;
       setDragConnect(null);
@@ -2218,8 +2320,9 @@ export function OsintWhiteboard({
     }
     if (groupDragRef.current) {
       const wasMoved = groupDragRef.current.moved;
+      const latestPos = groupDragRef.current.latestPositions;
       groupDragRef.current = null;
-      if (wasMoved) scheduleSave({ positions });
+      if (wasMoved) scheduleSave({ positions: latestPos ?? positions });
     }
   }
 
@@ -2298,10 +2401,41 @@ export function OsintWhiteboard({
 
     pushHistory();
     const origins: Record<string, { x: number; y: number }> = {};
+    const draggedSet = new Set(nextSelection);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
     for (const sid of nextSelection) {
-      origins[sid] = resolvedPositions[sid] ?? { x: 100, y: 100 };
+      const orig = resolvedPositions[sid] ?? { x: 100, y: 100 };
+      origins[sid] = orig;
+      const g = geometries[sid];
+      const gx = g ? g.x : orig.x;
+      const gy = g ? g.y : orig.y;
+      const gw = g ? g.w : CARD_DIMS.entity.w;
+      const gh = g ? g.h : CARD_DIMS.entity.h;
+      minX = Math.min(minX, gx);
+      minY = Math.min(minY, gy);
+      maxX = Math.max(maxX, gx + gw);
+      maxY = Math.max(maxY, gy + gh);
     }
-    groupDragRef.current = { startX: e.clientX, startY: e.clientY, origins, moved: false };
+    const groupBounds = Number.isFinite(minX)
+      ? { x: minX, y: minY, w: Math.max(20, maxX - minX), h: Math.max(20, maxY - minY) }
+      : { x: 100, y: 100, w: CARD_DIMS.entity.w, h: CARD_DIMS.entity.h };
+
+    const staticRects: SnapRect[] = Object.values(geometries)
+      .filter((g) => !draggedSet.has(g.id))
+      .map((g) => ({ id: g.id, x: g.x, y: g.y, w: g.w, h: g.h }));
+
+    groupDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origins,
+      groupBounds,
+      staticRects,
+      latestPositions: null,
+      moved: false,
+    };
     try {
       containerRef.current?.setPointerCapture(e.pointerId);
     } catch {
@@ -3190,9 +3324,81 @@ export function OsintWhiteboard({
                 <Sparkles className="h-3 w-3" /> Проверить ({selectedEntityNodes.length})
               </button>
             )}
-            <button onClick={alignSelectedGrid} className="rounded-full px-2.5 py-1 text-[11px] text-zinc-300 transition hover:bg-white/10 hover:text-white">
-              Выровнять
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setAlignMenuOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition ${
+                  alignMenuOpen
+                    ? 'bg-[#6c8cd5]/25 text-white'
+                    : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <span>Выровнять</span>
+                <ChevronDown className={`h-3 w-3 transition-transform ${alignMenuOpen ? 'rotate-180' : ''}`} />
+              </button>
+              {alignMenuOpen && (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="liquid-glass-pill wb-select-pop absolute left-1/2 top-9 z-50 w-56 -translate-x-1/2 rounded-xl border border-white/12 p-2 text-xs text-zinc-200 shadow-2xl"
+                >
+                  <div className="mb-1.5 px-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+                    Выравнивание
+                  </div>
+                  <div className="grid grid-cols-6 gap-1">
+                    <button type="button" onClick={() => applyAlignMode('left')} title="По левому краю" className="flex h-7 items-center justify-center rounded-lg bg-white/[0.04] text-zinc-300 transition hover:bg-[#6c8cd5]/25 hover:text-white">
+                      <AlignStartVertical className="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" onClick={() => applyAlignMode('center-x')} title="По центру X" className="flex h-7 items-center justify-center rounded-lg bg-white/[0.04] text-cyan-300 transition hover:bg-cyan-500/20 hover:text-white">
+                      <AlignCenterVertical className="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" onClick={() => applyAlignMode('right')} title="По правому краю" className="flex h-7 items-center justify-center rounded-lg bg-white/[0.04] text-zinc-300 transition hover:bg-[#6c8cd5]/25 hover:text-white">
+                      <AlignEndVertical className="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" onClick={() => applyAlignMode('top')} title="По верхнему краю" className="flex h-7 items-center justify-center rounded-lg bg-white/[0.04] text-zinc-300 transition hover:bg-[#6c8cd5]/25 hover:text-white">
+                      <AlignStartHorizontal className="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" onClick={() => applyAlignMode('center-y')} title="По центру Y" className="flex h-7 items-center justify-center rounded-lg bg-white/[0.04] text-cyan-300 transition hover:bg-cyan-500/20 hover:text-white">
+                      <AlignCenterHorizontal className="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" onClick={() => applyAlignMode('bottom')} title="По нижнему краю" className="flex h-7 items-center justify-center rounded-lg bg-white/[0.04] text-zinc-300 transition hover:bg-[#6c8cd5]/25 hover:text-white">
+                      <AlignEndHorizontal className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="my-2 h-px bg-white/[0.08]" />
+                  <div className="space-y-1">
+                    {selectedIds.length >= 3 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => applyAlignMode('distribute-x')}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] text-zinc-200 transition hover:bg-pink-500/15 hover:text-pink-200"
+                        >
+                          <AlignHorizontalSpaceAround className="h-3.5 w-3.5 text-pink-400" />
+                          <span>Равномерно по горизонтали</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyAlignMode('distribute-y')}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] text-zinc-200 transition hover:bg-pink-500/15 hover:text-pink-200"
+                        >
+                          <AlignVerticalSpaceAround className="h-3.5 w-3.5 text-pink-400" />
+                          <span>Равномерно по вертикали</span>
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={alignSelectedGrid}
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] text-zinc-200 transition hover:bg-white/10 hover:text-white"
+                    >
+                      <LayoutGrid className="h-3.5 w-3.5 text-[#98aee2]" />
+                      <span>Выровнять по сетке</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
             <div className="flex items-center gap-1 px-1">
               {ACCENT_COLORS.map((c) => (
                 <button
@@ -4392,6 +4598,152 @@ export function OsintWhiteboard({
               </div>
             );
           })}
+
+          {/* Figma-style Smart Alignment & Equal-Spacing Snap Guides Overlay (renders crisp above cards) */}
+          {activeSnapGuides && (
+            <svg
+              className="pointer-events-none overflow-visible"
+              style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, zIndex: 45 }}
+            >
+              {activeSnapGuides.guides.map((g, idx) => {
+                const isCenter = g.kind === 'center';
+                const strokeColor = isCenter ? '#22d3ee' : '#ec4899';
+                const sw = 1.5 / zoom;
+                const dash = `${5.5 / zoom} ${4 / zoom}`;
+                const fontSize = 9.5 / zoom;
+                if (g.axis === 'y') {
+                  const labelX = g.start + 16 / zoom;
+                  const labelY = g.coord - 6 / zoom;
+                  return (
+                    <g key={`align-y-${idx}`}>
+                      <line
+                        x1={g.start}
+                        y1={g.coord}
+                        x2={g.end}
+                        y2={g.coord}
+                        stroke={strokeColor}
+                        strokeWidth={sw}
+                        strokeDasharray={dash}
+                      />
+                      {g.label && (
+                        <text
+                          x={labelX}
+                          y={labelY}
+                          fill="#22d3ee"
+                          fontSize={fontSize}
+                          fontWeight={700}
+                          fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                          letterSpacing={0.6 / zoom}
+                          stroke="#141416"
+                          strokeWidth={3 / zoom}
+                          paintOrder="stroke"
+                        >
+                          {g.label}
+                        </text>
+                      )}
+                    </g>
+                  );
+                }
+                const labelX = g.coord + 6 / zoom;
+                const labelY = g.start + 14 / zoom;
+                return (
+                  <g key={`align-x-${idx}`}>
+                    <line
+                      x1={g.coord}
+                      y1={g.start}
+                      x2={g.coord}
+                      y2={g.end}
+                      stroke={strokeColor}
+                      strokeWidth={sw}
+                      strokeDasharray={dash}
+                    />
+                    {g.label && (
+                      <text
+                        x={labelX}
+                        y={labelY}
+                        fill="#22d3ee"
+                        fontSize={fontSize}
+                        fontWeight={700}
+                        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                        letterSpacing={0.6 / zoom}
+                        stroke="#141416"
+                        strokeWidth={3 / zoom}
+                        paintOrder="stroke"
+                      >
+                        {g.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+
+              {activeSnapGuides.spacingGuides.map((seg, idx) => {
+                const sw = 1.5 / zoom;
+                const tick = 5.5 / zoom;
+                const fontSize = 10.5 / zoom;
+                const label = String(seg.distance);
+                const pillW = Math.max(28, label.length * 7 + 14) / zoom;
+                const pillH = 19 / zoom;
+                const pillR = 4.5 / zoom;
+                if (seg.axis === 'x') {
+                  const midX = (seg.from + seg.to) / 2;
+                  return (
+                    <g key={`space-x-${idx}`}>
+                      <line x1={seg.from} y1={seg.cross} x2={seg.to} y2={seg.cross} stroke="#ec4899" strokeWidth={sw} />
+                      <line x1={seg.from} y1={seg.cross - tick} x2={seg.from} y2={seg.cross + tick} stroke="#ec4899" strokeWidth={sw} />
+                      <line x1={seg.to} y1={seg.cross - tick} x2={seg.to} y2={seg.cross + tick} stroke="#ec4899" strokeWidth={sw} />
+                      <rect
+                        x={midX - pillW / 2}
+                        y={seg.cross - pillH / 2}
+                        width={pillW}
+                        height={pillH}
+                        rx={pillR}
+                        fill="#ec4899"
+                      />
+                      <text
+                        x={midX}
+                        y={seg.cross + fontSize * 0.34}
+                        textAnchor="middle"
+                        fill="#ffffff"
+                        fontSize={fontSize}
+                        fontWeight={700}
+                        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                      >
+                        {label}
+                      </text>
+                    </g>
+                  );
+                }
+                const midY = (seg.from + seg.to) / 2;
+                return (
+                  <g key={`space-y-${idx}`}>
+                    <line x1={seg.cross} y1={seg.from} x2={seg.cross} y2={seg.to} stroke="#ec4899" strokeWidth={sw} />
+                    <line x1={seg.cross - tick} y1={seg.from} x2={seg.cross + tick} y2={seg.from} stroke="#ec4899" strokeWidth={sw} />
+                    <line x1={seg.cross - tick} y1={seg.to} x2={seg.cross + tick} y2={seg.to} stroke="#ec4899" strokeWidth={sw} />
+                    <rect
+                      x={seg.cross - pillW / 2}
+                      y={midY - pillH / 2}
+                      width={pillW}
+                      height={pillH}
+                      rx={pillR}
+                      fill="#ec4899"
+                    />
+                    <text
+                      x={seg.cross}
+                      y={midY + fontSize * 0.34}
+                      textAnchor="middle"
+                      fill="#ffffff"
+                      fontSize={fontSize}
+                      fontWeight={700}
+                      fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                    >
+                      {label}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          )}
         </div>
 
         {/* Empty canvas prompt */}
@@ -5034,6 +5386,27 @@ export function OsintWhiteboard({
             <div className="my-1 h-px w-6 bg-white/12" role="separator" />
 
             {/* Group 3: Board Layout, Views & Export */}
+            <button
+              type="button"
+              onClick={() => {
+                setSnapEnabled((prev) => {
+                  const next = !prev;
+                  if (!next) setActiveSnapGuides(null);
+                  showToast(next ? 'Магнитное выравнивание включено (удерживайте Alt для отключения)' : 'Магнитное выравнивание выключено');
+                  return next;
+                });
+              }}
+              title={snapEnabled ? 'Магнитное выравнивание: ВКЛ (Alt — временно отключить)' : 'Магнитное выравнивание: ВЫКЛ'}
+              aria-label="Переключить магнитное выравнивание"
+              aria-pressed={snapEnabled}
+              className={`flex h-8 w-8 items-center justify-center rounded-xl transition ${
+                snapEnabled
+                  ? 'bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 hover:text-white'
+                  : 'text-zinc-500 hover:bg-white/10 hover:text-zinc-200'
+              }`}
+            >
+              <Magnet className="h-4 w-4" />
+            </button>
             <button onClick={() => applyLayoutMode(activeLayoutMode)} title="Привести в порядок (текущий режим раскладки)" aria-label="Выровнять доску" className="flex h-8 w-8 items-center justify-center rounded-xl text-[#98aee2] transition hover:bg-[#5b8def]/20 hover:text-white">
               <LayoutGrid className="h-4 w-4" />
             </button>
