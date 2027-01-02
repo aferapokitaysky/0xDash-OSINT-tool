@@ -181,6 +181,8 @@ export function extractEntityFactBlocks(
   const flagSet = new Set<string>();
 
   const stackItems: FactItem[] = [];
+  let bestHttpStatus = '';
+  let bestHttpTitle = '';
   const sslItems: FactItem[] = [];
   const dnsItems: FactItem[] = [];
   const threatItems: FactItem[] = [];
@@ -236,17 +238,19 @@ export function extractEntityFactBlocks(
     // 2. WEB STACK, HEADERS & TRACKERS
     const serverHdr = str(d.server ?? asObj(d.headers).server);
     if (serverHdr) pushUnique(stackItems, 'Веб-сервер', serverHdr, 'blue');
-    const poweredBy = str(d.powered_by ?? asObj(d.headers)['x-powered-by']);
+    const poweredBy = str(d.x_powered_by ?? d.powered_by ?? asObj(d.headers)['x-powered-by']);
     if (poweredBy) pushUnique(stackItems, 'Платформа', poweredBy, 'neutral');
     const httpStatus = str(d.status_code ?? d.http_status);
     if (httpStatus) {
       const title = str(d.page_title ?? d.title);
-      pushUnique(
-        stackItems,
-        'HTTP',
-        title ? `${httpStatus} · ${title.slice(0, 48)}` : `HTTP ${httpStatus}`,
-        httpStatus.startsWith('2') ? 'emerald' : 'amber',
-      );
+      if (!bestHttpStatus) bestHttpStatus = httpStatus;
+      if (title && !bestHttpTitle) bestHttpTitle = title;
+    }
+    if (Array.isArray(d.tech_details)) {
+      for (const td of d.tech_details) {
+        const name = str(asObj(td).name);
+        if (name) techSet.add(name);
+      }
     }
     const techs = Array.isArray(d.technologies)
       ? d.technologies
@@ -625,6 +629,15 @@ export function extractEntityFactBlocks(
         pushUnique(corpItems, 'Точки обмена (IX)', String(ixCnt), 'neutral');
       }
     }
+  }
+
+  // Emit deduplicated HTTP status (preferring rich "200 · Page Title" over bare "HTTP 200")
+  if (bestHttpStatus) {
+    stackItems.unshift({
+      label: 'HTTP',
+      value: bestHttpTitle ? `${bestHttpStatus} · ${bestHttpTitle.slice(0, 48)}` : `HTTP ${bestHttpStatus}`,
+      tone: bestHttpStatus.startsWith('2') ? 'emerald' : 'amber',
+    });
   }
 
   // Emit merged array facts (deduplicated across all providers)

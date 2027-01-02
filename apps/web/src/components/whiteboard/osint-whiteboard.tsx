@@ -155,6 +155,8 @@ import {
   type EntityIntelSummary,
 } from './osint-result-summary';
 import { extractEntityFactBlocks } from './osint-fact-blocks';
+import { extractTechStackFromResults, type TechStackItem } from './tech-stack-data';
+import { TechStackGrid } from './tech-stack-badge';
 import { intelChipClasses, renderAiReportMarkdown } from './whiteboard-markdown';
 import { UnifiedReportCard } from './unified-report-card';
 
@@ -1058,7 +1060,10 @@ export function OsintWhiteboard({
       const isWorkspace = isAiReport || isAnalystPad || isTextBlock;
       const defaultW = isInfoFact ? 282 : isAnalystPad ? 520 : isTextBlock ? 460 : isAiReport ? 580 : CARD_DIMS.note.w;
       const defaultH = isInfoFact ? 150 : isTextBlock ? 320 : isWorkspace ? 420 : CARD_DIMS.note.h;
-      const fallbackW = n.w ?? defaultW;
+      const fallbackW =
+        isInfoFact && Array.isArray(n.techStack) && n.techStack.length > 0
+          ? Math.max(n.w ?? 282, 312)
+          : (n.w ?? defaultW);
       const fallbackH = n.collapsed ? 44 : (n.h ?? defaultH);
       const m = measuredCardDims[n.id];
       map[n.id] = { id: n.id, x: p.x, y: p.y, w: m?.w ?? fallbackW, h: m?.h ?? fallbackH };
@@ -1513,8 +1518,10 @@ export function OsintWhiteboard({
     blocks.forEach((blk) => {
       const factId = `note-fact-${entityId}-${blk.categoryKey}`;
       const bodyText = blk.items.map((it) => `${it.label}: ${it.href ? `${it.value} (${it.href})` : it.value}`).join('\n');
-      const cardW = 282;
-      const cardH = Math.min(310, Math.max(112, 54 + blk.items.length * 44));
+      const blockTechStack = blk.categoryKey === 'stack' ? extractTechStackFromResults(node.results ?? []) : [];
+      const cardW = blockTechStack.length > 0 ? 312 : 282;
+      const techExtraH = blockTechStack.length > 0 ? Math.min(180, 48 + Math.ceil(blockTechStack.length / 2) * 28) : 0;
+      const cardH = Math.min(360, Math.max(112, 54 + blk.items.length * 40 + techExtraH));
       const existingIdx = nextNotes.findIndex((n) => n.id === factId);
 
       if (existingIdx >= 0) {
@@ -1526,6 +1533,7 @@ export function OsintWhiteboard({
           color: blk.color,
           kind: 'info-fact',
           factItems: blk.items,
+          techStack: blockTechStack.length > 0 ? blockTechStack : undefined,
           sourceEntityId: entityId,
           w: cardW,
           h: cardH,
@@ -1552,6 +1560,7 @@ export function OsintWhiteboard({
           color: blk.color,
           kind: 'info-fact',
           factItems: blk.items,
+          techStack: blockTechStack.length > 0 ? blockTechStack : undefined,
           sourceEntityId: entityId,
           collapsed: false,
         });
@@ -4080,6 +4089,20 @@ export function OsintWhiteboard({
               const factItems = note.factItems ?? [];
               const accentHex = note.color || '#38bdf8';
               const isCollapsedFact = Boolean(note.collapsed);
+              const isStackCard = note.id.endsWith('-stack') || note.category === 'INFO · Стек';
+              const sourceNodeForFact =
+                isStackCard && note.sourceEntityId ? graph.nodes.find((n) => n.id === note.sourceEntityId) : undefined;
+              const resolvedTechStack: TechStackItem[] =
+                Array.isArray(note.techStack) && note.techStack.length > 0
+                  ? (note.techStack as TechStackItem[])
+                  : sourceNodeForFact
+                    ? extractTechStackFromResults(sourceNodeForFact.results ?? [])
+                    : [];
+              const displayFactItems =
+                resolvedTechStack.length > 0
+                  ? factItems.filter((it) => it.label !== 'Технологии')
+                  : factItems;
+              const factCardW = resolvedTechStack.length > 0 ? Math.max(note.w ?? 282, 312) : (note.w ?? 256);
               return (
                 <div
                   key={note.id}
@@ -4096,7 +4119,7 @@ export function OsintWhiteboard({
                   style={{
                     left: pos.x,
                     top: pos.y,
-                    width: note.w ?? 256,
+                    width: factCardW,
                     borderTopColor: accentHex,
                     borderTopWidth: 2,
                     ...clusterCardStyle(note.id),
@@ -4153,9 +4176,18 @@ export function OsintWhiteboard({
                     </div>
                   </div>
                   {!isCollapsedFact && (
-                    <div className="wb-scroll max-h-[270px] space-y-1.5 overflow-y-auto px-3 py-2 text-[11px]">
-                      {factItems.length > 0 ? (
-                        factItems.map((it, i) => {
+                    <div
+                      className={`wb-scroll space-y-2 overflow-y-auto px-3 py-2.5 text-[11px] ${
+                        resolvedTechStack.length > 0 ? 'max-h-[340px]' : 'max-h-[270px]'
+                      }`}
+                    >
+                      {resolvedTechStack.length > 0 && (
+                        <div className="border-b border-white/[0.06] pb-2.5" onPointerDown={(e) => e.stopPropagation()}>
+                          <TechStackGrid items={resolvedTechStack} compact maxItems={18} />
+                        </div>
+                      )}
+                      {displayFactItems.length > 0 ? (
+                        displayFactItems.map((it, i) => {
                           const toneCls =
                             it.tone === 'rose'
                               ? 'text-rose-300'
@@ -4243,9 +4275,9 @@ export function OsintWhiteboard({
                             </div>
                           );
                         })
-                      ) : (
+                      ) : resolvedTechStack.length === 0 ? (
                         <p className="whitespace-pre-wrap break-words font-mono text-[10.5px] text-zinc-300">{note.body}</p>
-                      )}
+                      ) : null}
                     </div>
                   )}
                 </div>

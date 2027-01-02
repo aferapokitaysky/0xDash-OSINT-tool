@@ -7,6 +7,8 @@ import type { EntityIntelSummary } from './osint-result-summary';
 import { shortProviderName } from './osint-result-summary';
 import { intelChipClasses } from './whiteboard-markdown';
 import { flattenEntries } from './whiteboard-geometry';
+import { extractTechStackFromResults } from './tech-stack-data';
+import { TechStackPills } from './tech-stack-badge';
 import { safeHttpUrl } from '@/lib/utils';
 
 export interface UnifiedReportBundle {
@@ -82,6 +84,7 @@ export function UnifiedReportCard({
   const showRaw = activeResult ? Boolean(rawJsonMap[activeResult.id]) : false;
   const activeRows = activeResult ? flattenEntries(activeResult.data) : [];
   const totalDurationMs = rc.results.reduce((acc, r) => acc + (r.durationMs || 0), 0);
+  const techStack = React.useMemo(() => extractTechStackFromResults(rc.results), [rc.results]);
 
   return (
     <div
@@ -262,6 +265,15 @@ export function UnifiedReportCard({
                     </a>
                   ) : null;
                 })()}
+                {techStack.length > 0 && (
+                  <div className="rounded-lg border border-white/[0.07] bg-white/[0.02] p-2 space-y-1.5" onPointerDown={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+                      <span>Технологии</span>
+                      <span className="text-zinc-400">{techStack.length}</span>
+                    </div>
+                    <TechStackPills items={techStack} max={8} />
+                  </div>
+                )}
                 {rc.summary.chips.length > 0 && (
                   <div className="flex flex-wrap gap-1">
                     {rc.summary.chips.map((chip) => (

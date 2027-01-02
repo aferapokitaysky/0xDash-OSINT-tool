@@ -62,6 +62,13 @@ export interface BoardNote {
     hostname?: string;
     badge?: string;
   }>;
+  techStack?: Array<{
+    name: string;
+    group: string;
+    version?: string;
+    website?: string;
+    confidence?: number;
+  }>;
   sourceEntityId?: string;
   collapsed?: boolean;
   color?: string;

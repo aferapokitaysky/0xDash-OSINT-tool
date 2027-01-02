@@ -6,16 +6,27 @@ import {
 } from '@osint/plugin-sdk';
 import { EntityKind } from '@osint/types';
 import { assertPublicHttpUrl as assertPublicUrl, readCappedText } from './ssrf.util';
+import {
+  detectTechnologies,
+  extractScriptUrls,
+  groupDetectedTechnologies,
+  parseCookieNames,
+  pickSameOriginEntryScript,
+} from './wappalyzer-engine';
+
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 export class WebTechTrackersProvider extends BaseProvider {
   readonly meta: ProviderMetadata = {
     name: 'web-tech-trackers',
-    displayName: 'Скриншот + Tech Stack & Трекеры (GA/YM/AdSense)',
-    description: 'Capture live site screenshot, fingerprint CMS/frameworks/CDN, and extract Google Analytics, GTM, Yandex Metrika, AdSense & FB Pixel IDs',
+    displayName: 'Wappalyzer Tech Stack + Скриншот & Трекеры',
+    description:
+      'Deep Wappalyzer-grade technology fingerprinting (100+ languages, frameworks, CMS, servers, CDN, WAF, libraries & versions with CSR SPA bundle probing), live screenshot & analytics trackers',
     supports: [EntityKind.DOMAIN, EntityKind.URL],
     requiresApiKey: false,
-    freeTier: 'Direct HTML inspection + public Microlink screenshot (no API key)',
-    homepage: 'https://microlink.io',
+    freeTier: 'Direct HTML/header/SPA fingerprinting + screenshot (no API key)',
+    homepage: 'https://www.wappalyzer.com',
   };
 
   protected async query(ctx: ProviderRunContext): Promise<ProviderRunResult<any>> {
@@ -24,11 +35,15 @@ export class WebTechTrackersProvider extends BaseProvider {
     let currentUrl = (await assertPublicUrl(initialUrl)).toString();
 
     let res: Response | null = null;
-    for (let hop = 0; hop < 3; hop++) {
+    for (let hop = 0; hop < 4; hop++) {
       res = await fetch(currentUrl, {
         redirect: 'manual',
         signal: AbortSignal.timeout(9_000),
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; OSINT-Whiteboard/1.0)' },
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9,ru;q=0.8',
+        },
       });
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
@@ -40,42 +55,59 @@ export class WebTechTrackersProvider extends BaseProvider {
     }
     if (!res) throw new Error('Failed to fetch target page');
 
-    const html = await readCappedText(res, 120_000);
-    const headersText = [
-      res.headers.get('server') || '',
-      res.headers.get('x-powered-by') || '',
-      res.headers.get('cf-ray') ? 'cloudflare' : '',
-      res.headers.get('x-vercel-id') ? 'vercel' : '',
-    ].join(' ').toLowerCase();
+    const html = await readCappedText(res, 180_000);
+    const headersObj: Record<string, string> = {};
+    res.headers.forEach((value, key) => {
+      headersObj[key.toLowerCase()] = value;
+    });
+    const rawCookies =
+      typeof (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie === 'function'
+        ? (res.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
+        : headersObj['set-cookie']
+          ? [headersObj['set-cookie']]
+          : [];
+    const cookieNames = parseCookieNames(rawCookies);
 
-    // Tech stack heuristics
-    const tech = new Set<string>();
-    const addIf = (cond: boolean, name: string) => { if (cond) tech.add(name); };
-    addIf(headersText.includes('cloudflare') || Boolean(res.headers.get('cf-ray')), 'Cloudflare');
-    addIf(headersText.includes('nginx'), 'Nginx');
-    addIf(headersText.includes('apache'), 'Apache');
-    addIf(headersText.includes('vercel'), 'Vercel');
-    addIf(headersText.includes('php'), 'PHP');
-    addIf(headersText.includes('express'), 'Express');
-    addIf(/\/_next\/static|__NEXT_DATA__/i.test(html), 'Next.js');
-    addIf(/__NUXT__|\/_nuxt\//i.test(html), 'Nuxt.js');
-    addIf(/wp-content|wp-includes/i.test(html), 'WordPress');
-    addIf(/bitrix\/js|bitrix\/templates/i.test(html), '1C-Bitrix');
-    addIf(/tildacdn\.com|tilda-blocks/i.test(html), 'Tilda');
-    addIf(/cdn\.shopify\.com/i.test(html), 'Shopify');
-    addIf(/react-root|data-reactroot/i.test(html), 'React');
-    addIf(/jquery(\.min)?\.js/i.test(html), 'jQuery');
-    addIf(/bootstrap(\.min)?\.css/i.test(html), 'Bootstrap');
-    addIf(/tailwindcss|tw-/i.test(html), 'Tailwind CSS');
-    addIf(/gtag\(|googletagmanager\.com/i.test(html), 'Google Analytics / GTM');
-    addIf(/mc\.yandex\.ru\/metrika/i.test(html), 'Yandex Metrika');
+    // On lightweight CSR SPA shells (e.g. Vite/React/Vue apps with tiny index.html),
+    // safely probe up to 120 KB of the primary same-origin JS entry bundle to fingerprint client frameworks.
+    let scriptBundleSnippet = '';
+    if (html.length < 24_000) {
+      const entryScript = pickSameOriginEntryScript(currentUrl, extractScriptUrls(html));
+      if (entryScript) {
+        try {
+          const safeBundleUrl = (await assertPublicUrl(entryScript)).toString();
+          const bRes = await fetch(safeBundleUrl, {
+            redirect: 'error',
+            signal: AbortSignal.timeout(4_500),
+            headers: { 'User-Agent': BROWSER_UA },
+          });
+          if (bRes.ok) {
+            scriptBundleSnippet = await readCappedText(bRes, 120_000);
+          }
+        } catch {
+          // Optional SPA bundle probe
+        }
+      }
+    }
+
+    const techDetails = detectTechnologies({
+      url: currentUrl,
+      headers: headersObj,
+      cookies: cookieNames,
+      html,
+      scriptBundleSnippet,
+    });
+    const techByGroup = groupDetectedTechnologies(techDetails);
+    const technologies = techDetails.map((t) => (t.version ? `${t.name} ${t.version}` : t.name));
+    const languages = techDetails.filter((t) => t.group === 'language').map((t) => (t.version ? `${t.name} ${t.version}` : t.name));
 
     // Reverse Analytics / AdSense / Tracker IDs
-    const gaIds = Array.from(new Set([...(html.match(/\bUA-\d{4,10}-\d{1,4}\b/g) ?? []), ...(html.match(/\bG-[A-Z0-9]{6,12}\b/g) ?? [])]));
-    const gtmIds = Array.from(new Set(html.match(/\bGTM-[A-Z0-9]{5,10}\b/g) ?? []));
-    const ymIds = Array.from(new Set(Array.from(html.matchAll(/ym\(\s*(\d{5,10})\s*,/g)).map((m) => `YM-${m[1]}`)));
-    const adsenseIds = Array.from(new Set(html.match(/\bca-pub-\d{10,20}\b/g) ?? []));
-    const fbPixels = Array.from(new Set(Array.from(html.matchAll(/fbq\(\s*['"]init['"]\s*,\s*['"](\d{8,20})['"]/g)).map((m) => `FB-${m[1]}`)));
+    const combined = scriptBundleSnippet ? `${html}\n${scriptBundleSnippet}` : html;
+    const gaIds = Array.from(new Set([...(combined.match(/\bUA-\d{4,10}-\d{1,4}\b/g) ?? []), ...(combined.match(/\bG-[A-Z0-9]{6,12}\b/g) ?? [])]));
+    const gtmIds = Array.from(new Set(combined.match(/\bGTM-[A-Z0-9]{5,10}\b/g) ?? []));
+    const ymIds = Array.from(new Set(Array.from(combined.matchAll(/ym\(\s*(\d{5,10})\s*,/g)).map((m) => `YM-${m[1]}`)));
+    const adsenseIds = Array.from(new Set(combined.match(/\bca-pub-\d{10,20}\b/g) ?? []));
+    const fbPixels = Array.from(new Set(Array.from(combined.matchAll(/fbq\(\s*['"]init['"]\s*,\s*['"](\d{8,20})['"]/g)).map((m) => `FB-${m[1]}`)));
 
     const allTrackers = [...gaIds, ...gtmIds, ...ymIds, ...adsenseIds, ...fbPixels];
 
@@ -99,7 +131,11 @@ export class WebTechTrackersProvider extends BaseProvider {
         final_url: currentUrl,
         status_code: res.status,
         screenshot_url: screenshotUrl,
-        technologies: Array.from(tech),
+        wappalyzer_count: techDetails.length,
+        technologies,
+        languages,
+        tech_by_group: techByGroup,
+        tech_details: techDetails,
         google_analytics_ids: gaIds,
         gtm_ids: gtmIds,
         yandex_metrika_ids: ymIds,

@@ -279,3 +279,46 @@ test('extractEntityFactBlocks creates Crypto, Email & Corporate INFO blocks acro
   assert.ok(gBlock, 'Expected Corporate INFO block');
   assert.ok(gBlock.items.some((i) => i.label === 'LEI' && i.value === '5493001KJTIIGC8Y1R12'));
 });
+
+test('extractEntityFactBlocks deduplicates HTTP rows across http-headers and web-tech-trackers', () => {
+  const node = {
+    id: 'n-spa',
+    label: 'casino.example.com',
+    kind: 'DOMAIN',
+    riskScore: 0,
+    results: [
+      {
+        id: 'r-hdr',
+        provider: 'http-headers',
+        status: 'OK',
+        data: {
+          status_code: 200,
+          title: 'Slot Crash Casino',
+          missing_security_headers: ['CSP'],
+        },
+      },
+      {
+        id: 'r-wapp',
+        provider: 'web-tech-trackers',
+        status: 'OK',
+        data: {
+          http_status: 200,
+          technologies: ['React', 'Vite', 'TypeScript'],
+          tech_details: [
+            { name: 'React', group: 'framework', website: 'https://react.dev', confidence: 95 },
+            { name: 'PixiJS', group: 'library', website: 'https://pixijs.com', confidence: 85 },
+          ],
+        },
+      },
+    ],
+  };
+
+  const blocks = extractEntityFactBlocks(node, new Set());
+  const stackBlock = blocks.find((b) => b.categoryKey === 'stack');
+  assert.ok(stackBlock, 'Expected stack INFO block');
+  const httpRows = stackBlock.items.filter((i) => i.label === 'HTTP');
+  assert.equal(httpRows.length, 1, 'HTTP row must not be duplicated');
+  assert.equal(httpRows[0].value, '200 · Slot Crash Casino');
+  const techRow = stackBlock.items.find((i) => i.label === 'Технологии');
+  assert.ok(techRow && techRow.value.includes('React') && techRow.value.includes('PixiJS'));
+});

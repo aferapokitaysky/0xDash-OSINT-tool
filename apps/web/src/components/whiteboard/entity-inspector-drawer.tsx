@@ -29,6 +29,8 @@ import { GeminiStarIcon } from './ai-analyst-modal';
 import { SiteFavicon, extractSiteMeta } from './site-favicon';
 import { flattenEntries } from './whiteboard-geometry';
 import { extractEntityIntel, shortProviderName, type IntelTone } from './osint-result-summary';
+import { extractTechStackFromResults } from './tech-stack-data';
+import { TechStackGrid } from './tech-stack-badge';
 import { cn, safeAppOrHttpUrl, safeHttpUrl } from '@/lib/utils';
 import { GlassSelect } from '@/components/ui/primitives';
 
@@ -346,6 +348,7 @@ export function EntityInspectorDrawer({
     [isCrypto, node.label, node.results],
   );
   const intelSummary = useMemo(() => extractEntityIntel(node.results ?? []), [node.results]);
+  const techStack = useMemo(() => extractTechStackFromResults(node.results ?? []), [node.results]);
 
   const externalQuickLinks = useMemo(() => {
     const v = node.label.trim();
@@ -1083,6 +1086,21 @@ export function EntityInspectorDrawer({
                     ))}
                   </dl>
                 )}
+              </div>
+            )}
+
+            {/* Detected Tech Stack (Wappalyzer-compatible with official logos) */}
+            {techStack.length > 0 && (
+              <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Технологический стек
+                  </span>
+                  <span className="rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                    {techStack.length}
+                  </span>
+                </div>
+                <TechStackGrid items={techStack} />
               </div>
             )}
 
