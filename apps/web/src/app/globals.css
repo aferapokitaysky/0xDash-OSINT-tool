@@ -253,6 +253,22 @@
 }
 .animate-fade-up { animation: fadeUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both; }
 
+/* Smooth GPU-composited accordion for settings blocks & disclosures */
+.settings-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease-out;
+}
+.settings-accordion.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.settings-accordion > div {
+  overflow: hidden;
+  min-height: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
