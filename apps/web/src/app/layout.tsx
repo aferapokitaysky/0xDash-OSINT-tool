@@ -9,13 +9,15 @@ export const metadata: Metadata = {
   description: "0xDash — бесконечная OSINT-доска: карточки, связи, 21+ бесплатных проверок, 2D/3D гео-карты, EXIF-анализ и граф расследований.",
   icons: {
     icon: [
-      { url: "/favicon-16.png", sizes: "16x16", type: "image/png" },
-      { url: "/favicon-32.png", sizes: "32x32", type: "image/png" },
-      { url: "/brand-mark.svg", type: "image/svg+xml" },
+      { url: "/favicon.ico?v=2", sizes: "any" },
+      { url: "/favicon-16.png?v=2", sizes: "16x16", type: "image/png" },
+      { url: "/favicon-32.png?v=2", sizes: "32x32", type: "image/png" },
+      { url: "/favicon-48.png?v=2", sizes: "48x48", type: "image/png" },
+      { url: "/brand-icon-192.png?v=2", sizes: "192x192", type: "image/png" },
     ],
-    shortcut: "/favicon.ico",
-    apple: [{ url: "/apple-icon.png", sizes: "180x180", type: "image/png" }],
-    other: [{ rel: "mask-icon", url: "/safari-pinned-tab.svg", color: "#e8aa23" }],
+    shortcut: "/favicon.ico?v=2",
+    apple: [{ url: "/apple-icon.png?v=2", sizes: "180x180", type: "image/png" }],
+    other: [{ rel: "mask-icon", url: "/safari-pinned-tab.svg?v=2", color: "#e8aa23" }],
   },
   manifest: "/manifest.webmanifest",
 };
